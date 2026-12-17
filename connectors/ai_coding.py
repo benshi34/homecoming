@@ -53,14 +53,41 @@ def _text(content):
     return "\n".join(b.get("text", "") for b in content or [] if b.get("type") in ("text", "input_text", "output_text"))
 
 
+def _slim(r):
+    """A Claude Code message with only what claude_code() reads: its text, tool calls' names, and rejected calls."""
+    msg = r.get("message") or {}
+    content = msg.get("content")
+    if isinstance(content, list):
+        keep = []
+        for b in content:
+            if not isinstance(b, dict):
+                continue
+            t = b.get("type")
+            if t in ("text", "input_text", "output_text"):
+                keep.append({"type": t, "text": b.get("text", "")})
+            elif t == "tool_use":
+                keep.append({"type": t, "id": b.get("id"), "name": b.get("name")})
+            elif t == "tool_result" and REJECTED in json.dumps(b.get("content")):
+                keep.append(b)
+        content = keep
+    return {**{k: r.get(k) for k in ("type", "uuid", "sessionId", "timestamp", "cwd", "gitBranch")},
+            "message": {"model": msg.get("model"), "content": content}}
+
+
 def claude_code(w):
     for f in sorted((HOME / ".claude/projects").glob("*/*.jsonl")):
         # Do It for Me's own sessions (Homecoming's agent, run in a homecoming-agent-* folder): the app's prompts, not yours.
         if AGENT_FOLDER in f.parent.name:
             w.notes["homecoming_agent_sessions"] = w.notes.get("homecoming_agent_sessions", 0) + 1
             continue
-        lines = _lines(f)
-        title = next((r.get("customTitle") or r.get("title") for r in reversed(lines) if r.get("type") == "custom-title"), None)
+        # Read a line at a time and keep only what's used: a transcript can be several GB, nearly all of it tool
+        # output, and holding one whole took tens of GB.
+        lines, title = [], None
+        for r in _records(f):
+            if r.get("type") == "custom-title":
+                title = r.get("customTitle") or r.get("title") or title
+            elif r.get("type") in ("user", "assistant") and not r.get("isMeta") and not r.get("isSidechain"):
+                lines.append(_slim(r))
         tool_names = {}
         for r in lines:
             if r.get("type") not in ("user", "assistant") or r.get("isMeta") or r.get("isSidechain"):
