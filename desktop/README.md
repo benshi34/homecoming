@@ -3,10 +3,17 @@
 Homecoming is a Mac app that walks you through collecting your whole corpus: setup, every source on this Mac, the iPhone backup, every web export, and the things only you can do, until everything available is in `corpus/`.
 
 ```bash
+/usr/local/bin/python3 -m pip install cryptography pypdf
 cd desktop
 npm ci
 npm start
 ```
+
+You need a Mac with Apple silicon, Node.js (built and tested with Node 24) and Python 3.14 from [python.org](https://www.python.org/downloads/macos/): the iPhone step's packages are built for 3.14 only. `UMP_PYTHON=/path/to/python3 npm start` uses another 3.14. Run this way:
+
+- **Full Disk Access goes to Terminal**, not Homecoming, so everything you run in Terminal can read those files too. Turn it on when the app asks, reopen Terminal, and turn it off when you're done.
+- **The library is `corpus/`** in the clone. Keep the clone out of Desktop and Documents, or iCloud may upload it.
+- **To update:** quit Homecoming, then `npm run update -- --no-install && npm start`.
 
 To walk through it as a new person would, without touching your corpus:
 
