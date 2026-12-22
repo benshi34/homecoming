@@ -1,6 +1,6 @@
 // Claude waiting in Chrome for the person (a passkey, a sign-in, Chrome asking to allow Claude on a site), with the
 // stand-in for Claude Code in Chrome: the app says so at once in a notification, even in the middle of Ask for
-// Everything, and the source is first in To Do (Needs you now) as "Waiting for you" until Claude carries on.
+// Everything, and the source is first in In Progress (Up next) as "Waiting for you" until Claude carries on.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -8,7 +8,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
 import { BY_ID } from '../../src/shared/catalog.ts';
-import { act, claudeChecked, DESKTOP, find, launch, type Running, type Sandbox, sandbox, sandboxEnv, snap, until } from './harness.ts';
+import { act, claudeChecked, DESKTOP, find, launch, openSources, type Running, type Sandbox, sandbox, sandboxEnv, snap, until } from './harness.ts';
 
 const MAC_EPOCH = Date.UTC(2001, 0, 1) / 1000;
 
@@ -80,9 +80,9 @@ test('notifications: a test, macOS keeping it without showing it, the way to its
   await row.waitFor();
   await row.locator('button[data-action=open-app-notifications]').click();
   await until(p, 'its settings', () => /x-apple\.systempreferences:com\.apple\.Notifications-Settings\.extension\?id=com\.github\.Electron/.test(opened()), 5_000);
-  // Ask for Everything says so before Claude starts.
-  await p.click('[data-testid=nav-overview]');
-  await p.click('button[data-action=ask-everything]');
+  // Ask for All says so before Claude starts.
+  await openSources(p, 'progress');
+  await p.click('button[data-action=queue-ask-all]');
   await p.locator('[data-testid=request-all] [data-testid=ra-notifications]', { hasText: 'macOS isn\'t showing Homecoming\'s notifications' }).waitFor();
   await p.keyboard.press('Escape');
   // Do It for Me turned on: its first notification, while you're looking, so macOS asks then.

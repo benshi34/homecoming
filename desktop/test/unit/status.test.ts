@@ -388,7 +388,7 @@ describe('iPhone backup', () => {
     assert.equal(latestBackup(probe({ backups: all }))!.id, 'sam', 'nothing read yet: the newest iPhone');
     assert.equal(latestBackup(probe({ backups: all, mirror: { backup: 'ada', udid: 'U-ADA' } }))!.id, 'ada', 'the one read before, not a newer one');
     assert.equal(latestBackup(probe({ backups: all, mirror: { backup: 'ada' } }))!.id, 'ada', 'an older read, without its udid: by its folder');
-    assert.equal(latestBackup(probe({ backups: all, mirror: { backup: 'ada', udid: 'U-ADA' } }), 'U-SAM')!.id, 'sam', 'picked in Your Setup');
+    assert.equal(latestBackup(probe({ backups: all, mirror: { backup: 'ada', udid: 'U-ADA' } }), 'U-SAM')!.id, 'sam', 'picked in General');
     assert.equal(latestBackup(probe({ backups: all }), 'U-GONE')!.id, 'sam', 'a pick no longer here: as if none');
     assert.deepEqual(phoneDevices(probe({ backups: all })).map((x) => x.id), ['ipad', 'sam', 'ada'], 'each device once, by its newest backup');
     assert.deepEqual(otherPhoneRead(probe({ backups: all, mirror: { backup: 'ada', udid: 'U-ADA', device: "Ada's iPhone" } }), 'U-SAM'),
@@ -608,7 +608,7 @@ describe('web exports', () => {
     assert.match(at('dismissed').detail!, /^Doing it yourself: follow the steps below, then choose I've Requested It\./);
   });
 
-  test('Do It for Me in another browser (Your Setup): its states and buttons name that one', () => {
+  test('Do It for Me in another browser (General): its states and buttons name that one', () => {
     const v = view('instagram', { browser: 'Arc', state: state((s) => (s.sources.instagram = {
       agent: { mode: 'request', status: 'needs_you', at: hoursAgo(0), note: 'Turn on the Claude in Chrome extension.', reason: 'chrome', session: 's1' } })) });
     assert.equal(v.status, 'Needs you: turn on Claude in Arc');

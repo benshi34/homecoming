@@ -349,6 +349,46 @@ class Explore(unittest.TestCase):
         self.assertEqual(len(rh["hours"]), 24)
         self.assertEqual(rh["hours"].index(max(rh["hours"])), rh["peak_hour"], "the clock's longest bar is the busiest hour")
 
+    def test_your_years_best_photos(self):
+        """What Your Year's tile shows: real photos, those kept closest first, on different days across the months; never
+        a screenshot, a paper or a video, nor one this Mac has no picture of."""
+        import importlib.util
+        from datetime import datetime, timezone
+        spec = importlib.util.spec_from_file_location("explore_shots", EXPLORE)
+        explore = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(explore)
+        at = lambda mo, d, h=12: datetime(2025, mo, d, h, tzinfo=timezone.utc)  # noqa: E731
+        shot = lambda rowid, when, text="Photo", **m: explore.shot_of(rowid, when, text, {"type": "photo", "lat": 1.0, **m})  # noqa: E731
+        for text, m in (("Photo (Screenshot)", {}), ("Photo", {"screenshot": True}), ("Photo (Receipts)", {}), ("Video", {"type": "video"}),
+                        ("Photo\nScenes: Document, Table", {})):
+            self.assertIsNone(shot(1, at(1, 1), text, **m), text)
+        plain, saved = shot(1, at(1, 1)), shot(2, at(1, 1), lat=None)
+        self.assertGreater(plain["score"], saved["score"], "one you took over one saved from somewhere")
+        for better in (shot(3, at(1, 1), favorite=True), shot(3, at(1, 1), "Photo\nPeople: Grace"), shot(3, at(1, 1), "Photo\nScenes: Outdoor, Beach")):
+            self.assertGreater(better["score"], plain["score"])
+
+        class Con:  # the records asked for: number 13 has no picture on this Mac
+            def execute(self, _, args):
+                files = [] if args[0] == 13 else [str(self.png)]
+                return type("Rows", (), {"fetchone": lambda _s: ("imports", "x", json.dumps({"files": files}))})()
+        con = Con()
+        con.png = next((self.corpus / "files").glob("*.png"))
+        shots = [shot(10, at(3, 4), favorite=True), shot(11, at(3, 4, 13), favorite=True), shot(12, at(3, 20)), shot(13, at(3, 25), favorite=True),
+                 *(shot(100 + d, at(6, d)) for d in range(1, 21))]
+        got = {mo: [s["rowid"] for s in ss] for mo, ss in explore.year_shots(con, shots).items()}
+        self.assertEqual(got[3], [10, 12], "the favorite, then another day: not its twin, nor the one with no picture here")
+        self.assertEqual((len(got[6]), sorted(got)), (explore.SHOTS_A_MONTH, [3, 6]))
+        self.assertEqual(explore.year_shots(con, []), {}, "a year without photos")
+
+    def test_your_years_photos_in_order(self):
+        out = self.run_explore("year", "2025")["photos"]
+        self.assertTrue(out["best"], "this library has photos")
+        con = sqlite3.connect(self.corpus / "corpus.db")
+        self.addCleanup(con.close)
+        ts = [con.execute("select ts from records where rowid = ?", (r,)).fetchone()[0] for r in out["best"]]
+        self.assertEqual(ts, sorted(ts), "as the year went")
+        self.assertTrue({m["rowid"] for m in out["months"]} <= set(out["best"]), "a month's photo is its best")
+
     def test_no_corpus(self):
         env = {**self.env, "CORPUS_DIR": str(Path(self.tmp.name) / "nowhere")}
         p = subprocess.run([sys.executable, str(EXPLORE), "summary"], capture_output=True, text=True, env=env, timeout=60)
@@ -733,6 +773,112 @@ class ExploreMaking(unittest.TestCase):
         self.assertEqual(out["ai"], {"2025": {"ChatGPT": 2, "Codex": 1}}, "each conversation once, by app")
 
 
+class CoreMemories(unittest.TestCase):
+    """Core Memories, on make_fixtures.core_corpus: the moments that stand out and the feeling each held, by rules."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = Path(cls.tmp.name).resolve()
+        cls.corpus = Path(make_fixtures.core_corpus(root / "corpus"))
+        cls.env = {k: v for k, v in os.environ.items() if k != "CORPUS_DIR"}
+        cls.env.update(CORPUS_DIR=str(cls.corpus), UMP_REPO=str(REPO), UMP_TZ="UTC", UMP_EXPLORE_CACHE=str(root / "cache"),
+                       PYTHONDONTWRITEBYTECODE="1")
+        p = subprocess.run([sys.executable, str(EXPLORE), "core"], capture_output=True, text=True, env=cls.env, timeout=120)
+        assert p.returncode == 0, p.stderr[-2000:]
+        cls.out = json.loads(p.stdout)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def moment(self, start):
+        return next(m for m in self.out["moments"] if m["start"] == start)
+
+    def test_the_moments_and_their_feelings(self):
+        got = [(m["start"], m["kind"], m["feeling"]) for m in self.out["moments"]]
+        self.assertEqual(got, [("2025-11-01", "news", "sadness"), ("2025-10-04", "talk", "love"), ("2025-08-13", "news", "nerves"),
+                               ("2025-06-21", "news", "joy"), ("2025-05-11", "day", "calm"), ("2025-04-06", "talk", "anger"),
+                               ("2025-03-20", "trip", "joy"), ("2024-09-14", "day", "love"), ("2024-07-20", "talk", "sadness"),
+                               ("2024-04-10", "first", "love")], "newest first; ordinary days aren't moments")
+        starts = [m["start"] for m in self.out["moments"]]
+        self.assertNotIn("2025-02-15", starts, "a group chat's congratulations are for someone else")
+        self.assertNotIn("2025-02-20", starts, "and its argument could be about anyone")
+        self.assertNotIn("2024-10-10", starts, "banter isn't an argument")
+        self.assertEqual(self.out["counts"], {"joy": 2, "love": 3, "calm": 1, "nerves": 1, "sadness": 2, "anger": 1})
+        self.assertEqual(self.out["years"], ["2025", "2024"])
+        self.assertEqual((self.out["first"], self.out["last"]), ("2024-01-02", "2025-12-30"))
+
+    def test_why_each_feels_as_it_does(self):
+        news = self.moment("2025-06-21")
+        self.assertEqual((news["title"], news["line"], news["feeling_why"]), ("Good news", "“I got the job!!”", "4 people sent congratulations"))
+        self.assertEqual(news["texts"][0]["text"], "I got the job!!", "your news first, then what they said")
+        self.assertEqual(news["texts"][0]["from"], "You")
+        self.assertIn("CONGRATS!! so proud of you", [t["text"] for t in news["texts"][:5]])
+        wedding = self.moment("2024-09-14")
+        self.assertEqual((wedding["title"], wedding["photos_title"], wedding["feeling_why"]), ("A Big Day", "A Big Day", "Photos sees a wedding"))
+        self.assertEqual((wedding["favorites"], wedding["people"][0]["name"], wedding["people"][0]["photos"]), (10, "Katherine Johnson", 40))
+        self.assertEqual(wedding["texts"][0]["text"], "thank you for coming!! ❤️", "the text with the feeling's own words first")
+        self.assertIn("Wedding", wedding["scenes"])
+        self.assertNotIn("People", wedding["scenes"])
+        trip = self.moment("2025-03-20")
+        self.assertEqual((trip["end"], trip["days"], trip["country"]), ("2025-03-22", 3, "Japan"))
+        self.assertIsNotNone(trip["trip"], "it opens its trip")
+        self.assertEqual(trip["texts"][0]["text"], "Japan is unreal. the shrine at dawn!!", "a text about where you were first")
+        self.assertEqual(trip["people"][0]["name"], "Grace H", "Grace in its photos, by her name in Your People")
+        self.assertEqual(self.moment("2025-05-11")["feeling_why"], "Most of the photos are beach")
+        self.assertEqual(self.moment("2025-08-13")["title"], "A big day")
+        self.assertEqual(self.moment("2025-11-01")["line"], "3 people said goodbye")
+        first = self.moment("2024-04-10")
+        self.assertEqual((first["title"], first["texts"][0]["text"]), ("First text with Grace H", "hi! it's Grace from the robotics lab"))
+
+    def test_conversations(self):
+        talks = {m["start"]: m for m in self.out["moments"] if m["kind"] == "talk"}
+        fight = talks["2025-04-06"]
+        self.assertTrue(fight["id"].startswith("2025-04-06~"), "a conversation's id: its day and who")
+        self.assertEqual((fight["title"], fight["feeling_why"]), ("Talking it out with Grace", "4 heated lines in 16 minutes, then 4 apologies"))
+        self.assertEqual((fight["cover"], fight["photos"], fight["texts"], fight["people"][0]["name"]), (None, 0, [], "Grace H"))
+        t = fight["talk"]
+        self.assertEqual((t["sub"], t["with"], t["from"], t["to"]), ("words", "Grace H", "2025-04-06T20:00", "2025-04-06T21:16"))
+        self.assertEqual([(x["me"], x["text"]) for x in t["lines"]][:5], [
+            (False, "why would you tell them before me?"), (True, "I didn't think it was a big deal"), (False, "you always do this, you never ask me first"),
+            (True, "that’s not fair, I asked you last week"), (False, "I’m upset and I need a minute")], "in order, yours marked, as they were typed")
+        self.assertEqual(t["lines"][-1]["text"], "we're good", "the making up after it")
+        self.assertEqual(t["rowid"], t["lines"][0]["rowid"], "it opens the conversation where it started")
+        self.assertEqual([x["from"] for x in t["lines"][:2]], ["Grace", "You"])
+        heavy = talks["2024-07-20"]
+        self.assertEqual((heavy["title"], heavy["feeling_why"]), ("A heavy talk with Alan", "5 sad lines in 21 minutes"))
+        self.assertIn("“passed away”", heavy["why"][1])
+        love = talks["2025-10-04"]
+        self.assertEqual((love["title"], love["feeling_why"], love["talk"]["sub"]), ("The first “I love you”", "Grace said it first", "love"))
+        self.assertTrue(love["line"].startswith("With Grace, after "))
+        self.assertIn("I love you", [x["text"] for x in love["talk"]["lines"]])
+        for m in talks.values():
+            self.assertLessEqual(len(m["talk"]["lines"]), 20)
+            self.assertTrue(all(x["at"][:10] == m["start"] for x in m["talk"]["lines"]))
+
+    def test_glow_and_the_brightest(self):
+        glows = [m["glow"] for m in self.out["moments"]]
+        self.assertTrue(all(0 <= g <= 1 for g in glows))
+        self.assertEqual(max(glows), 1.0)
+        self.assertEqual(self.moment("2024-09-14")["glow"], 1.0, "the wedding stands out most")
+        bright = self.out["brightest"]
+        self.assertEqual(len(bright), 5)
+        kinds = [next(m for m in self.out["moments"] if m["id"] == b)["kind"] for b in bright]
+        self.assertTrue(all(kinds.count(k) <= 2 for k in kinds), "two of a kind at most")
+        self.assertLessEqual(kinds.count("talk"), 1, "one conversation at most")
+        self.assertEqual(bright[0], "2024-09-14")
+
+    def test_every_moment_says_where_it_came_from(self):
+        for m in self.out["moments"]:
+            self.assertEqual(m["id"], m["start"]) if m["kind"] != "talk" else self.assertTrue(m["id"].startswith(f"{m['start']}~"))
+            self.assertLessEqual(len(m["texts"]), 10)
+            self.assertLessEqual(len(m["sample"]), 12)
+            self.assertLessEqual(len(m["people"]), 8)
+            self.assertEqual(len({t["rowid"] for t in m["texts"]}), len(m["texts"]), "each text once")
+            self.assertNotIn("wished", m)
+
+
 class ExploreNotEnough(unittest.TestCase):
     """A corpus with none of it: each artifact says so with zeros, and the app locks its tile."""
 
@@ -966,7 +1112,7 @@ class ExploreBigAndBlank(unittest.TestCase):
                 env = {k: v for k, v in os.environ.items() if k != "CORPUS_DIR"}
                 env.update(CORPUS_DIR=str(corpus), UMP_REPO=str(REPO), UMP_TZ="UTC", UMP_EXPLORE_CACHE=str(root / "cache"), PYTHONDONTWRITEBYTECODE="1")
                 for op in ("summary", "on-this-day", "people", "places", "rhythms", "firsts", "made", "groups", "journeys", "year", "stream",
-                           "listening", "movement", "curiosity", "watching", "they-know"):
+                           "listening", "movement", "curiosity", "watching", "they-know", "core"):
                     p = subprocess.run([sys.executable, str(EXPLORE), op], capture_output=True, text=True, env=env, timeout=120)
                     self.assertEqual(p.returncode, 0, p.stderr[-2000:])
                     self.assertNotIn("error", json.loads(p.stdout), (case, op))

@@ -59,7 +59,7 @@ const siteOf = (h: string) => {
   return l.length > 2 && l[l.length - 2].length <= 3 && l[l.length - 1].length === 2 ? l.slice(-3).join('.') : l.slice(-2).join('.');
 };
 
-// browser: the one it works in (Your Setup), by name. mail.inboxes: the addresses it may look in for the email (Your
+// browser: the one it works in (General), by name. mail.inboxes: the addresses it may look in for the email (Your
 // Setup), when not all of mail.mine.
 export function agentPrompt(src: Source, mode: AgentMode, link?: string, since?: string, mail: { mine?: string[]; inboxes?: string[]; to?: string; names?: string[] } = {},
   browser = 'Chrome'): string {

@@ -14,14 +14,14 @@ import { Button, Group, Sheet, Spinner } from './ui.tsx';
 
 type Mode = 'years' | 'recent' | 'random';
 
-const GLYPH: Record<string, string> = {
+export const GLYPH: Record<string, string> = {
   message: 'bubble', email: 'envelope', call: 'phone', photo: 'photo', video: 'video', visit: 'globe', search: 'search', media: 'play',
   song: 'music', listen: 'music', note: 'note', event: 'calendar', commit: 'branch', document: 'doc', ai_turn: 'sparkle', app_usage: 'hourglass',
   health_day: 'heart', transaction: 'card', voice_memo: 'wave', reminder: 'checklist', post: 'bubbles', comment: 'bubbles', reaction: 'heart',
   file_edit: 'doc', command: 'terminal', trip: 'airplane', activity: 'compass', follow: 'person', like: 'heart',
 };
 
-const when = (ts: string, withTime = true) => {
+export const when = (ts: string, withTime = true) => {
   const d = new Date(ts.length === 10 ? `${ts}T12:00:00` : ts);
   if (Number.isNaN(d.getTime())) return ts;
   return d.toLocaleString(undefined, withTime && ts.length > 10 ? { dateStyle: 'medium', timeStyle: 'short' } : { dateStyle: 'medium' });
@@ -46,7 +46,7 @@ function besides(title?: string | null, text?: string | null): string | undefine
 }
 
 // What a record says, in a line or two, by what it is.
-function describe(r: SampleRecord): { title: ReactNode; sub?: ReactNode } {
+export function describe(r: SampleRecord): { title: ReactNode; sub?: ReactNode } {
   const m = r.meta;
   const t = r.title || r.text || '';
   switch (r.kind) {
@@ -91,7 +91,7 @@ function RecordRow({ r, onOpen }: { r: SampleRecord; onOpen: (r: SampleRecord) =
 }
 
 // Opens what a row is: a message in its conversation, a record on its own.
-function useOpener() {
+export function useOpener() {
   const [record, setRecord] = useState<number | null>(null);
   const [conversation, setConversation] = useState<number | null>(null);
   const open = (r: SampleRecord) => (r.kind === 'message' && r.thread ? setConversation(r.rowid) : setRecord(r.rowid));

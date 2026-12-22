@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { DESKTOP, find, launch, type Running, type Sandbox, sandbox, sandboxEnv, until } from './harness.ts';
+import { DESKTOP, find, launch, type Running, type Sandbox, sandbox, sandboxEnv, until, openSources } from './harness.ts';
 
 let sb: Sandbox;
 let env: Record<string, string>;
@@ -122,7 +122,7 @@ test('an export on its way: Look in Your Email asks which inbox, and Gmail opens
   // The Gmail address, and Mail (this made-up Mac has it set up); the work address has no webmail it knows.
   assert.deepEqual(find(s, 'discord').inboxes?.map((x) => x.app), ['Gmail', 'Mail']);
   assert.equal(find(s, 'discord').actions.find((a) => a.id === 'open-inbox')?.label, 'Look in Your Email…');
-  await p.click('[data-testid=nav-working]');
+  await openSources(p, 'progress');
   await p.locator('[data-testid=row-discord]').click();
   await p.locator('[data-testid=detail][data-source=discord] button[data-action=open-inbox]').click();
   await p.locator('[data-testid=inbox-choice] [data-testid="inbox-ada.lovelace@gmail.com"]').click();

@@ -120,7 +120,7 @@ class SignInsTest(unittest.TestCase):
         self.assertTrue(r["sources"]["reddit"]["safari"], "the rest of Safari's file is still read")
 
     def test_the_browser_do_it_for_me_works_in(self):
-        # Your Setup picked Arc: its profiles are read, in Chrome's format at its own folder; Chrome's aren't.
+        # General has Arc picked: its profiles are read, in Chrome's format at its own folder; Chrome's aren't.
         later = NOW + dt.timedelta(days=90)
         chrome_profile(self.chrome, "Default", "Chrome one", [(".x.com", "auth_token", later, NOW)], claude=True)
         arc = self.home / "Library/Application Support/Arc/User Data"

@@ -33,7 +33,7 @@ function App() {
   const [newSeen, setNewSeen] = useState(false);
   const [updateOpen, setUpdateOpen] = useState(false); // a newer Homecoming: its sheet
   const [adding, setAdding] = useState(false);
-  const [nav, setNav] = useState<Nav>('overview');
+  const [nav, setNav] = useState<Nav>('home');
   const [dragging, setDragging] = useState(false);
   const [focus, setFocus] = useState<{ id: string; n: number } | null>(null); // a source to show (its notification was clicked)
   const layout = useRef('');
@@ -42,7 +42,7 @@ function App() {
     setAssistant(true);
     void api.onboarding({ open: true });
   };
-  // Its second part, from the Overview: where it was left, or from its start.
+  // Its second part, from Home: where it was left, or from its start.
   const openMore = (step: string | undefined) => {
     setAssistant('more');
     void api.onboarding({ open: true, ...(partOf(step) === 'more' ? {} : { step: 'iphone' }) });
@@ -91,11 +91,11 @@ function App() {
       if (cmd === 'show-whats-new') showWhatsNew();
       if (cmd === 'show-update') setUpdateOpen(true);
       if (cmd === 'add-service') animate(() => { toMain(); setAdding(true); });
-      if (cmd === 'show-hub') animate(() => { toMain(); setNav('hub'); });
+      if (cmd === 'show-hub') animate(() => { toMain(); setNav('more'); });
       if (cmd === 'show-assistant') animate(() => openSignpost());
-      if (cmd === 'show-overview') animate(() => { toMain(); setNav('overview'); });
+      if (cmd === 'show-home') animate(() => { toMain(); setNav('home'); });
       if (cmd === 'show-ai') animate(() => { toMain(); setNav('ai'); });
-      if (cmd === 'show-setup') animate(() => { toMain(); setNav('yoursetup'); });
+      if (cmd === 'show-setup') animate(() => { toMain(); setNav('general'); });
       if (cmd.startsWith('open-source:')) animate(() => { toMain(); setFocus({ id: cmd.slice(12), n: Date.now() }); });
     });
     return () => {
@@ -135,9 +135,9 @@ function App() {
 
   if (!snap) return <div className="window wide"><div className="sidebar drag" /><div className="column"><div className="empty">Checking this Mac…</div></div></div>;
 
-  // Left part-way, it stays left (the Overview offers to carry on) until it's finished.
+  // Left part-way, it stays left (Home's Add Your iPhone carries on) until it's finished.
   const showAssistant = assistant ?? (!!snap.onboarding.open || (!snap.onboarding.done && !snap.onboarding.skippedAt));
-  const leave = (patch: Partial<Snapshot['onboarding']>, to: Nav = 'overview') => {
+  const leave = (patch: Partial<Snapshot['onboarding']>, to: Nav = 'home') => {
     void api.onboarding({ ...patch, open: false });
     animate(() => {
       setAssistant(false);
@@ -145,13 +145,13 @@ function App() {
     });
   };
   // Finished: to the section it says (Explore, from setting up), or from a row on the last page, straight to that source.
-  // The second part finished, the Overview stops offering it, and opening the assistant again starts from the beginning.
+  // The second part finished, Home stops offering it, and opening the assistant again starts from the beginning.
   const finish = (showId?: string, o: { nav?: Nav; more?: boolean } = {}) => {
     leave({ done: true, ...(o.more ? { moreDone: true, step: 'done' } : {}) }, o.nav);
     if (showId) setFocus({ id: showId, n: Date.now() });
   };
   const exit = () => leave({ skippedAt: new Date().toISOString() });
-  const later = () => leave({}); // the second part, where it was: the Overview offers to carry on
+  const later = () => leave({}); // the second part, where it was: Home's Add Your iPhone carries on
   // What's new since the version you had, over whatever is open, until it's closed: then it isn't shown again.
   const newOnes = whatsNew ?? (newSeen ? null : snap.whatsNew ?? null);
   const closeNew = () => {

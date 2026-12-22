@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { countFor, listFor, listSummary, navOf, needsYou, setupNeeds, todoBadge } from '../../src/shared/lists.ts';
+import { byStep, generalBadge, inQueue, listFor, navOf, needsYou, setupBadge, setupNeeds, stepsDone, stepWord, tabBadge, todoBadge } from '../../src/shared/lists.ts';
 import { progress } from '../../src/shared/progress.ts';
 import { nextUp, summarize } from '../../src/shared/status.ts';
 import type { SourceView } from '../../src/shared/types.ts';
@@ -10,66 +10,70 @@ const v = (id: string, section: SourceView['section'], over: Partial<SourceView>
   ({ id, name: id, group: 'setup', section, records: 0, optional: false, ...over }) as SourceView;
 const ids = (g: { title?: string; rows: SourceView[] }[]) => g.map((x) => [x.title ?? 'main', x.rows.map((r) => r.id)]);
 
-test('Setup Checks: what\'s to do first (those that need you have a dot, counted in To Do), then optional, checking, all set', () => {
+test('Setup Checks: to do (what holds the rest up first), then optional, then all set; its badge is the to-dos, in orange', () => {
   const all = [
-    v('retention_google', 'todo', { needsYou: true }), v('identity', 'done'), v('iphone_notifications', 'todo', { optional: true }),
-    v('fda', 'done'), v('retention_shell', 'todo', { needsYou: true }), v('disk_space', 'working'), v('imessage', 'todo', { group: 'mac' }),
+    v('retention_google', 'todo', { needsYou: true }), v('identity', 'done'), v('iphone_notifications', 'todo', { optional: true }), v('python_env', 'todo'),
+    v('fda', 'done'), v('retention_shell', 'todo', { needsYou: true }), v('disk_space', 'working'), v('retention_maps', 'todo', { later: true }),
+    v('retention_codex', 'unavailable'), v('imessage', 'todo', { group: 'mac' }),
   ];
-  const g = listFor('setup', all);
-  assert.deepEqual(ids(g), [
-    ['main', ['retention_shell', 'retention_google']], ['Optional', ['iphone_notifications']], ['Not added yet', []], ['Checking', ['disk_space']],
-    ['All set', ['fda']], ['Not available', []],
-  ], 'who you are is in Your Setup, not here');
-  assert.equal(countFor('setup', all), 0, 'no badge: the ones that need you are counted in To Do');
-  assert.equal(setupNeeds(all), 2, 'optional checks are not counted');
-  assert.equal(listSummary('setup', g), '2 need you · 1 optional · 1 all set');
+  assert.deepEqual(ids(listFor('setup', all)), [
+    ['To do', ['retention_shell', 'retention_google', 'python_env', 'disk_space']], ['Optional', ['retention_maps', 'iphone_notifications']],
+    ['All set', ['fda', 'retention_codex']],
+  ], 'who you are is in General, not here');
+  assert.deepEqual(setupBadge(all), { n: 3, alert: true }, 'to do, and not the one being checked, nor the optional ones');
+  assert.equal(setupNeeds(all), 2, 'the ones with a dot');
+  assert.deepEqual(setupBadge([v('fda', 'working'), v('disk_space', 'done')]), { n: 0, alert: false }, 'checking: nothing to do yet');
+  assert.deepEqual(todoBadge(all.filter((x) => x.group === 'setup')), { n: 0, alert: false }, 'not on Sources as well');
 });
 
-test('the line under the title says what the badge counts, and never "all set" while checking', () => {
-  const checking = [v('identity', 'working'), v('fda', 'working')];
-  assert.equal(listSummary('setup', listFor('setup', checking)), 'Checking this Mac');
-  assert.equal(listSummary('setup', listFor('setup', [v('python_env', 'done'), v('fda', 'done')])), 'Nothing to do · 2 all set');
-  // What's worth doing but holds nothing up: to do, counted by Setup Checks' own badge (what needs you is in To Do's).
-  const keep = [v('fda', 'todo', { needsYou: true }), v('retention_safari', 'todo'), v('disk_space', 'todo')];
-  assert.equal(listSummary('setup', listFor('setup', keep)), '1 needs you · 2 to do');
-  assert.equal(countFor('setup', keep), 2);
-  assert.deepEqual(todoBadge(keep), { n: 1, alert: true });
-  assert.equal(listSummary('setup', listFor('setup', [v('fda', 'todo', { needsYou: true })])), '1 needs you');
+test('In Progress is one list, by the step each source is on, the furthest along first', () => {
   const web = (id: string, section: SourceView['section'], over: Partial<SourceView> = {}) => v(id, section, { group: 'web', ...over });
-  // To Do: what needs you now, from any stage (each row says where), then what hasn't started, what waits on a setup
-  // check (under it), and the optional ones.
+  const act = (id: string) => ({ actions: [{ id, label: id, primary: true }] }) as Partial<SourceView>;
   const mixed = [web('instagram', 'working', { needsYou: true }), web('spotify', 'working'), web('discord', 'done', { needsYou: true }), web('reddit', 'todo'),
     web('slack', 'todo', { optional: true }), web('imessage', 'todo', { group: 'mac', blockedBy: 'fda' }), web('x', 'todo'), v('fda', 'todo', { needsYou: true }),
-    web('notes', 'todo', { needsYou: true, blockedBy: 'fda' })];
-  assert.deepEqual(ids(listFor('todo', mixed)), [['Needs you now', ['instagram', 'discord', 'fda']], ['Not started', ['reddit', 'x']],
-    ['Waiting on Full Disk Access', ['imessage', 'notes']], ['Not added yet', []], ['Optional', ['slack']]], 'what waits on a setup check doesn\'t need you: the check does');
-  assert.deepEqual(todoBadge(mixed), { n: 3, alert: true }, 'the badge: what needs you now, in orange');
-  assert.equal(listSummary('todo', listFor('todo', mixed)), '3 need you now · 2 not started · 2 waiting on Full Disk Access · 1 optional');
-  // With nothing needing you: how many haven't started, plainly.
-  const calm = [web('reddit', 'todo'), web('x', 'todo'), web('slack', 'todo', { optional: true })];
-  assert.deepEqual(todoBadge(calm), { n: 2, alert: false });
-  assert.equal(listSummary('todo', listFor('todo', calm)), '2 not started · 1 optional');
-  assert.equal(listSummary('todo', listFor('todo', [])), 'Nothing to do');
-  // The other lists say how many, and how many of those need you.
-  assert.equal(listSummary('working', listFor('working', mixed)), '2 sources · 1 needs you');
-  assert.equal(listSummary('done', listFor('done', [v('photos', 'done', { group: 'mac', records: 5 })])), '1 source');
+    web('notes', 'todo', { needsYou: true, blockedBy: 'fda' }), web('photos', 'todo', { group: 'mac' }), web('calendar', 'working', { group: 'mac', queued: true }),
+    web('google', 'todo', { later: true }), web('linkedin', 'working', { onTheWay: 'ready', ...act('open-ready') })];
+  const g = listFor('progress', mixed);
+  assert.equal(g.length, 1);
+  assert.deepEqual(g[0].rows.map((r) => [r.id, stepWord(stepsDone(r))]), [['discord', 'Read'], ['calendar', 'Reading'], ['linkedin', 'Ready'],
+    ['instagram', 'Asked for'], ['spotify', 'Asked for'], ['reddit', 'Added'], ['imessage', 'Added'], ['x', 'Added'], ['notes', 'Added']],
+  'within a step, what needs you first; the check a source waits on is only in Setup Checks');
+  // On its way, offering to look for it early, or due by now: still only asked for. Found in Downloads: ready.
+  const early = { actions: [{ id: 'agent-download', label: 'Look for It' }, { id: 'open-ready', label: 'Open the Download Page' }] } as Partial<SourceView>;
+  assert.equal(stepsDone(web('discord', 'working', { waiting: true, onTheWay: 'waiting', ...early })), 2);
+  assert.equal(stepsDone(web('discord', 'working', { needsYou: true, onTheWay: 'due', ...act('agent-download') })), 2);
+  assert.equal(stepsDone(web('discord', 'working', { onTheWay: 'waiting', ...act('import-found') })), 3);
+  // One being read now goes up with the others being read.
+  assert.deepEqual(byStep(g[0].rows, (id) => id === 'spotify').slice(0, 4).map((r) => r.id), ['discord', 'calendar', 'spotify', 'linkedin']);
+  assert.deepEqual(ids(listFor('more', mixed)), [['Ready to add', ['photos', 'google']], ['Optional', ['slack']]], 'not added: this Mac\'s, and an account still to be decided');
+  assert.deepEqual(todoBadge(mixed), { n: 9, alert: true }, 'the badge: everything unfinished, in orange');
+  assert.deepEqual(tabBadge('progress', mixed), { n: 9, alert: true }, 'on In Progress');
+  assert.deepEqual(tabBadge('more', mixed), { n: 0, alert: false }, 'Add More never has one');
+  assert.deepEqual(todoBadge([web('spotify', 'done')]), { n: 0, alert: false }, 'all finished: none');
 });
 
-test('a source lives in its stage, whether or not it needs you: jumping to one goes there', () => {
-  assert.equal(navOf(v('instagram', 'working', { group: 'web', needsYou: true })), 'working');
-  assert.equal(navOf(v('reddit', 'todo', { group: 'web' })), 'todo');
+test('a source lives in Collected once it\'s in; In Progress while it\'s in your queue; Add More until then: jumping to one goes there', () => {
+  assert.equal(navOf(v('instagram', 'working', { group: 'web', needsYou: true })), 'progress');
+  assert.equal(navOf(v('spotify', 'working', { group: 'web' })), 'progress', 'on its way');
+  assert.equal(navOf(v('imessage', 'todo', { group: 'mac', blockedBy: 'fda' })), 'progress', 'waiting on a setup check');
+  assert.equal(navOf(v('reddit', 'todo', { group: 'web' })), 'progress', 'an account on your list: up next');
+  assert.equal(navOf(v('google', 'todo', { group: 'web', later: true })), 'more', 'still to be decided: one you could add');
+  assert.equal(navOf(v('photos', 'todo', { group: 'mac' })), 'more', 'this Mac\'s, not added');
+  assert.equal(navOf(v('photos', 'todo', { group: 'mac', queued: true })), 'progress', 'added');
+  assert.equal(navOf(v('slack', 'todo', { group: 'web', optional: true })), 'more', 'set aside: optional, in Add More');
   assert.equal(navOf(v('discord', 'done', { group: 'web', needsYou: true })), 'done');
   assert.equal(navOf(v('fda', 'todo', { needsYou: true })), 'setup', 'a setup check, in Setup Checks');
-  assert.equal(navOf(v('identity', 'todo')), 'yoursetup', 'who you are, in Your Setup');
-  assert.equal(navOf(v('reddit', 'unavailable', { group: 'web' })), 'hub', 'not collected: in All Sources, its page over it');
-  // New finds to look at: counted on Your Setup, not Setup Checks.
+  assert.equal(navOf(v('identity', 'todo')), 'general', 'who you are, in General');
+  assert.equal(navOf(v('reddit', 'unavailable', { group: 'web' })), 'more', 'not collected: in Add More\'s catalog');
+  assert.equal(inQueue(v('reddit', 'unavailable', { group: 'web', queued: true })), false, 'skipped: out of the queue');
+  // New finds to look at: counted on General, not Setup Checks.
   const fresh = [v('identity', 'todo'), v('retention_safari', 'todo')];
-  assert.equal(countFor('yoursetup', fresh), 1);
-  assert.equal(countFor('setup', fresh), 1);
-  assert.equal(countFor('yoursetup', [v('identity', 'done')]), 0);
+  assert.deepEqual(generalBadge(fresh), { n: 1, alert: true });
+  assert.equal(setupBadge(fresh).n, 1);
+  assert.equal(generalBadge([v('identity', 'done')]).n, 0);
 });
 
-test('Claude stopped for a sign-in: the export stays In Progress, with a dot, and To Do lists it first too', () => {
+test('Claude stopped for a sign-in: the export stays at the step it was on, with a dot, first of those there', () => {
   const at = (status: 'running' | 'needs_you') => views({ state: state((s) => {
     Object.assign(s.settings, { aiOn: true, agentExports: true });
     s.sources.instagram = { agent: { mode: 'request', status, at: hoursAgo(0), ...(status === 'needs_you' ? { note: 'Sign in to Instagram in Chrome.' } : {}) } };
@@ -80,41 +84,51 @@ test('Claude stopped for a sign-in: the export stays In Progress, with a dot, an
   assert.equal(find(running, 'instagram').section, 'working');
   assert.equal(find(stopped, 'instagram').section, 'working', 'the same place it was');
   assert.equal(needsYou(find(stopped, 'instagram')), true);
-  assert.ok(listFor('working', stopped)[0].rows.some((r) => r.id === 'instagram'));
-  assert.ok(listFor('todo', stopped)[0].rows.some((r) => r.id === 'instagram'), 'Needs you now');
-  assert.ok(!listFor('todo', running).some((g) => g.rows.some((r) => r.id === 'instagram')), 'at work, it isn\'t in To Do at all');
-  assert.equal(listFor('todo', stopped)[0].rows.length, listFor('todo', running)[0].rows.length + 1);
+  const rows = (vs: SourceView[]) => listFor('progress', vs)[0].rows;
+  assert.equal(stepsDone(find(stopped, 'instagram')), stepsDone(find(running, 'instagram')), 'the same step');
+  const at2 = rows(stopped).filter((r) => stepsDone(r) === stepsDone(find(stopped, 'instagram')));
+  assert.equal(at2[0].id, 'instagram');
+  assert.equal(rows(stopped).length, rows(running).length, 'in the list once, either way');
 });
 
-test('exports not asked for yet are in To Do\'s Not started, not with what needs you now', () => {
+test('an account on your list not asked for yet is in your queue, added, without a dot', () => {
   const vs = views();
   const discord = vs.find((x) => x.id === 'discord')!;
   assert.equal(discord.section, 'todo');
   assert.ok(!discord.needsYou);
-  assert.ok(listFor('todo', vs)[1].rows.some((r) => r.id === 'discord'));
-  assert.ok(!listFor('todo', vs)[0].rows.some((r) => r.group === 'web'), 'no export needs you before anything has happened');
+  assert.ok(listFor('progress', vs)[0].rows.some((r) => r.id === 'discord'));
+  assert.equal(stepWord(stepsDone(discord)), 'Added');
+  assert.ok(!listFor('more', vs)[0].rows.some((r) => r.id === 'discord'), 'not offered to add again');
+  assert.ok(!listFor('progress', vs)[0].rows.some((r) => r.group === 'web' && needsYou(r)), 'no export needs you before anything has happened');
 });
 
-test('the Dock badge counts what To Do lists as needing you now', () => {
+test('the Dock badge counts what needs you: In Progress\'s sources and Setup Checks\' checks, each once', () => {
   for (const vs of [views(), views({ probe: undefined }), views({ stats: stats({ imessage: { count: 10 } }) })]) {
-    assert.equal(summarize(vs, input().stats).needsYou, listFor('todo', vs)[0].rows.length);
+    assert.equal(summarize(vs, input().stats).needsYou, listFor('progress', vs)[0].rows.filter(needsYou).length + setupNeeds(vs));
+    assert.ok(!listFor('progress', vs)[0].rows.some((r) => r.group === 'setup'));
   }
 });
 
-test('set up with just this Mac: the iPhone, accounts and history settings are not added yet, listed apart and not counted', () => {
+test('set up with just this Mac: the iPhone, accounts and history settings are not added yet, among the optional ones and not counted', () => {
   const after = views({ state: state((s) => { s.onboarding = { done: true }; }) });
   const later = after.filter((x) => x.later).map((x) => x.id);
   for (const id of ['google_takeout', 'spotify', 'other_mail', 'iphone_backup', 'retention_google']) assert.ok(later.includes(id), `${id}: ${later.join()}`);
   for (const id of ['imessage', 'disk_space', 'fda', 'identity']) assert.ok(!later.includes(id), `${id}: this Mac and setting up's own checks are what they are`);
-  const todo = listFor('todo', after);
+  const todo = listFor('more', after);
   const group = (t: string) => todo.find((g) => g.title === t)!.rows.map((r) => r.id);
-  assert.ok(group('Not added yet').includes('google_takeout'));
-  assert.ok(!group('Not started').some((id) => later.includes(id)), 'not to do yet');
+  assert.ok(group('Ready to add').includes('google_takeout'), 'one you could add, in Add More');
+  assert.ok(!listFor('progress', after).some((g) => g.rows.some((r) => later.includes(r.id))), 'not in your queue: you haven\'t added it');
   assert.ok(group('Optional').includes('google_photos_drive'), 'an optional account stays with the optional ones');
-  assert.equal(todoBadge(after).n, group('Not started').length);
-  assert.equal(summarize(after, null).todo, group('Not started').length, 'the Overview counts the same');
-  assert.ok(listFor('setup', after).find((g) => g.title === 'Not added yet')!.rows.some((r) => r.id === 'retention_google'));
-  assert.equal(countFor('setup', after), listFor('setup', after)[0].rows.filter((r) => !needsYou(r)).length);
+  assert.equal(todoBadge(after).n, listFor('progress', after).reduce((n, g) => n + g.rows.length, 0), 'the badge: all that\'s in In Progress, nothing not added yet');
+  // Added (Add), it's in your queue, and no longer waiting to be decided.
+  const added = views({ state: state((s) => { s.onboarding = { done: true }; s.sources.google_takeout = { queuedAt: hoursAgo(0) }; }) });
+  const gt = added.find((x) => x.id === 'google_takeout')!;
+  assert.ok(gt.queued && !gt.later);
+  assert.equal(navOf(gt), 'progress');
+  assert.ok(listFor('setup', after).find((g) => g.title === 'Optional')!.rows.some((r) => r.id === 'retention_google'));
+  const checks = listFor('setup', after)[0].rows;
+  assert.equal(setupBadge(after).n, checks.filter((r) => r.section === 'todo').length, 'not added yet: not counted');
+  assert.ok(!checks.some((r) => r.later));
   const next = nextUp(after);
   const nv = after.find((x) => x.id === next);
   assert.ok(!nv || (!nv.later && (nv.group !== 'setup' || !!nv.needsYou)), `up next: ${next}, not a check that doesn't need you, nor one not added yet`);

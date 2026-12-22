@@ -84,6 +84,17 @@ test('the tiles say what each artifact holds', async () => {
   assert.doesNotMatch(await run.page.locator('[data-testid=explore-home]').innerText(), /corpus/i, 'plain words');
 });
 
+test('your year\'s tile is the year in its photos', async () => {
+  const pics = card('year').locator('[data-testid=year-photos] img');
+  await pics.first().waitFor({ timeout: 60_000 });
+  const w = await pics.evaluateAll((els) => els.map((e) => ({ src: (e as HTMLImageElement).src.slice(0, 11), wide: e.getBoundingClientRect().width })));
+  assert.ok(w.every((x) => x.src === 'data:image/' && x.wide > 0), JSON.stringify(w));
+  // A handful stand side by side, from one end of the tile to the other.
+  const box = (await card('year').boundingBox())!;
+  if (await card('year').locator('.reel-still').count()) assert.ok(w.reduce((a, x) => a + x.wide, 0) > box.width - 2 * w.length - 2, 'they fill it');
+  await shot(run.page, 'explore-year-tile');
+});
+
 test('a tile without enough to show is locked, and says what would unlock it', async () => {
   // This corpus has two days of steps, a few searches and one video, and no music.
   for (const id of ['listening', 'movement', 'curiosity', 'watching', 'they-know']) {
@@ -728,7 +739,7 @@ test('Back returns to a page as you left it: its search, sort, year and scroll; 
   assert.equal(await p.locator('.explore-scroll').evaluate((el) => el.scrollTop), top, 'scrolled where it was');
 
   // Leaving Explore for the rest of the window and coming back: the same page, the same year.
-  await p.click('[data-testid=nav-overview]');
+  await p.click('[data-testid=nav-home]');
   await p.locator('[data-testid=explore]').waitFor({ state: 'detached' });
   await p.click('[data-testid=nav-explore]');
   await p.locator('[data-testid=explore-made]').waitFor();

@@ -13,7 +13,7 @@ import { AiMark, Button, reducedMotion } from './ui.tsx';
 import { ASK_DEMO_MS, AskDemo } from './welcome.tsx';
 import { Portrait } from './yourself_slider.tsx';
 
-export type IntroId = 'yourself' | 'ask';
+export type IntroId = 'yourself' | 'ask' | 'core'; // core: Core Memories' roll-in (explore_core.tsx)
 
 // Gone past with Continue: kept in the settings (Settings.introsSeen), and here too while the window is open, for
 // Read-only mode, which keeps no settings.

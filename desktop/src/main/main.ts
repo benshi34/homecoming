@@ -22,6 +22,7 @@ import { agentBrowser, agentProvider, agentReady, claudeInboxes, macDefault, pag
 import { buildNote, compareVersions, parseChangelog, type Release, whatsNewSince } from '../shared/version.ts';
 import type { AgentMode, AgentState, AppState, BuildInfo, Candidate, DirectoryEntry, Discovery, ExportPart, FoundService, Identified, Identity, MappingPreview, NotifyCheck, Probe, ServiceEntry, SignInCheck, Snapshot, SourceState, SourceView, Stats, UpdateView } from '../shared/types.ts';
 import { agentLink } from '../shared/agent_link.ts';
+import { TRY_IDS, type TryId } from '../shared/home.ts';
 import { agentProfile, Ask, findClaude, findCodex, addShellPath } from './ask.ts';
 import { Yourself } from './yourself.ts';
 import type { YPerson, YPortrait } from '../shared/yourself.ts';
@@ -29,6 +30,8 @@ import { NO_HOOKS, pruneRuns, runDir, runRoot, setRunBase } from './run_dirs.ts'
 import { tieToApp } from './tied.ts';
 import { Bridge, type StreamResult } from './bridge.ts';
 import { exploreRunner } from './explore.ts';
+import { CoreFeelingsFile, readMoments } from './core_feelings.ts';
+import { type CoreMemories, isFeeling } from '../shared/explore.ts';
 import { openInPhotos, registerMediaScheme, serveMedia } from './media.ts';
 import { type ShareOp, shareOps } from './share.ts';
 import { agentPrompt, type AgentOutcome, type AgentRun, runAgent, visitPrompt } from './export_agent.ts';
@@ -93,7 +96,7 @@ let candidates: Candidate[] = [];
 let candidatesReady = false;
 let discovery: Discovery | null = null;
 // Jobs that have finished but whose results aren't in the stats yet: shown as still working until the
-// refresh lands, so a source goes In Progress -> Collected without flashing back to "Ready to read".
+// refresh lands, so a source goes On its way -> Collected without flashing back to "Ready to read".
 const finishing: Snapshot['jobs'] = [];
 const bridge = new Bridge(P);
 const logLines: { time: string; line: string }[] = [];
@@ -357,7 +360,7 @@ function agentInstalled(): boolean {
   if (!agentFound || Date.now() - agentFound.at > 30_000) agentFound = { at: Date.now(), bin: agentBin() };
   return !!agentFound.bin;
 }
-// Where Do It for Me works (Your Setup), and whether it can: Claude Code, a browser the Claude in Chrome extension works
+// Where Do It for Me works (General), and whether it can: Claude Code, a browser the Claude in Chrome extension works
 // in, and a claude.ai sign-in (src/shared/setup.ts). The tests' and the demo's stand-in drives no browser and has no
 // sign-in of its own, so it's only Claude Code being there.
 const claudeBrowser = () => agentBrowser(probe?.browsers ?? [], store.state.settings.agentBrowser);
@@ -431,6 +434,61 @@ async function yourselfOp(a: YourselfOp): Promise<unknown> {
     case 'reset': return a.id ? yourself.reset(a.id) : null;
   }
   return null;
+}
+
+// Core Memories (explore.py core, main core_feelings.ts): the feelings the assistant read in its moments and the ones you
+// recolored, and a read by the assistant, under the same conditions as an answer in Ask: AI on, its data settings
+// confirmed, and it able to answer. One read at a time; asking while one is going waits for it. AI turned off stops it
+// (ask.stopAll), keeping what it had read.
+let coreFile: CoreFeelingsFile | null = null;
+const coreFeelings = () => (coreFile ??= new CoreFeelingsFile(READONLY ? null : path.join(app.getPath('userData'), 'core-feelings.json')));
+let coreReading: Promise<unknown> | null = null;
+
+async function coreOp(op: string, args: unknown[]): Promise<unknown> {
+  switch (op) {
+    case 'core-feelings': return { ...coreFeelings().get(), reading: !!coreReading };
+    case 'core-recolor':
+      coreFeelings().recolor(String(args[0] ?? ''), isFeeling(args[1]) ? args[1] : null);
+      return coreFeelings().get();
+    case 'core-forget':
+      coreFeelings().clearAi();
+      return coreFeelings().get();
+    case 'core-hide': // [id, hidden]; [null]: show them all again
+      coreFeelings().hide(typeof args[0] === 'string' ? args[0] : null, args[1] !== false);
+      return coreFeelings().get();
+    case 'core-read': {
+      if (coreReading) return coreReading;
+      if (aiOff()) return { error: 'AI is off. Turn it on in AI Settings to have your assistant read these.' };
+      const s = store.state.ask;
+      if (!retentionOk(s, s.provider)) return { error: 'confirm-retention', provider: s.provider };
+      const blocked = await agentBlocked();
+      if (blocked) return { error: blocked };
+      const by = PROVIDER[s.provider]?.name ?? 'Your assistant';
+      coreReading = (async () => {
+        const core = await explore!('core', []) as CoreMemories | { error: string };
+        if (!core || 'error' in core) return { error: core?.error ?? 'Core Memories isn’t built yet.' };
+        const hidden = new Set(coreFeelings().get().hidden);
+        const moments = core.moments.filter((m) => !hidden.has(m.id)); // the ones you hid aren't sent
+        const ids = new Set(moments.map((m) => m.id));
+        let first = true;
+        try {
+          await readMoments(moments, (prompt) => ask.complete(prompt, 300_000), (got) => {
+            coreFeelings().addAi(by, got, first ? ids : undefined);
+            first = false;
+          });
+          return { ...coreFeelings().get(), reading: false };
+        } catch (e) {
+          const err = e as Error & { detail?: string };
+          if (err.detail) log(`Core Memories: ${err.detail.split('\n').slice(-3).join(' ')}`);
+          return { error: aiOff() ? 'AI was turned off, so your assistant stopped reading.' : err.message };
+        }
+      })().finally(() => {
+        coreReading = null;
+      });
+      return coreReading;
+    }
+  }
+  return { error: `unknown ${op}` };
 }
 
 // Making sense of a download: the request goes to the agent Ask uses, signed in the same way (account, key or the
@@ -665,7 +723,7 @@ function currentViews(): SourceView[] {
     mail: mailPlaces(), signIns, readOnly: READONLY }); // (the demo too: its checks don't run)
 }
 
-// Which services Claude's browser (Chrome, or the one picked in Your Setup) and Safari are signed in to, for Do It for Me (bridge.py signins): their session cookies'
+// Which services Claude's browser (Chrome, or the one picked in General) and Safari are signed in to, for Do It for Me (bridge.py signins): their session cookies'
 // names and dates, never their values, and only for the services here. Checked at the start, when Ask for Everything
 // opens or you say Check Again, every few minutes, and often while Claude waits on a sign-in. ids: just these.
 let signIns: SignInCheck | null = null;
@@ -680,7 +738,7 @@ async function checkBrowserSignIns(ids?: string[]) {
   }
 }
 
-// Pages in the browser Do It for Me works in (Chrome, or the one picked in Your Setup), in the profile Claude in Chrome
+// Pages in the browser Do It for Me works in (Chrome, or the one picked in General), in the profile Claude in Chrome
 // works in (a sign-in there is one Do It for Me can use). Tests log them, like links; the demo doesn't open a browser.
 function openInChrome(urls: string[]) {
   if (!urls.length) return;
@@ -1252,13 +1310,13 @@ async function handleDownloadsFile(p: string, size: number) {
 
 type Payload = { inbox?: string; mode?: string; offset?: number; q?: string; dismissed?: string[]; password?: string; reason?: string; identity?: Identity; name?: string; index?: number; paths?: string[]; confirmed?: boolean; key?: string; value?: unknown;
   slugs?: string[]; domains?: string[]; url?: string; slug?: string; examples?: boolean; prompt?: string; text?: string; mapping?: unknown; share?: boolean; reply?: string;
-  ids?: string[]; send?: boolean };
+  ids?: string[]; send?: boolean; fresh?: boolean; added?: boolean; count?: number; quiet?: boolean };
 
-// The browser export pages open in ("Open in Safari"): the one chosen in Your Setup, else the Mac's default for web links.
+// The browser export pages open in ("Open in Safari"): the one chosen in General, else the Mac's default for web links.
 const chosenPageBrowser = () => pageBrowser(probe?.browsers ?? [], store.state.settings.pageBrowser);
 const defaultBrowser = () => chosenPageBrowser()?.name ?? macBrowser();
 // The Mac's own default: as the probe found it (Launch Services), else as Electron says, by the name the probe gives
-// that app ("Google Chrome" is Chrome), so Your Setup lists it once, under one name.
+// that app ("Google Chrome" is Chrome), so General lists it once, under one name.
 const macFound = () => macDefault(probe?.browsers ?? [], electronBrowser());
 const macBrowser = () => macFound()?.name ?? electronBrowser();
 let browserName: string | null = null;
@@ -1287,7 +1345,7 @@ async function openExternal(url: string) {
 
 // ---------------------------------------------------------------- your setup
 
-// What was found on this Mac and what's used instead (src/shared/setup.ts), for the Your Setup page.
+// What was found on this Mac and what's used instead (src/shared/setup.ts), for the General page.
 function setupView(): Snapshot['setup'] {
   const s = store.state.settings;
   const b = claudeBrowser();
@@ -1303,7 +1361,7 @@ function setupView(): Snapshot['setup'] {
   };
 }
 
-// What Your Setup tells the Python (src/shared/setup.ts setupEnv), and which browser's sign-ins signins.py reads: the
+// What General tells the Python (src/shared/setup.ts setupEnv), and which browser's sign-ins signins.py reads: the
 // one Do It for Me works in, once the probe has found it.
 function applySetupEnv() {
   const b = claudeBrowser();
@@ -1327,7 +1385,7 @@ function maybeStartWatcher() {
 }
 let watcherOn = false;
 
-// A setting in Your Setup changed: the connectors hear of it, and what it changes is read again. A browser turned on
+// A setting in General changed: the connectors hear of it, and what it changes is read again. A browser turned on
 // or off: browsing history. The phone region: the probe (identity's numbers), and the sources that put names to
 // numbers (Messages, calls). Documents only in the cloud turned on: documents, to read them (off: nothing to do;
 // what was read stays).
@@ -1360,6 +1418,24 @@ function setupChanged(was: Snapshot['settings'], now: Snapshot['settings']) {
 // What a source's page charts: its parts in the library. The iPhone backup's, without the phone's own details (the
 // device tier) and Health's raw samples, which would drown everything you did.
 const glances = new Map<string, { at: string; data: unknown }>();
+// The Collected tab's stats (py/collection.py), kept until the library changes.
+let collectionKept: { at: string; data: unknown } | null = null;
+let collectionRun: { at: string; p: Promise<unknown> } | null = null;
+const collectionFile = () => path.join(app.getPath('userData'), 'explore-cache', 'collection.json');
+const COLLECTION_VERSION = 4; // py/collection.py's output: raised when it changes, so what's kept is worked out again
+// Each collected source's records, by the manifest keys they're under: {source id: keys}.
+function collectedGroups(): Record<string, string[]> {
+  const groups: Record<string, string[]> = {};
+  for (const v of views) {
+    const s = BY_ID[v.id];
+    if (s && v.section === 'done' && v.group !== 'setup') {
+      const keys = glanceKeys(s);
+      if (keys.length) groups[v.id] = keys;
+    }
+  }
+  return groups;
+}
+
 function glanceKeys(src: Source): string[] {
   const m = Object.keys(stats?.manifest ?? {});
   const keys = [...producesFor(src, probe, store.state.sources[src.id]), ...(src.producesPrefix ? m.filter((k) => k.startsWith(src.producesPrefix!)) : [])];
@@ -1490,7 +1566,7 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
       return { ok: true };
     }
     case 'iphone-run': {
-      // The backup of the device picked in Your Setup (else the one read before, else the newest iPhone's).
+      // The backup of the device picked in General (else the one read before, else the newest iPhone's).
       const b = latestBackup(probe, store.state.settings.iphoneDevice);
       // Over what was read from another device: only once you've said so (its page asks), since after this the app can't
       // tell the two apart.
@@ -1565,6 +1641,45 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
         return { ok: false, error: (e as Error).message };
       }
     }
+    // Every collected source at once, for the Collected tab (py/collection.py). Kept until the library changes, here and
+    // on disk, since it takes a few seconds on a big library: asked for without `fresh`, what's kept comes at once (marked
+    // stale when the library has changed since); with it, the answer waits for the library as it is now.
+    case 'collection': {
+      const groups = collectedGroups();
+      const at = `${COLLECTION_VERSION}:${JSON.stringify(groups)}@${stats?.db_mtime ?? 0}`;
+      if (!collectionKept) {
+        try {
+          collectionKept = JSON.parse(fs.readFileSync(collectionFile(), 'utf8'));
+        } catch {
+          /* none kept yet */
+        }
+      }
+      if (collectionKept?.at === at) return { ok: true, data: collectionKept.data };
+      // Kept from before the library last changed: shown while the new one is worked out (not if an older app version kept it).
+      if (collectionKept?.at.startsWith(`${COLLECTION_VERSION}:`) && !payload.fresh) return { ok: true, data: { ...(collectionKept.data as object), stale: true } };
+      if (collectionRun?.at !== at) {
+        const run = { at, p: bridge.json(['collection'], JSON.stringify({ groups }), 180_000) };
+        collectionRun = run;
+        void run.p.then((data) => {
+          collectionKept = { at, data };
+          fs.mkdirSync(path.dirname(collectionFile()), { recursive: true });
+          fs.writeFileSync(collectionFile(), JSON.stringify(collectionKept));
+        }, () => {}).finally(() => collectionRun === run && (collectionRun = null));
+      }
+      try {
+        return { ok: true, data: await collectionRun!.p };
+      } catch (e) {
+        return { ok: false, error: (e as Error).message };
+      }
+    }
+    // A record for each collected source's card (py/glance.py cards), picked at random each time: a new set on asking.
+    case 'cards': {
+      try {
+        return { ok: true, data: await bridge.json(['cards'], JSON.stringify({ groups: collectedGroups() }), 60_000) };
+      } catch (e) {
+        return { ok: false, error: (e as Error).message };
+      }
+    }
     // Records to show as they are (py/glance.py samples): a few from each year, the latest, a random handful, or all of
     // them a page at a time, searched.
     case 'samples': {
@@ -1597,7 +1712,7 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
     case 'show-ai':
       sendToWindow('show-ai');
       return { ok: true };
-    // What was read from a backup that isn't yours (Your Setup picked another device), taken out of the library.
+    // What was read from a backup that isn't yours (General picked another device), taken out of the library.
     // A job in the queue, like a read: it rewrites what an iPhone read writes, so it never runs alongside one. It says
     // how it went when it's done (queue.onFinish), then the search index is rebuilt in the same run.
     case 'forget-phone': {
@@ -1668,7 +1783,7 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
       });
       // Where it went, and the way back (setup checks stay in Setup Checks, under Not available).
       if (src && src.group !== 'setup') {
-        toast(reason === 'Not now' ? `${src.name} is set aside, under Optional in To Do.` : `${src.name} is skipped. It's in All Sources if you want it back.`, 'info',
+        toast(reason === 'Not now' ? `${src.name} is set aside, under Optional in Add More.` : `${src.name} is skipped. Add More still has it, with every other source, if you want it back.`, 'info',
           { sourceId, action: 'unskip' });
       }
       break;
@@ -1748,14 +1863,14 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
       const here = CATALOG.find((x) => (x.group === 'web' || x.group === 'guided') && same({ name: x.name, domains: x.domains ?? [] }));
       if (here) {
         toast(`${here.name} is already in the app.`);
-        return { ok: true, id: here.id };
+        return { ok: true, id: here.id, data: { existed: true } };
       }
       const known = discovery?.found.find(same) ?? directory().find(same);
       // A name the directory files under a site the app reads itself ("Gmail" is Google's).
       const builtIn = known && CATALOG.find((x) => !x.custom && (x.domains ?? []).some((d) => known.domains.some((k) => parentsOf(k).includes(d))));
       if (builtIn) {
         toast(`${known.name} is part of ${builtIn.name}, which is already in the app.`);
-        return { ok: true, id: builtIn.id };
+        return { ok: true, id: builtIn.id, data: { existed: true } };
       }
       const id = addService(known ? serviceFromFound(known) : { name, domains: domain ? [domain] : [], site: domain ? full : undefined }, 'you');
       push();
@@ -1774,6 +1889,37 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
       push();
       return { ok: true, ids };
     }
+    case 'queue': {
+      // Add (Add More): into your queue, In Progress, until it's in your library. One skipped is included again, and
+      // what can start without you starts: a source on this Mac is read, and the iPhone's backup when there's one.
+      // added: just added from the directory (Undo takes it out again); count: the last of several added at once.
+      if (!src || src.group === 'setup') return { ok: false, error: 'not a source' };
+      if (currentViews().find((x) => x.id === sourceId)?.section === 'done') break; // in your library already: nothing to queue
+      const was = st().skipped;
+      if (was) await act(sourceId, 'unskip');
+      store.update(() => {
+        st().queuedAt = new Date().toISOString();
+        if (was) st().undoSkip = was;
+        else delete st().undoSkip;
+      });
+      const v = currentViews().find((x) => x.id === sourceId);
+      const start = v?.section === 'todo' ? v.actions.find((a) => a.id === 'run' || a.id === 'iphone-run') : undefined;
+      if (start) await act(sourceId, start.id); // the iPhone's may want a password or a yes first: its row says so
+      if (!payload.quiet) {
+        const n = payload.count ?? 1;
+        toast(n > 1 ? `${n} added to In Progress` : `${src.name} added to In Progress`, 'info',
+          n > 1 || start ? undefined : { sourceId, action: payload.added && src.custom ? 'remove-service' : 'unqueue' });
+      }
+      break;
+    }
+    case 'unqueue':
+      // Undo, from the note that it was added: out of the queue, back where it was (skipped again, if it had been).
+      store.update(() => {
+        delete st().queuedAt;
+        if (st().undoSkip) st().skipped = st().undoSkip;
+        delete st().undoSkip;
+      });
+      break;
     case 'remove-service':
       if (!src?.custom) return { ok: false, error: 'not a service you added' };
       store.update((s) => {
@@ -1898,7 +2044,7 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
       push();
       return { ok: true, ids: list.map((x) => x.id) };
     }
-    // Do It for Me: Claude Code in the person's browser (Chrome, or the one picked in Your Setup). A few at once (AI
+    // Do It for Me: Claude Code in the person's browser (Chrome, or the one picked in General). A few at once (AI
     // Settings), each in a tab group of its own; one for a service at a time.
     case 'agent-request':
     case 'agent-download':
@@ -2936,14 +3082,14 @@ function buildMenu() {
       { label: 'Check for Updates…', click: () => void checkForUpdate(true) }, { type: 'separator' },
       { label: 'Settings…', accelerator: 'Cmd+,', click: send('show-settings') },
       { label: 'Setup Assistant…', accelerator: 'Cmd+Shift+A', click: send('show-assistant') },
-      { label: 'All Sources', accelerator: 'Cmd+Shift+S', click: send('show-hub') },
+      { label: 'Add More Sources', accelerator: 'Cmd+Shift+S', click: send('show-hub') },
       { label: 'Add a Source…', accelerator: 'Cmd+Shift+N', click: send('add-service') },
       { label: 'Export Your Library…', accelerator: 'Cmd+Shift+E', click: send('show-export') },
       { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' },
     ] },
     { role: 'editMenu' },
     { label: 'View', submenu: [
-      { label: 'Overview', accelerator: 'Cmd+1', click: send('show-overview') },
+      { label: 'Home', accelerator: 'Cmd+1', click: send('show-home') },
       { type: 'separator' }, { role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'togglefullscreen' },
     ] },
     { role: 'windowMenu' },
@@ -3096,6 +3242,8 @@ function wireIpc() {
     if ('agentsAtOnce' in patch) patch.agentsAtOnce = agentsAtOnce(patch); // 1 to 5
     if ('explorePins' in patch) patch.explorePins = Array.isArray(patch.explorePins) ? [...new Set(patch.explorePins.filter((x) => typeof x === 'string'))].slice(0, 40) : [];
     if ('introsSeen' in patch) patch.introsSeen = Array.isArray(patch.introsSeen) ? [...new Set(patch.introsSeen.filter((x) => typeof x === 'string'))].slice(0, 20) : [];
+    // Added to, never taken from: each part of the window says what was just done (renderer/tried.ts) without knowing the rest.
+    if ('tried' in patch) patch.tried = [...new Set([...(store.state.settings.tried ?? []), ...(Array.isArray(patch.tried) ? patch.tried : []).filter((x) => typeof x === 'string' && TRY_IDS.includes(x as TryId))])];
     store.update((s) => Object.assign(s.settings, patch));
     setupChanged(was, store.state.settings);
     if ('background' in patch || 'openAtLogin' in patch) syncLoginItem();
@@ -3180,6 +3328,7 @@ function wireIpc() {
         return err ? { error: err } : { ok: true };
       });
     }
+    if (a.op.startsWith('core-')) return coreOp(a.op, a.args ?? []);
     return explore!(a.op, a.args);
   });
   // Export Your Library (library_export.ts): what it would take, then one export at a time to where the save dialog says.

@@ -9,7 +9,7 @@ export interface Placed { w: number; h: number; row: number; col: number }
 
 // The home's tiles, in the order they come in, and their sizes in a grid of three columns (two in a narrow window).
 export const HOME_TILES: Record<string, Shape> = {
-  year: { w: 'full', h: 1 }, 'on-this-day': { w: 2, h: 2 }, people: { w: 1, h: 2 }, places: { w: 2, h: 1 }, 'they-know': { w: 2, h: 1 },
+  core: { w: 'full', h: 1 }, year: { w: 'full', h: 1 }, 'on-this-day': { w: 2, h: 2 }, people: { w: 1, h: 2 }, places: { w: 2, h: 1 }, 'they-know': { w: 2, h: 1 },
   listening: { w: 1, h: 2 }, movement: { w: 2, h: 1 }, curiosity: { w: 1, h: 1 }, journeys: { w: 2, h: 1 }, watching: { w: 1, h: 1 },
   rhythms: { w: 1, h: 1 }, groups: { w: 1, h: 1 }, firsts: { w: 1, h: 1 }, made: { w: 'full', h: 1 }, stream: { w: 'full', h: 1 },
 };

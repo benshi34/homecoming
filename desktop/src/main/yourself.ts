@@ -144,7 +144,7 @@ export class Yourself {
     return (await this.py<{ faceless: YFaceless }>(['faceless'], JSON.stringify({ also: this.inPhotos() }))).faceless;
   }
 
-  // The name your face has in Photos, when it's none of Your Setup's: said here, and kept by Query a Past You alone, so it
+  // The name your face has in Photos, when it's none of the names in General: said here, and kept by Query a Past You alone, so it
   // finds your photos and never marks a message or a mail as yours. null forgets it.
   private get inPhotosFile() {
     return path.join(this.folder, 'photos-name.json');

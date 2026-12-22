@@ -1,4 +1,4 @@
-// Your Setup's defaults (src/shared/setup.ts): which browser Do It for Me works in, whether it can run and why not,
+// General's defaults (src/shared/setup.ts): which browser Do It for Me works in, whether it can run and why not,
 // what the connectors are told; and phone numbers read in the region chosen (src/shared/identity.ts).
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';

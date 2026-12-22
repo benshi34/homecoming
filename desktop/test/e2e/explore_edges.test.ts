@@ -129,6 +129,41 @@ test('an index with nothing in it: every tile opens, locked or empty, and says s
   });
 });
 
+test('a year without photos: its tile and its story open on faces, or its days, never on nothing', async () => {
+  const sb = sandbox();
+  execFileSync(PY, [path.join(DESKTOP, 'test/fixtures/make_fixtures.py'), 'explore-corpus', sb.corpus]);
+  const sql = (q: string) => execFileSync('sqlite3', [path.join(sb.corpus, 'corpus.db'), q]);
+  sql("delete from records where kind in ('photo', 'video')");
+  const open = async (want: string) => {
+    const run = await launch(sandboxEnv(sb, { UMP_NO_AUTORUN: '1', UMP_TZ: 'UTC' }));
+    try {
+      await run.page.emulateMedia({ reducedMotion: 'reduce' });
+      await run.page.locator('[data-testid=nav-explore]').click();
+      const tile = run.page.locator('[data-testid=explore-card-year]');
+      await tile.locator(`[data-testid=${want}]`).waitFor({ timeout: 60_000 });
+      assert.equal(await tile.locator('[data-testid=year-photos]').count(), 0);
+      const parts = tile.locator(want === 'year-faces' ? '.avatar' : 'rect');
+      assert.ok(await parts.count() > 0, want);
+      await tile.click();
+      await run.page.locator(`[data-testid=year-story] [data-testid=${want}]`).waitFor({ timeout: 60_000 });
+      assert.deepEqual(run.errors, []);
+    } finally {
+      await run.close();
+    }
+  };
+  try {
+    await open('year-days'); // two people that year: too few for a row of faces
+    // Three more, invented.
+    sql(`insert into records (source, id, kind, ts, is_me, author, thread, thread_name, participants, text, meta)
+      select source, id || '-' || n.x, kind, ts, is_me, case when is_me = '1' then author else n.x end, 'new-' || n.x, n.x, n.x, text, meta from records,
+      (select 'Mary Jackson' x union select 'Annie Easley' union select 'Hedy Lamarr') n
+      where source = 'imessage' and kind = 'message' and thread_name = 'Grace H' and ts like '2025%'`);
+    await open('year-faces');
+  } finally {
+    sb.cleanup();
+  }
+});
+
 test('everything on one day: one year, one day, every tab and year', async () => {
   await withLibrary('one-day', async (r) => {
     const opened = await walk(r);

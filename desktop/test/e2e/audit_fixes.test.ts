@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { act, DESKTOP, find, launch, readJson, type Running, type Sandbox, sandbox, sandboxEnv, snap, until } from './harness.ts';
+import { act, DESKTOP, find, launch, readJson, type Running, type Sandbox, sandbox, sandboxEnv, snap, until, openSources } from './harness.ts';
 
 let sb: Sandbox;
 let env: Record<string, string>;
@@ -119,7 +119,7 @@ test('leaving the Setup Assistant on its welcome page stops the wait: Downloads 
 test('Do It for Me\'s Not Now is remembered: the page leads with opening it yourself', async () => {
   const p = await start({ done: true, moreDone: true });
   await p.evaluate(() => (window as unknown as { api: { settings(x: object): Promise<unknown> } }).api.settings({ aiOn: true, aiAgreedAt: new Date().toISOString() }));
-  await p.locator('[data-testid=nav-todo]').click();
+  await openSources(p, 'progress');
   await p.locator('[data-testid=row-discord]').click();
   await p.locator('[data-testid=detail][data-source=discord] button[data-action=agent-request]').click();
   await p.locator('[data-testid=agent-opt-in] button[data-action=agent-not-now]').click();

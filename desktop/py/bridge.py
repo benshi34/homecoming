@@ -2047,6 +2047,13 @@ def main(argv):
         import glance
         db = CORPUS / "corpus.db"
         out(glance.glance(db, rest) if db.exists() else {"total": 0})
+    elif cmd == "collection":
+        # Every collected source at once, for the Collected tab (collection.py): {"groups": {source id: manifest keys}} on stdin.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import collection
+        db = CORPUS / "corpus.db"
+        groups = json.load(sys.stdin).get("groups", {})
+        out(collection.collection(db, groups) if db.exists() else collection.collection(db, {}))
     elif cmd == "signins":
         # Which services Chrome and Safari are signed in to (signins.py), from cookie names and dates: never values.
         sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -2060,6 +2067,14 @@ def main(argv):
         a = json.loads(sys.stdin.read() or "{}")
         out(glance.samples(db, a.get("sources", []), a.get("mode", "years"), int(a.get("limit", 12)), int(a.get("offset", 0)), a.get("q", ""))
             if db.exists() else {"rows": [], "total": 0})
+    elif cmd == "cards":
+        # A record for each collected source's card (glance.py cards): {"groups": {source id: manifest keys}} on stdin.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import glance
+        db = CORPUS / "corpus.db"
+        groups = json.loads(sys.stdin.read() or "{}").get("groups", {})
+        import explore  # a photo's card only when there's a picture of it here (explore.py makes the thumbnails)
+        out(glance.cards(db, groups, picture=lambda src, rid, m: explore.preview_file(src, rid, m.get("files")) is not None) if db.exists() else {})
     else:
         print(f"unknown command {cmd}", file=sys.stderr)
         return 2

@@ -11,6 +11,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { fitRange } from '../shared/share.ts';
 import { api } from './api.ts';
+import { markTried } from './tried.ts';
 import { Glyph } from './icons.tsx';
 import { Button, Sheet, Spinner } from './ui.tsx';
 
@@ -111,7 +112,10 @@ export function ShareSheet({ title, intro, size, picture, name, controls, note, 
       if (res.error) setSaid({ text: res.error, error: true });
       else if (op === 'copy') setSaid({ text: 'Copied. Paste it into a message.' });
       else if (op === 'save' && res.ok) setSaid({ text: `Saved “${res.file}” in ${res.folder}.`, saved: true });
-      if (res.ok) setDid(true);
+      if (res.ok) {
+        setDid(true);
+        markTried('share');
+      }
     } catch (e) {
       setSaid({ text: (e as Error).message, error: true });
     } finally {

@@ -16,7 +16,7 @@ import type { ExploreProgress } from '../shared/explore.ts';
 import { childEnv, type Paths } from './paths.ts';
 
 const OPS = new Set(['summary', 'on-this-day', 'people', 'person', 'places', 'rhythms', 'firsts', 'made', 'groups', 'journeys', 'year',
-  'listening', 'movement', 'curiosity', 'watching', 'they-know',
+  'listening', 'movement', 'curiosity', 'watching', 'they-know', 'core',
   'stream', 'stream-build', 'thumbs', 'thread', 'records', 'embed', 'media', 'faces']);
 // Quick lookups, never behind an artifact being built.
 const QUICK = new Set(['thumbs', 'thread', 'records', 'embed', 'media', 'faces']);
@@ -24,7 +24,7 @@ const QUICK = new Set(['thumbs', 'thread', 'records', 'embed', 'media', 'faces']
 export type ExploreProgressSink = (key: string, data: Record<string, unknown>) => void;
 
 // What Explore's home asks for, in its order (renderer/explore.tsx Home): what's built ahead. md: today, "MM-DD".
-export const homeOps = (md: string): [string, string[]][] => [['on-this-day', [md]], ['people', []], ['places', []], ['rhythms', []],
+export const homeOps = (md: string): [string, string[]][] => [['on-this-day', [md]], ['people', []], ['places', []], ['core', []], ['rhythms', []],
   ['firsts', []], ['made', []], ['groups', []], ['journeys', []], ['year', []], ['stream', []], ['listening', []], ['movement', []],
   ['curiosity', []], ['watching', []], ['they-know', []]];
 const today = () => {

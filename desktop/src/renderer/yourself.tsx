@@ -8,6 +8,7 @@ import { count } from '../shared/format.ts';
 import type { Snapshot } from '../shared/types.ts';
 import { bubbles, conversationId, DEFAULT_EXCHANGES, IDEAS_SHOWN, ideasPage, NOW, said, selfGap, selfPerson, selfSaid, selvesNote, initials, STAGE_TEXT, validExchangeCount, versionLabel, versionNote, versionShort, type YConversation, type YFaceless, type YIdea, type YInput, type YLookup, type YMessage, type YPerson, type YPortrait, type YPortraits, type YStage, type YTurn } from '../shared/yourself.ts';
 import { api } from './api.ts';
+import { markTried } from './tried.ts';
 import { AgentNeedNote, ConfirmSheet, PrivacyLine, RetentionSheet, SignInButton } from './ask.tsx';
 import { Glyph } from './icons.tsx';
 import { introSeen, IntroPage, markIntroSeen, YOURSELF_INTRO, YourselfDemo } from './intro.tsx';
@@ -30,6 +31,11 @@ const otherYou = (versions: string[], v: string): YPerson | null => {
 
 let lastVersion = NOW; // kept while the window is open, so coming back to the page is coming back to the chat
 let lastPerson: YPerson | null = null;
+// The page on its start page with this you picked (Home's card: Text 2019 You).
+export function yourselfAt(version: string) {
+  lastVersion = version;
+  lastPerson = null;
+}
 let lastPortraits: YPortraits = {}; // the photos of you for each you, and their pictures as they've come: there at once on coming back
 let lastThumbs: Record<number, string> = {};
 // A picture of each person there is one of (their card's photo, or the one they shared in Messages), by their id; and
@@ -53,7 +59,7 @@ const failed = (r: unknown): r is { error: string; provider?: AskProvider } => !
 const day = (iso: string) => new Date(iso).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
 const time = (iso: string) => new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 
-// onPhotos: Homecoming's Photos page; onSetup: Your Setup (where your name is).
+// onPhotos: Homecoming's Photos page; onSetup: General (where your name is).
 // onAi: to AI Settings, where your model (what writes the replies) is.
 export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap: Snapshot; toolbar: ReactNode; onPhotos?: () => void; onSetup?: () => void; onAi?: () => void }) {
   const [versions, setVersions] = useState<string[]>(lastVersions ?? [NOW]);
@@ -375,6 +381,7 @@ export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap:
     }
     setConv(r.conversation);
     setRunning(true);
+    markTried('yourself');
     if (action !== 'retry' && 'text' in action) setDraft('');
     setIdeasOpen(null); // something's been sent: the ideas step back (the bulb brings them again)
     setPicked(null);
@@ -872,7 +879,7 @@ function Lookup({ l, open, onToggle }: { l: YLookup; open: boolean; onToggle: ()
   );
 }
 
-// With no photo of you for any you, how to get one (yourself.py faceless): Photos read, your name in Your Setup, your
+// With no photo of you for any you, how to get one (yourself.py faceless): Photos read, your name in General, your
 // face named in Photos, or which of the names Photos has is you (kept by Query a Past You alone, for the pictures: it
 // never marks a message as yours).
 function Faceless({ f, busy, onPhotos, onSetup, onMine }: {
@@ -882,7 +889,7 @@ function Faceless({ f, busy, onPhotos, onSetup, onMine }: {
   return (
     <div className="y-faceless" data-testid="yourself-faceless" data-why={f.why ?? undefined}>
       {f.why === 'no-photos' && <span>Your face shows here once Homecoming has read your photos. {photos}</span>}
-      {f.why === 'no-names' && <span>To find your face in your photos, Homecoming needs your name. {onSetup && <button className="link" onClick={onSetup} data-action="yourself-faceless-setup">Your Setup…</button>}</span>}
+      {f.why === 'no-names' && <span>To find your face in your photos, Homecoming needs your name. {onSetup && <button className="link" onClick={onSetup} data-action="yourself-faceless-setup">Add it in General…</button>}</span>}
       {f.why === 'none-named' && <span>To see your face here, name it in the Photos app: in People, pick your face and call it “{f.name}”. It shows once Homecoming reads Photos again. {photos}</span>}
       {f.why === 'other-names' && (
         <>

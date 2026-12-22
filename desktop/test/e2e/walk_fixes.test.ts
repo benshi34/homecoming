@@ -125,16 +125,16 @@ describe('the walk\'s fixes', () => {
     for (const id of ids) await act(p, id, 'unskip');
   });
 
-  test('who you are, being changed in Your Setup, stays open with what you typed while you look at another page', async () => {
-    await p.locator('[data-testid=nav-yoursetup]').click();
+  test('who you are, being changed in General, stays open with what you typed while you look at another page', async () => {
+    await p.locator('[data-testid=nav-general]').click();
     await p.locator('button[data-action=setup-identity-change]').click();
     const form = p.locator('[data-testid=setup-identity-form]');
     await form.locator('#add-name').fill('Grace Hopper');
     const box = form.locator('[data-testid="cand-email:ada@example.com"] input');
     await box.uncheck();
+    await p.locator('[data-testid=nav-ai]').click();
+    await p.locator('[data-testid=ai-page]').waitFor();
     await p.locator('[data-testid=nav-general]').click();
-    await p.locator('[data-testid=general]').waitFor();
-    await p.locator('[data-testid=nav-yoursetup]').click();
     await form.waitFor();
     assert.equal(await form.locator('#add-name').inputValue(), 'Grace Hopper');
     assert.equal(await box.isChecked(), false);
@@ -147,7 +147,7 @@ describe('the walk\'s fixes', () => {
   });
 
   test('the Mac\'s default browser is listed once, under one name', async () => {
-    await p.locator('[data-testid=nav-yoursetup]').click();
+    await p.locator('[data-testid=nav-general]').click();
     const options = await p.locator('[data-testid=setup-page-browser-pick] option').allInnerTexts();
     assert.deepEqual(options, ['Chrome (this Mac\'s default)', 'Firefox']);
     assert.equal((await snap(p)).defaultBrowser, 'Chrome');
@@ -273,7 +273,7 @@ describe('read-only mode\'s Setup Assistant', () => {
     assert.deepEqual(readJson(stateFile()).onboarding, { done: false, step: 'iphone', chosen: ACCOUNTS }, 'where it got to, and leaving it, aren\'t saved');
   });
 
-  test('the You page: shown as it is, Continue goes on, in plain words; and Your Setup\'s form is locked too', async () => {
+  test('the You page: shown as it is, Continue goes on, in plain words; and General\'s form is locked too', async () => {
     const p = await start({ done: false, step: 'identity' });
     await p.locator('[data-testid=assistant][data-step=identity]').waitFor();
     await until(p, 'candidates', (x) => x.identityCandidatesReady, 30_000);
@@ -285,10 +285,10 @@ describe('read-only mode\'s Setup Assistant', () => {
     assert.equal(await p.locator('[data-testid=identity-error]').count(), 0);
     await p.locator('button[data-action=assistant-exit]').click();
     await p.locator('[data-testid=app][data-mode=main]').waitFor();
-    await p.locator('[data-testid=nav-yoursetup]').click();
+    await p.locator('[data-testid=nav-general]').click();
     await p.locator('button[data-action=setup-identity-change]').click();
     const form = p.locator('[data-testid=setup-identity-form]');
-    await disabled(form.locator('input'), 'Your Setup\'s who you are');
+    await disabled(form.locator('input'), 'General\'s who you are');
     await disabled(form.locator('button[type=submit]'), 'Save');
     await run!.close();
     run = null;

@@ -394,8 +394,8 @@ test('a question asked while scrolled up is shown; leaving Ask and coming back o
   for (let i = 0; i < 20 && !(await inView()); i++) await new Promise((x) => setTimeout(x, 100));
   assert.equal(await inView(), true, 'the new question is in view');
 
-  await p.locator('[data-testid=nav-overview]').click();
-  await p.locator('[data-testid=overview]').waitFor();
+  await p.locator('[data-testid=nav-home]').click();
+  await p.locator('[data-testid=home]').waitFor();
   await p.locator('[data-testid=nav-ask]').click();
   await p.locator('[data-testid=ask-turn]', { hasText: 'And briefly?' }).waitFor();
   assert.equal(await p.locator('[data-testid=ask-row].selected .n').innerText(), 'Who did I text most?');

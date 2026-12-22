@@ -1,8 +1,8 @@
-// General settings: how Homecoming itself behaves. Reading this Mac, watching for exports coming home (Downloads,
-// Mail, notifications), notifications, working in the background, and your library. Who you are and what's on this
-// Mac are in Your Setup; everything AI does is in AI Settings. ⌘, and the menu bar's Settings… open this page. Then
-// updates: whether Homecoming looks for a newer version once a day (main/updates.ts), and looking now. At the bottom,
-// quietly, which version this is (as About Homecoming says it), with What's New.
+// General settings: who you are and what's on this Mac that Homecoming uses (you_and_mac.tsx), then how it behaves:
+// reading this Mac, watching for exports coming home (Downloads, Mail, notifications), notifications, working in the
+// background, and your library. Everything AI does is in AI Settings. ⌘, and the menu bar's Settings… open this page.
+// Then updates: whether Homecoming looks for a newer version once a day (main/updates.ts), and looking now. At the
+// bottom, quietly, which version this is (as About Homecoming says it), with What's New.
 
 import type { ReactNode } from 'react';
 import { ago } from '../shared/format.ts';
@@ -12,30 +12,41 @@ import { buildNote } from '../shared/version.ts';
 import { api } from './api.ts';
 import { GlyphTile } from './icons.tsx';
 import { NotificationsRow } from './notifications.tsx';
+import { useScrolledPast } from './parts.tsx';
 import { Button, Group, GroupRow, Toggle } from './ui.tsx';
+import { Browsers, CloudFilesRow, MailRow, Phone, You } from './you_and_mac.tsx';
 
 const set = (patch: Partial<Settings>) => void api.settings(patch);
 
-export function GeneralPage({ snap, toolbar, onAssistant, onExport, onWhatsNew, onUpdate }: { snap: Snapshot; toolbar?: ReactNode; onAssistant: () => void;
-  onExport: () => void; onWhatsNew: () => void; onUpdate: () => void }) {
+// onSource: open a source's page (Mail). editing, onEdited: who you are, open to change (you_and_mac.tsx You).
+export function GeneralPage({ snap, toolbar, onAssistant, onExport, onWhatsNew, onUpdate, onSource, editing, onEdited }: { snap: Snapshot; toolbar?: ReactNode;
+  onAssistant: () => void; onExport: () => void; onWhatsNew: () => void; onUpdate: () => void; onSource: (id: string) => void; editing?: boolean; onEdited?: () => void }) {
   const s = snap.settings;
   const su = snap.setup;
+  const [past, onPast] = useScrolledPast();
   // Read-only mode: its switches are shown, not changed (ui.tsx ReadOnly).
   const locked = snap.readOnly && !snap.demo;
   return (
     <div className="column grouped" data-testid="general">
-      <div className="toolbar drag"><h1>General</h1><div className="spacer" />{toolbar}</div>
-      <div className="scroll">
+      <div className="toolbar drag"><h1 className={`bar-title ${past ? '' : 'faded'}`}>General</h1><div className="spacer" />{toolbar}</div>
+      <div className="scroll" onScroll={onPast}>
         <div className="ai-page">
           <div className="ai-hero"><GlyphTile glyph="gear" color="gray" size={40} /><h2>General</h2>
-            <p>How Homecoming runs day to day. Who you are is in <b>Your Setup</b>, and AI is in <b>AI Settings</b>.</p></div>
+            <p>Who you are, what Homecoming found on this Mac, and how it runs. AI is in <b>AI Settings</b>.</p></div>
+
+          <You snap={snap} editing={editing} onEdited={onEdited} />
+          <Phone snap={snap} />
 
           <Group title="This Mac" footer="Screen Time, Chrome and the call log forget history, so Homecoming reads them every day. Each run keeps what it saw.">
             <GroupRow icon={<GlyphTile glyph="laptop" color="blue" />} title="Read this Mac every day" chevron={false} testId="general-daily"
               trailing={<Toggle checked={s.autoRefresh} onChange={(v) => set({ autoRefresh: v })} label="Read this Mac every day" testId="toggle-daily" />} />
             <GroupRow icon={<GlyphTile glyph="reload" color="blue" />} title="Read this Mac now" chevron={false}
               trailing={<Button size="small" onClick={() => void api.action('*', 'run-all-mac')} disabled={locked} title={locked ? READ_ONLY_NOTE : undefined} testAction="run-all-mac">Read Now</Button>} />
+            <MailRow snap={snap} onSource={onSource} />
+            <CloudFilesRow snap={snap} />
           </Group>
+
+          <Browsers snap={snap} />
 
           <Group title="Exports coming home" footer="It reads only the export and the &quot;your data is ready&quot; message.">
             <GroupRow icon={<GlyphTile glyph="tray" color="indigo" />} title="Watch Downloads for exports" chevron={false} testId="general-watch"

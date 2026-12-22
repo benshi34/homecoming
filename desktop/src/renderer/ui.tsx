@@ -41,7 +41,7 @@ export function AiMark({ size = 13, className = '' }: { size?: number; className
 
 export function Button({ children, kind = 'default', size = 'regular', onClick, disabled, type = 'button', testAction, title, ariaLabel, className = '', ai }: {
   children: ReactNode; kind?: 'primary' | 'default' | 'plain' | 'destructive'; size?: 'regular' | 'large' | 'small';
-  onClick?: () => void; disabled?: boolean; type?: 'button' | 'submit'; testAction?: string; title?: string; ariaLabel?: string; className?: string;
+  onClick?: (e?: React.MouseEvent<HTMLButtonElement>) => void; disabled?: boolean; type?: 'button' | 'submit'; testAction?: string; title?: string; ariaLabel?: string; className?: string;
   ai?: boolean; // done by AI: the sparkle, and a gradient when it's the primary button
 }) {
   return (

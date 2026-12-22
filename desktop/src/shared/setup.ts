@@ -1,5 +1,5 @@
-// Your Setup: what the app found on this Mac (browsers, Mail, the phone region, who you are), and what the person
-// chose instead. Pure, so the source list, the main process and the Your Setup page agree on the same defaults.
+// General: what the app found on this Mac (browsers, Mail, the phone region, who you are), and what the person
+// chose instead. Pure, so the source list, the main process and the General page agree on the same defaults.
 
 import type { SignIn } from './ask.ts';
 
@@ -80,7 +80,7 @@ export function claudeInboxes(emails: string[], off: string[] = [], to?: string)
   return { inboxes: said && !on.some((e) => e.toLowerCase() === said.toLowerCase()) ? [...on, said] : on, to: said };
 }
 
-// What Your Setup tells the connectors (connectors/browsers.py, phones.py, documents.py) and bridge.py's ready checks.
+// What General tells the connectors (connectors/browsers.py, phones.py, documents.py) and bridge.py's ready checks.
 export function setupEnv(s: { historyOff?: string[]; phoneRegion?: string; mailChecks?: boolean; notificationChecks?: boolean; cloudFiles?: boolean }): Record<string, string> {
   return {
     UMP_BROWSERS_SKIP: (s.historyOff ?? []).join(','),

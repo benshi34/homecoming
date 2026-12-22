@@ -56,7 +56,7 @@ import build_index; build_index.main()`);
     assert.match(await p.locator('[data-testid=ask-record]').innerText(), /Packing list for Lisbon/);
     await p.locator('[data-testid=ask-record] button', { hasText: 'Done' }).click();
     const refreshed = await image.getAttribute('src');
-    await p.locator('[data-testid=nav-overview]').click();
+    await p.locator('[data-testid=nav-home]').click();
     // An import while Ask is closed must invalidate its cached embeds as well.
     python(`import os,pathlib,struct,zlib
 def chunk(tag,data): return struct.pack('>I',len(data))+tag+data+struct.pack('>I',zlib.crc32(tag+data))

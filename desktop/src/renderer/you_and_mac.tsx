@@ -1,9 +1,9 @@
-// Your Setup: who you are and what's on this Mac that Homecoming uses, each with a way to change it. Who you are (seen
-// and changed here, with any new finds to look at), the region your phone numbers are in, your iPhone, the browsers
-// it reads and opens pages in, Mail's accounts, and whether documents only in the cloud are read. Everything starts as what was found; a choice here replaces it
-// (src/shared/setup.ts). How Homecoming works is in General; what AI does (Claude's browser and inboxes too), in AI Settings.
+// General's parts about you and this Mac (general.tsx): who you are (seen and changed here, with any new finds to look
+// at), the region your phone numbers are in, your iPhone, the browsers it reads and opens pages in, Mail's accounts, and
+// whether documents only in the cloud are read. Everything starts as what was found; a choice here replaces it
+// (src/shared/setup.ts).
 
-import { type ReactNode, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Settings, Snapshot } from '../shared/types.ts';
 import { api } from './api.ts';
 import { GlyphTile } from './icons.tsx';
@@ -31,34 +31,13 @@ export function Picker({ value, onChange, options, label, testId }: { value: str
   );
 }
 
-// onSource: open a source's page (Mail); onAi: the AI Settings page. editing: who you are is open to change (Up next or a
-// notification brought you here for it); onEdited: it's closed again.
-export function YourSetupPage({ snap, toolbar, onSource, editing, onEdited }: { snap: Snapshot; toolbar?: ReactNode; onSource: (id: string) => void; onAi: () => void;
-  editing?: boolean; onEdited?: () => void }) {
-  return (
-    <div className="column grouped" data-testid="your-setup">
-      <div className="toolbar drag"><h1>Your Setup</h1><div className="spacer" />{toolbar}</div>
-      <div className="scroll">
-        <div className="ai-page">
-          <div className="ai-hero"><GlyphTile glyph="laptop" color="gray" size={40} /><h2>Your Setup</h2>
-            <p>What Homecoming found about you and this Mac. Fix anything that's wrong.</p></div>
-          <You snap={snap} editing={editing} onEdited={onEdited} />
-          <Phone snap={snap} />
-          <Browsers snap={snap} />
-          <Email snap={snap} onSource={onSource} />
-          <Files snap={snap} />
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // Who you are, open to change: kept open, with what's ticked and typed in it, while another page is looked at, until
 // it's saved or closed with Done.
 let youOpen = false;
-const YOU = 'your-setup';
+const YOU = 'general';
 
-function You({ snap, editing, onEdited }: { snap: Snapshot; editing?: boolean; onEdited?: () => void }) {
+// editing: who you are is open to change (Up next or a notification brought you here for it); onEdited: it's closed again.
+export function You({ snap, editing, onEdited }: { snap: Snapshot; editing?: boolean; onEdited?: () => void }) {
   const id = snap.identity;
   // New addresses or accounts turned up in what came home: to look at, here.
   const check = snap.sources.find((v) => v.id === 'identity');
@@ -117,7 +96,7 @@ const backedUp = (d: string | null) => (d ? new Date(d).toLocaleDateString(undef
 
 // Your iPhone: when a family's devices are backed up on this Mac, the one whose backup is read. Read before and not
 // picked now: what came from it can be taken out of the library.
-function Phone({ snap }: { snap: Snapshot }) {
+export function Phone({ snap }: { snap: Snapshot }) {
   const su = snap.setup;
   const [sure, setSure] = useState(false);
   if (!su.devices.length) return null;
@@ -147,7 +126,7 @@ function Phone({ snap }: { snap: Snapshot }) {
   );
 }
 
-function Browsers({ snap }: { snap: Snapshot }) {
+export function Browsers({ snap }: { snap: Snapshot }) {
   const s = snap.settings;
   const su = snap.setup;
   const off = s.historyOff ?? [];
@@ -173,24 +152,19 @@ function Browsers({ snap }: { snap: Snapshot }) {
 
 // Documents kept only in iCloud Drive or a cloud drive (Optimize Mac Storage, OneDrive's and Google Drive's files on
 // demand) aren't read unless this is on: then each is downloaded, read, and its space freed again (connectors/documents.py).
-function Files({ snap }: { snap: Snapshot }) {
+export function CloudFilesRow({ snap }: { snap: Snapshot }) {
   const on = !!snap.settings.cloudFiles;
   return (
-    <Group title="Files" testId="setup-files"
-      footer="Your documents on this Mac are always read. Ones kept only in iCloud aren't, unless this is on; turning it off again keeps what was read.">
-      <GroupRow icon={<GlyphTile glyph="doc" color="blue" />} title="Documents only in iCloud or a cloud drive" chevron={false} testId="setup-cloud-files"
-        subtitle={on ? 'Read: each one is downloaded, read, and its space freed again.' : 'Not read: only their names are listed.'}
-        trailing={<Toggle checked={on} label="Read documents only in iCloud or a cloud drive" testId="toggle-cloud-files" onChange={(v) => set({ cloudFiles: v })} />} />
-    </Group>
+    <GroupRow icon={<GlyphTile glyph="doc" color="blue" />} title="Read documents only in iCloud or a cloud drive" chevron={false} testId="setup-cloud-files"
+      subtitle={on ? 'Read: each one is downloaded, read, and its space freed again.' : 'Not read: only their names are listed.'}
+      trailing={<Toggle checked={on} label="Read documents only in iCloud or a cloud drive" testId="toggle-cloud-files" onChange={(v) => set({ cloudFiles: v })} />} />
   );
 }
 
-function Email({ snap, onSource }: { snap: Snapshot; onSource: (id: string) => void }) {
+export function MailRow({ snap, onSource }: { snap: Snapshot; onSource: (id: string) => void }) {
   const accounts = snap.setup.mail.accounts;
   return (
-    <Group title="Email" testId="setup-email">
-      <GroupRow icon={<GlyphTile glyph="envelope" color="blue" />} title="Mail on this Mac" testId="setup-mail" onClick={() => onSource('apple_mail')}
-        subtitle={accounts.length ? `${accounts.join(', ')}: read into your library` : 'No accounts in Mail. Add one in System Settings → Internet Accounts to have it read.'} />
-    </Group>
+    <GroupRow icon={<GlyphTile glyph="envelope" color="blue" />} title="Mail on this Mac" testId="setup-mail" onClick={() => onSource('apple_mail')}
+      subtitle={accounts.length ? `${accounts.join(', ')}: read into your library` : 'No accounts in Mail. Add one in System Settings → Internet Accounts to have it read.'} />
   );
 }

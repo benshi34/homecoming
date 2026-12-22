@@ -71,5 +71,31 @@ class GlanceTest(unittest.TestCase):
         self.assertEqual(glance.glance(library([]), ["imessage"]), {"total": 0})
 
 
+    def test_cards_one_record_each_that_shows(self):
+        # Mostly "ok"s, and one message with something in it: that one's picked. A photo only with a picture of it here.
+        # Raw health samples aren't something you did: no card record.
+        rows = [{"source": "imessage", "kind": "message", "ts": f"2024-01-{d:02d}T12:00:00Z", "is_me": "0", "thread": "t1", "text": "ok"} for d in range(1, 21)]
+        rows += [{"source": "imessage", "kind": "message", "ts": "2024-02-01T12:00:00Z", "is_me": "1", "thread": "t1", "text": "see you at the trailhead at nine"}]
+        rows += [{"source": "photos", "kind": "photo", "ts": f"2023-05-{d:02d}T12:00:00Z", "meta": {"files": [f"p{d}.jpg"]}} for d in range(1, 6)]
+        rows += [{"source": "health", "kind": "health_sample", "ts": "2024-03-01T12:00:00Z", "text": "heart rate 60"}]
+        db = library(rows)
+        groups = {"imessage": ["imessage"], "photos": ["photos"], "health": ["health"], "none": ["nothing_here"]}
+        got = glance.cards(db, groups, tries=200, seed=1, picture=lambda src, rid, m: m.get("files") == ["p3.jpg"])
+        self.assertEqual([r["text"] for r in got["imessage"]], ["see you at the trailhead at nine"])
+        self.assertTrue(got["imessage"][0]["is_me"])
+        self.assertEqual([r["ts"] for r in got["photos"]], ["2023-05-03T12:00:00Z"])
+        self.assertEqual(got["health"], [])
+        self.assertEqual(got["none"], [])
+        # No way to tell there's a picture: no photo on the card.
+        self.assertEqual(glance.cards(db, {"photos": ["photos"]}, tries=50, seed=1)["photos"], [])
+
+    def test_a_card_skips_words_with_an_attachment_written_in(self):
+        w = glance._worth_a_card
+        self.assertEqual(w("message", "", "Word Hunt [attachment: jpeg-image-x1.jpeg (image/jpeg)]", False), 0)
+        self.assertEqual(w("note", "SEE MORE PHOTOS", "[attachment: SEE MORE PHOTOS]", False), 0)
+        self.assertEqual(w("message", "", "here's the map from the trip, look at the second one [attachment: a.png]", True), 1, "only if nothing better")
+        self.assertEqual(w("message", "", "see you at the lake at seven", False), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

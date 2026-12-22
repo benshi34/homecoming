@@ -436,7 +436,7 @@ class MailTests(Sandbox):
         asked[0]["seen"] = by["instagram"]["at"]
         again = jsonout(bridge(["export-signals"], self.home, self.corpus, stdin=json.dumps(asked), extra_env=env))
         self.assertNotIn("instagram", {m["source"] for m in again["matches"]}, "a sign already known isn't news")
-        # Turned off in Your Setup: Mail isn't looked in at all.
+        # Turned off in General: Mail isn't looked in at all.
         off = jsonout(bridge(["export-signals"], self.home, self.corpus, stdin=json.dumps(asked[1:]), extra_env={**env, "UMP_READY_MAIL": "0"}))
         self.assertEqual((off["mail"], off["matches"]), (False, []))
 

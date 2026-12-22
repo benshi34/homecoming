@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
-import { act, clickAction, find, launch, readJson, type Running, type Sandbox, sandbox, sandboxEnv, selectSource, shot, snap, until } from './harness.ts';
+import { act, clickAction, find, launch, readJson, type Running, type Sandbox, sandbox, sandboxEnv, selectSource, shot, snap, until, openSources } from './harness.ts';
 
 let sb: Sandbox;
 let run: Running;
@@ -121,7 +121,7 @@ test('Downloads watcher: an expected export is imported on arrival', async () =>
 test('an export that reveals another of your addresses asks, then re-labels', async () => {
   // The LinkedIn archive just imported lists ada.work@example.com; the fake Mac knows an iCloud address and a phone.
   let s = await until(run.page, 'new identity found', (x) => /new .* found/.test(find(x, 'identity').status), 60_000);
-  assert.deepEqual([find(s, 'identity').section, !!find(s, 'identity').needsYou], ['todo', false], 'to do, in Your Setup');
+  assert.deepEqual([find(s, 'identity').section, !!find(s, 'identity').needsYou], ['todo', false], 'to do, in General');
   await selectSource(run.page, 'identity');
   // The form is open already: no Review button above it that would only open it again.
   const form = run.page.locator('[data-testid=identity-form]');
@@ -321,11 +321,11 @@ test('another service: add it by name, drop its download in any format, and ever
   assert.equal((await act(run.page, 'discord', 'remove-service')).ok, false);
   await act(run.page, again.id!, 'remove-service');
   s = await until(run.page, 'removed', (x) => !x.sources.some((v) => v.id === again.id));
-  // The hub lists every service the app can collect from, by kind; search it and add one with a click.
-  await run.page.click('[data-testid=nav-hub]');
-  await run.page.locator('[data-testid=hub-kind-reading]').waitFor();
-  assert.ok(await run.page.locator('[data-testid=hub-instagram]').count(), 'built-in accounts are in it');
-  assert.equal(await run.page.locator('[data-testid="hub-dir:instagram"]').count(), 0, 'once');
+  // Add More's search covers every service the app can collect from; add one with a click.
+  await openSources(run.page, 'more');
+  await run.page.fill('[data-testid=hub-search]', 'instagram');
+  await run.page.locator('[data-testid=hub-results] [data-testid=hub-instagram]').waitFor();
+  assert.equal(await run.page.locator('[data-testid="hub-dir:instagram"]').count(), 0, 'built-in accounts are in it, once');
   await shot(run.page, 'hub');
   await run.page.fill('[data-testid=hub-search]', 'goodreads');
   const good = run.page.locator('[data-testid=hub-results] [data-testid="hub-dir:goodreads"]');
@@ -335,10 +335,16 @@ test('another service: add it by name, drop its download in any format, and ever
   const gr = s.services.find((e) => e.slug === 'goodreads')!;
   assert.equal(find(s, gr.id).group, 'web');
   assert.equal(find(s, gr.id).url, 'https://www.goodreads.com/review/import', 'its export page, from the directory');
-  await run.page.click('[data-testid=nav-found]');
-  await run.page.locator('[data-testid=hub-filter-found][aria-selected=true]').waitFor();
-  // Adding one that isn't listed starts on the same page.
-  await run.page.click('[data-testid=hub] button[data-action=hub-add-source]');
+  // Added: into your queue, and you stay on Add More, its row saying so (no page opens); In Progress has it up next.
+  s = await until(run.page, 'in your queue', (x) => !!find(x, gr.id).queued);
+  await run.page.locator(`[data-testid=hub-results] [data-testid="hub-${gr.id}"] [data-testid=in-queue]`).waitFor(); // in the app now: its row is the source's
+  assert.equal(await run.page.locator('[data-testid=detail]').count(), 0);
+  await run.page.locator('[data-testid=toasts]', { hasText: 'Goodreads added to In Progress' }).waitFor();
+  await run.page.fill('[data-testid=hub-search]', '');
+  await run.page.locator('[data-testid=hub-results]').waitFor({ state: 'detached' });
+  // Adding one that isn't listed starts on the same page, from the catalog's last line (not the toolbar: that's not the main way).
+  assert.equal(await run.page.locator('button[data-action=sources-add]').count(), 0);
+  await run.page.click('button[data-action=hub-add-other]');
   await run.page.locator('[data-testid=add-service] #svc-name').waitFor();
   await run.page.keyboard.press('Escape');
 });

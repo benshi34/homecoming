@@ -11,8 +11,9 @@ import { api } from './api.ts';
 import { AgentChoices, AgentPicker, ChoiceStatus, RetentionSheet } from './ask.tsx';
 import { Glyph, GlyphTile } from './icons.tsx';
 import { notifyWords } from './notifications.tsx';
+import { useScrolledPast } from './parts.tsx';
 import { AiMark, Button, Group, GroupRow, InfoButton, Toggle } from './ui.tsx';
-import { Picker } from './your_setup.tsx';
+import { Picker } from './you_and_mac.tsx';
 import { CLAUDE_BROWSER_NAMES } from '../shared/setup.ts';
 
 // Turning AI on (agreed to then, the first time) or not.
@@ -284,13 +285,13 @@ function DoItForMe({ snap, onGeneral, head }: { snap: Snapshot; onGeneral?: () =
       </Group>
       <Group title="Inboxes Claude may look in" testId="setup-inboxes"
         footer={su.inboxes.length ? 'Claude opens only the email saying an export is ready.'
-          : `Until your addresses are in Your Setup (who you are), Claude may look in any inbox signed in to ${browser}, for the one email saying an export is ready, and opens only that.`}>
+          : `Until your addresses are in General (under You), Claude may look in any inbox signed in to ${browser}, for the one email saying an export is ready, and opens only that.`}>
         {su.inboxes.map((x) => (
           <GroupRow key={x.email} icon={<GlyphTile glyph="at" color={x.on ? 'blue' : 'gray'} />} title={x.email} subtitle={x.app} chevron={false} testId={`setup-inbox-${x.email}`}
             trailing={<Toggle checked={x.on} label={`Claude may look in ${x.email}`} testId={`toggle-inbox-${x.email}`}
               onChange={(v) => void api.settings({ inboxesOff: v ? offInbox.filter((e) => e !== x.email.toLowerCase()) : [...offInbox, x.email.toLowerCase()] })} />} />
         ))}
-        {!su.inboxes.length && <GroupRow icon={<GlyphTile glyph="at" color="gray" />} title="No email addresses yet" subtitle="Add yours to who you are, in Your Setup, to keep Claude to those." chevron={false} />}
+        {!su.inboxes.length && <GroupRow icon={<GlyphTile glyph="at" color="gray" />} title="No email addresses yet" subtitle="Add yours in General, under You, to keep Claude to those." chevron={false} />}
       </Group>
     </>
   );
@@ -327,10 +328,11 @@ export function AskAiGate({ snap, onSettings, why = 'Ask uses an AI agent to loo
 
 // The sidebar's AI Settings page.
 export function AiPage({ snap, toolbar, onGeneral }: { snap: Snapshot; toolbar?: ReactNode; onGeneral?: () => void }) {
+  const [past, onPast] = useScrolledPast();
   return (
     <div className="column grouped" data-testid="ai-page">
-      <div className="toolbar drag"><h1>AI Settings</h1><div className="spacer" />{toolbar}</div>
-      <div className="scroll">
+      <div className="toolbar drag"><h1 className={`bar-title ${past ? '' : 'faded'}`}>AI Settings</h1><div className="spacer" />{toolbar}</div>
+      <div className="scroll" onScroll={onPast}>
         <div className="ai-page">
           <div className="ai-hero"><AiMark size={40} /><h2>AI Settings</h2>
             <p>One AI works for you. The other is a model of you.</p></div>

@@ -1,14 +1,16 @@
 // The hub: every service the app can collect from, by kind, searchable, with what your data says about each.
 // Recognizing a service in a list is easier than remembering it.
 
-import { useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { count, list } from '../shared/format.ts';
 import { BY_ID, isAccount } from '../shared/catalog.ts';
 import { CATEGORIES, type HubRow, hubRows, namedExactly, searchRows, sortRows } from '../shared/hub.ts';
 import type { DirectoryEntry, Snapshot } from '../shared/types.ts';
 import { api } from './api.ts';
 import { Glyph, SourceIcon } from './icons.tsx';
+import { inQueue } from '../shared/lists.ts';
 import { evidenceLine, strongFind } from './parts.tsx';
+import { addToQueue } from './queue.ts';
 import { Button, Group, GroupRow, Spinner, StatusGlyph, useReadOnly } from './ui.tsx';
 
 export type HubFilter = 'all' | 'found' | 'here' | 'export';
@@ -24,12 +26,16 @@ function useDirectory(): DirectoryEntry[] | null {
 
 const SHOWN = 6;
 
+// embedded: Sources' Add More. A search bar over every source there is, and, until something's searched for, what to
+// add: what you clearly use (all at once), Add More's own suggestions (`before`, `after`), and what turned up in your
+// data, the first few. One that isn't listed is added from the search, or the line at the end (nowhere else on the page).
 // onAddOther gets what was searched for, to start the name with. In the Setup Assistant, `chosen` and onChoose make
 // the accounts already in the app pickable too (Add puts them on your list): only accounts, since that list is the
 // accounts to ask for (this Mac's and the iPhone's are read anyway).
-export function Hub({ snap, filter: initial = 'all', onOpen, onAdded, onAddOther, onFilter, chosen, onChoose }: {
-  snap: Snapshot; filter?: HubFilter; onOpen?: (sourceId: string) => void; onAdded?: (ids: string[]) => void; onAddOther: (query?: string) => void;
+export function Hub({ snap, filter: initial = 'all', embedded, onOpen, onAdded, onAddOther, onFilter, chosen, onChoose, before, after }: {
+  snap: Snapshot; filter?: HubFilter; embedded?: boolean; onOpen?: (sourceId: string) => void; onAdded?: (ids: string[]) => void; onAddOther: (query?: string) => void;
   onFilter?: (f: HubFilter) => void; chosen?: Set<string>; onChoose?: (sourceId: string) => void;
+  before?: ReactNode; after?: ReactNode; // embedded: Add More's own suggestions, around what turned up in your data (not while searching)
 }) {
   const dir = useDirectory();
   const [q, setQ] = useState('');
@@ -49,14 +55,26 @@ export function Hub({ snap, filter: initial = 'all', onOpen, onAdded, onAddOther
   const counts = { all: rows.length, found: rows.filter((r) => r.found).length, here: rows.filter((r) => r.state !== 'available').length, export: rows.filter((r) => r.exportKnown).length };
   const suggested = rows.filter((r) => r.found && r.state === 'available' && strongFind(r.found));
 
-  const add = (slugs: string[]) => {
+  // Add More (embedded): added from the directory, into your queue, and you stay here (queue.ts flies its icon there).
+  // The Setup Assistant's catalog: added, and it says so (onAdded).
+  const add = (slugs: string[], from?: Element | null) => {
     setAdding((a) => new Set([...a, ...slugs]));
-    void Promise.all(slugs.map((slug) => api.action('*', 'add-service', { slug }))).then((rs) => {
-      setAdding((a) => new Set([...a].filter((x) => !slugs.includes(x))));
+    void Promise.all(slugs.map((slug) => api.action('*', 'add-service', { slug }))).then(async (rs) => {
       const ids = rs.map((r) => r.id).filter((x): x is string => !!x);
+      if (embedded) await addToQueue(ids, from, true);
+      setAdding((a) => new Set([...a].filter((x) => !slugs.includes(x))));
       onAdded?.(ids);
-      if (ids.length === 1) onOpen?.(ids[0]);
     });
+  };
+  const iconOf = (e?: { currentTarget: Element }) => e?.currentTarget.closest('.grow, .hub-suggest')?.querySelector('.grow-icon, .hub-suggest-logos');
+  // One the app has already, not in your queue or your library: Add puts it there (one skipped is included again).
+  const queued = (id?: string) => {
+    const v = id ? snap.sources.find((x) => x.id === id) : undefined;
+    return !!v && v.section !== 'done' && inQueue(v);
+  };
+  const addable = (id?: string) => {
+    const v = id ? snap.sources.find((x) => x.id === id) : undefined;
+    return !!v && v.group !== 'setup' && !inQueue(v) && (v.section === 'todo' || (v.section === 'unavailable' && v.actions.some((a) => a.id === 'unskip')));
   };
   const row = (r: HubRow, withKind = false) => {
     const kind = withKind ? CATEGORIES.find((c) => c.id === r.category)?.label : undefined;
@@ -68,7 +86,9 @@ export function Hub({ snap, filter: initial = 'all', onOpen, onAdded, onAddOther
         subtitle={sub || undefined}
         onClick={r.sourceId && onOpen ? () => onOpen(r.sourceId!) : undefined}
         trailing={r.state === 'available'
-          ? (adding.has(r.slug!) ? <Spinner size={14} /> : <Button size="small" onClick={() => add([r.slug!])} testAction="hub-add" disabled={!!locked} title={locked ?? undefined}>Add</Button>)
+          ? (adding.has(r.slug!) ? <Spinner size={14} /> : <span onClick={(e) => e.stopPropagation()}><Button size="small" onClick={(e) => add([r.slug!], iconOf(e))} testAction="hub-add" disabled={!!locked} title={locked ?? undefined}><Glyph name="plus" size={11} strokeWidth={2.4} />Add</Button></span>)
+          : embedded && addable(r.sourceId) ? <span onClick={(e) => e.stopPropagation()}><Button size="small" onClick={(e) => void addToQueue([r.sourceId!], iconOf(e))} testAction="hub-add" disabled={!!locked} title={locked ?? undefined}><Glyph name="plus" size={11} strokeWidth={2.4} />Add</Button></span>
+          : embedded && queued(r.sourceId) ? <span className="where" data-testid="in-queue">In your queue</span>
           : r.sourceId && chosen && onChoose && BY_ID[r.sourceId] && isAccount(BY_ID[r.sourceId]) ? (chosen.has(r.sourceId) ? <span className="where">On your list</span>
             : <Button size="small" onClick={() => onChoose(r.sourceId!)} testAction="hub-choose" disabled={!!locked} title={locked ?? undefined}>Add</Button>)
           : r.section ? <StatusGlyph section={r.section} needsYou={r.needsYou} /> : undefined} />
@@ -77,6 +97,52 @@ export function Hub({ snap, filter: initial = 'all', onOpen, onAdded, onAddOther
 
   if (!dir) return <div className="overview"><div className="note"><Spinner size={12} /><span>Loading the services…</span></div></div>;
   const results = q.trim() ? searchRows(shown, q).slice(0, 120) : null;
+  const notListed = q.trim() && results && !namedExactly(results, q)
+    ? <div className="kv"><Button kind="plain" onClick={() => onAddOther(q.trim())} testAction="hub-add-named">Not listed? Add “{q.trim()}” by Name…</Button><span /></div> : null;
+  if (embedded) {
+    const found = sortRows(rows.filter((r) => r.found && r.state === 'available'));
+    const allFound = open.found || found.length <= SHOWN + 1;
+    return (
+      <div className="hub hub-embedded" data-testid="hub">
+        <div className="search hub-search-big"><Glyph name="search" size={16} />
+          <input type="search" placeholder={dir ? `Search ${count(rows.length)} sources and services` : 'Search every source'} value={q} onChange={(e) => setQ(e.target.value)}
+            data-testid="hub-search" aria-label="Search every source" /></div>
+        {results ? (
+          <Group title={results.length ? `${results.length === 120 ? 'First 120' : count(results.length)} matching “${q.trim()}”` : `Nothing matches “${q.trim()}”`} testId="hub-results">
+            {results.map((r) => row(r, true))}
+            {notListed}
+          </Group>
+        ) : (
+          <>
+            {suggested.length > 0 && (
+              <div className="group-box hub-suggest" data-testid="hub-suggested">
+                <div className="hub-suggest-logos" aria-hidden>{suggested.slice(0, 5).map((r) => <SourceIcon key={r.key} id={r.sourceId ?? r.key} group={r.group ?? 'web'} size={30} />)}</div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="title">{suggested.length === 1 ? `${suggested[0].name}: you clearly use it` : `${count(suggested.length)} you clearly use`}</div>
+                  <div className="status">{suggested.length > 1 ? `${list(suggested.map((r) => r.name))}: you` : 'You'} have the app or visit often, and the steps to get your data are known.</div>
+                </div>
+                <Button kind="primary" onClick={(e) => add(suggested.map((r) => r.slug!), iconOf(e))} testAction="hub-add-suggested" disabled={!!locked} title={locked ?? undefined}>
+                  {suggested.length === 1 ? 'Add It' : `Add All ${suggested.length}`}</Button>
+              </div>
+            )}
+            {before}
+            {found.length > 0 && (
+              <section className="group" data-group="Found in your data">
+                <h3 className="group-title">Found in your data <span className="group-n">{found.length}</span></h3>
+                <div className="group-box">
+                  {(allFound ? found : found.slice(0, SHOWN)).map((r) => row(r))}
+                  {!allFound && <div className="kv"><Button kind="plain" onClick={() => setOpen((o) => ({ ...o, found: true }))} testAction="hub-show-all">Show All {count(found.length)}</Button><span /></div>}
+                </div>
+              </section>
+            )}
+            {after}
+          </>
+        )}
+        <div className="group-footer">Every source there is comes up in the search: JustDeleteMe and JustGetMyData, two community directories, plus the accounts the app reads itself. Can't find one?
+          {' '}<Button kind="plain" onClick={() => onAddOther(q.trim())} testAction="hub-add-other">Add It by Name…</Button></div>
+      </div>
+    );
+  }
   return (
     <div className="overview hub" data-testid="hub">
       <div className="hub-head">
@@ -115,7 +181,7 @@ export function Hub({ snap, filter: initial = 'all', onOpen, onAdded, onAddOther
         <Group title={results.length ? `${results.length === 120 ? 'First 120' : count(results.length)} matching “${q.trim()}”` : `Nothing matches “${q.trim()}”`} testId="hub-results">
           {results.map((r) => row(r, true))}
           {/* Not when it's listed under that very name. */}
-          {!namedExactly(results, q) && <div className="kv"><Button kind="plain" onClick={() => onAddOther(q.trim())} testAction="hub-add-named">Not listed? Add “{q.trim()}” by Name…</Button><span /></div>}
+          {notListed}
         </Group>
       ) : (
         CATEGORIES.map((c) => {

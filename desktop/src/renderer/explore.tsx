@@ -16,16 +16,18 @@ import {
   type JourneyCity, type JourneyPlace, type Journeys, type Leg, type Listening, type Made, type MadeKind, type Movement, type OnThisDay, type OnThisDayYear, type People, type Person,
   type PersonDetail, type Places, type RecordBrief, type Rhythms, type Stream, type StreamEvent, clockOf, GROUP_OF, STREAM_GROUPS, streamDays,
   streamMatches, type Thread, type Trip, type Watching, WEEKDAYS, type World, type YearStory, type AdHow, type Advertiser, type Decided, kindName,
-  type TheyKnow, type Told, type ExploreAt, type ThreadMessage, videoLength,
+  type TheyKnow, type Told, type ExploreAt, type ThreadMessage, videoLength, type CoreMemories,
 } from '../shared/explore.ts';
 import type { Snapshot } from '../shared/types.ts';
 import { api } from './api.ts';
+import { markTried } from './tried.ts';
 import { RecordSheet } from './ask.tsx';
 import { DayCards, FaceCluster, HourClock, Lifeline, LifelineAxis, PeopleOrbit, Seesaw, StoryWave, WhoTalks, WordDuet } from './explore_people.tsx';
 import { MovementPage, RhythmsPage } from './explore_rhythms.tsx';
 import { ArtistBubbles, artStyle, Cassettes, HourClock as MediaClock, LevelMeter, LongNights, NightCalendar, packCircles, Phases, PosterWall, Rewatches, SongOfTheStep, Turntable, UNIT_WORD } from './explore_media.tsx';
 import { AdWall, appIcon, DayRiver, DaySteps, DayStrip, Dossiers, type FirstCard, firstCards, firstKey, FirstShelves, FirstsRibbon, KindsBar, Medal, shade, useDayInView } from './explore_more.tsx';
 import { PeopleShareSheet } from './share_people.tsx';
+import { CoreTile, CoreView } from './explore_core.tsx';
 import { CountryTrail, DeparturesBoard, JourneyNumbers, KmByYear, legCard, Legend, PlacesBody, PlacesHero, TripDays, TripStamp } from './explore_places.tsx';
 import { usePhotoHover } from './photo_hover.tsx';
 import { Glyph, SourceIcon, useHasLogo } from './icons.tsx';
@@ -38,13 +40,13 @@ import { animate, Button, Checkmark, ProgressBar, reducedMotion, Sheet, sheetOpe
 export type View = { id: 'home' } | { id: 'on-this-day' } | { id: 'people' } | { id: 'person'; key: string; name: string }
   | { id: 'places' } | { id: 'trip'; trip: Trip } | { id: 'rhythms' } | { id: 'firsts' } | { id: 'made' }
   | { id: 'year' } | { id: 'journeys' } | { id: 'groups' } | { id: 'group'; key: string; name: string } | { id: 'stream'; month?: string; day?: string }
-  | { id: 'listening' } | { id: 'movement' } | { id: 'curiosity' } | { id: 'watching' } | { id: 'they-know' } | { id: 'locked'; tile: HomeId };
+  | { id: 'listening' } | { id: 'movement' } | { id: 'curiosity' } | { id: 'watching' } | { id: 'they-know' } | { id: 'core' } | { id: 'locked'; tile: HomeId };
 
 const TITLES: Record<View['id'], string> = {
   home: 'Explore', 'on-this-day': 'On This Day', people: 'Your People', person: '', places: 'Places and Trips', trip: 'Trip',
   rhythms: 'Your Rhythms', firsts: 'Firsts', made: 'What You Made', year: 'Your Year', journeys: 'Journeys', groups: 'Group Chats', group: '',
   stream: 'Your Stream', listening: 'Listening', movement: 'Moving and Sleep', curiosity: 'Curiosity', watching: 'Watching', locked: '',
-  'they-know': 'What They Know',
+  'they-know': 'What They Know', core: 'Core Memories',
 };
 
 // The home tile an artifact page zooms back into.
@@ -67,7 +69,7 @@ export function exploreHome() {
 }
 
 // Explore on one of its pages, with Back to its home (a source's page links to where its data is explored).
-export type ExplorePage = 'people' | 'places' | 'listening' | 'movement' | 'curiosity' | 'watching' | 'made' | 'stream' | 'rhythms' | 'groups' | 'they-know';
+export type ExplorePage = 'on-this-day' | 'people' | 'places' | 'listening' | 'movement' | 'curiosity' | 'watching' | 'made' | 'stream' | 'rhythms' | 'groups' | 'they-know';
 export function exploreOpen(id: ExplorePage) {
   history = [entryOf({ id: 'home' }), entryOf({ id } as View)];
   returnTo = null;
@@ -113,6 +115,7 @@ export function useKept<T>(name: string | null, initial: T | (() => T)): [T, (v:
 // `thumb`, and nothing opens a record, so no real record or photo can show up in an example.
 export interface ExampleSet { data: Record<string, unknown>; thumb: (rowid: number) => string }
 const Examples = createContext<ExampleSet | null>(null);
+export const useIsExample = () => !!useContext(Examples);
 
 // onSource: show a source in the main window (a locked tile's "Add It…").
 export function ExplorePage({ snap, toolbar, example, onSource }: { snap?: Snapshot; toolbar?: ReactNode; example?: ExampleSet; onSource?: (id: string) => void }) {
@@ -186,6 +189,12 @@ export function ExplorePage({ snap, toolbar, example, onSource }: { snap?: Snaps
       el.removeEventListener('wheel', stop);
     };
   }, [top.n]);
+  // Home's things to try: Your People and On This Day, once each has been opened (never from an example).
+  useEffect(() => {
+    if (example) return;
+    if (view.id === 'people') markTried('people');
+    if (view.id === 'on-this-day') markTried('day');
+  }, [view.id, example]);
   const title = view.id === 'person' || view.id === 'group' ? view.name : view.id === 'trip' ? tripTitle(view.trip) : view.id === 'locked' ? ART[view.tile].title : TITLES[view.id];
   const none = () => {};
   // Pinned tiles, first pinned first. Not in an example: it shows Explore as it comes.
@@ -237,6 +246,7 @@ export function ExplorePage({ snap, toolbar, example, onSource }: { snap?: Snaps
                                         : view.id === 'curiosity' ? <CuriosityView ctx={ctx} />
                                           : view.id === 'watching' ? <WatchingView ctx={ctx} />
                                             : view.id === 'they-know' ? <TheyKnowView ctx={ctx} />
+                                            : view.id === 'core' ? <CoreView ctx={ctx} />
                                             : view.id === 'locked' ? <LockedView ctx={ctx} id={view.tile} />
                                               : <MadeView ctx={ctx} />}
         </div>
@@ -364,7 +374,7 @@ function useProgress(k: string): ExploreProgress | undefined {
 }
 
 type ArtifactId = 'on-this-day' | 'people' | 'person' | 'places' | 'rhythms' | 'firsts' | 'made' | 'year' | 'journeys' | 'groups' | 'group' | 'stream'
-  | 'listening' | 'movement' | 'curiosity' | 'watching' | 'they-know';
+  | 'listening' | 'movement' | 'curiosity' | 'watching' | 'they-know' | 'core';
 type HomeId = Exclude<ArtifactId, 'person' | 'group'>;
 const ART: Record<ArtifactId, { glyph: string; tone: string; title: string }> = {
   'on-this-day': { glyph: 'calendar', tone: 'red', title: 'On This Day' },
@@ -384,10 +394,11 @@ const ART: Record<ArtifactId, { glyph: string; tone: string; title: string }> = 
   curiosity: { glyph: 'search', tone: 'yellow', title: 'Curiosity' },
   watching: { glyph: 'play', tone: 'purple', title: 'Watching' },
   'they-know': { glyph: 'eye', tone: 'graphite', title: 'What They Know' },
+  core: { glyph: 'orb', tone: 'yellow', title: 'Core Memories' },
 };
 const OP_TITLE: Record<string, string> = { 'on-this-day': 'On This Day', people: 'Your People', person: 'a person', places: 'Places and Trips',
   rhythms: 'Your Rhythms', firsts: 'Firsts', made: 'What You Made', summary: 'Explore', year: 'Your Year', journeys: 'Journeys',
-  groups: 'Group Chats', stream: 'Your Stream', listening: 'Listening', movement: 'Moving and Sleep', curiosity: 'Curiosity', watching: 'Watching', 'they-know': 'What They Know' };
+  groups: 'Group Chats', stream: 'Your Stream', listening: 'Listening', movement: 'Moving and Sleep', curiosity: 'Curiosity', watching: 'Watching', 'they-know': 'What They Know', core: 'Core Memories' };
 export const tone = (t: string) => ({ '--tone': `var(--${t})` } as CSSProperties);
 
 // "182,500 of 602,591" (or "182,500 so far" when the total isn't known).
@@ -562,7 +573,7 @@ export function PhotoGrid({ rowids, onRecord, size, first = 60, keep }: { rowids
 }
 
 // One big photo and a few small ones, like a Memories cover.
-function Mosaic({ ids, size = 480 }: { ids: number[]; size?: number }) {
+export function Mosaic({ ids, size = 480 }: { ids: number[]; size?: number }) {
   const shown = ids.slice(0, 5);
   const t = useThumbs(shown, size);
   return (
@@ -874,6 +885,7 @@ function Home({ ctx }: { ctx: Ctx }) {
   const otd = useArtifact<OnThisDay>('on-this-day', [md]);
   const people = useArtifact<People>('people');
   const places = useArtifact<Places>('places');
+  const core = useArtifact<CoreMemories>('core'); // at the top, so built right after what it reads (people, places)
   const rhythms = useArtifact<Rhythms>('rhythms');
   const firsts = useArtifact<Firsts>('firsts');
   const made = useArtifact<Made>('made');
@@ -901,7 +913,8 @@ function Home({ ctx }: { ctx: Ctx }) {
   const lock = (id: HomeId, a: { data: unknown }) => !example && lockedBy(id, a.data);
   const go = (id: HomeId, a: { data: unknown }) => (el: HTMLElement) => ctx.open(lock(id, a) ? { id: 'locked', tile: id } : { id }, el);
   const tiles: HomeTile[] = [
-    { id: 'year', a: yearStory, look: 'mesh', body: yearStory.data && <YearTile d={yearStory.data} /> },
+    { id: 'core', a: core, look: 'night', body: core.data && <CoreTile d={core.data} /> },
+    { id: 'year', a: yearStory, look: yearStory.data && yearShots(yearStory.data).length ? 'photo' : 'mesh', body: yearStory.data && <YearTile d={yearStory.data} /> },
     { id: 'on-this-day', a: otd, look: covers.length > 0 ? 'photo' : undefined, body: otd.data && <OtdTile d={otd.data} covers={covers} /> },
     { id: 'people', a: people, body: people.data && <PeopleTile d={people.data} /> },
     { id: 'places', a: places, body: places.data && <PlacesTile d={places.data} world={world} /> },
@@ -2154,14 +2167,69 @@ function RecordsSheet({ e, ctx, onClose }: { e: StreamEvent; ctx: Ctx; onClose: 
 
 // ---------------------------------------------------------------- your year
 
+// The tile's pictures: the year's best photos (explore.py year_shots), or one a month from a library read before those.
+const yearShots = (d: YearStory) => (d.photos.best?.length ? d.photos.best : d.photos.months.map((m) => m.rowid));
+const REEL_MOVES = 8; // this many photos or more are wider than the tile, and drift by; fewer stand still, side by side
+const REEL_SECONDS = 16; // for a photo to go by
+
+// A strip drifting by, without an end: what's in it, twice. It moves as if it always had, by the clock, so the tile
+// opens on another part of the year each time (with Reduce Motion it's there, but still).
+function Reel({ n, seconds, className = '', testId, children }: { n: number; seconds: number; className?: string; testId?: string; children: ReactNode }) {
+  const [at] = useState(() => (Date.now() / 1000) % (n * seconds));
+  return (
+    <div className={`reel ${className}`} style={{ animationDuration: `${n * seconds}s`, animationDelay: `-${at}s`, transform: `translateX(${(-50 * at) / (n * seconds)}%)` }} data-testid={testId}>
+      <div>{children}</div>
+      <div>{children}</div>
+    </div>
+  );
+}
+
+// The year in your photos, in the order they were taken.
+function YearPhotos({ ids }: { ids: number[] }) {
+  const th = useThumbs(ids, 480);
+  const all = ids.every((r) => th.has(r));
+  const pics = ids.map((r) => th.get(r)).filter((x): x is string => !!x);
+  if (!all || !pics.length) return null; // shown once they've all come, so the strip never shifts
+  const imgs = pics.map((src, i) => <img key={i} src={src} alt="" draggable={false} />);
+  return pics.length < REEL_MOVES ? <div className="reel-still" data-testid="year-photos">{imgs}</div>
+    : <Reel n={pics.length} seconds={REEL_SECONDS} testId="year-photos">{imgs}</Reel>;
+}
+
+// A year without photos: the faces of the people you talked to, drifting by; or, with hardly anyone, its days, a bar
+// each, as tall as what you did in it.
+function YearFaces({ d }: { d: YearStory }) {
+  const people = d.people.circle ?? d.people.top;
+  if (people.length >= 3) {
+    const row = Array.from({ length: Math.ceil(16 / people.length) }, () => people).flat(); // enough of them to be wider than the tile
+    return (
+      <div className="year-faces" data-testid="year-faces">
+        <Reel n={row.length} seconds={7}>{row.map((p, i) => <Avatar key={i} name={p.name} who={p.key} size={72} />)}</Reel>
+      </div>
+    );
+  }
+  const days = new Map<string, number>();
+  for (const [k, by] of Object.entries(d.days ?? {})) for (const [day, n] of Object.entries(by)) days.set(day, (days.get(day) ?? 0) + (k === 'steps' ? n / 500 : n));
+  const top = Math.log1p(Math.max(1, ...days.values()));
+  const of = Date.UTC(Number(d.year), 0, 1);
+  return (
+    <svg className="year-days" viewBox="0 0 366 100" preserveAspectRatio="none" data-testid="year-days">
+      {[...days].map(([day, n]) => {
+        const i = Math.round((Date.parse(day) - of) / 86_400_000), h = 6 + 58 * (Math.log1p(n) / top);
+        return <rect key={day} x={i + 0.15} width={0.7} y={100 - h} height={h} />;
+      })}
+    </svg>
+  );
+}
+
 function YearTile({ d }: { d: YearStory }) {
+  const shots = yearShots(d);
   const chips: [number, string, string][] = [
     [d.people.count, word(d.people.count, 'person', 'people'), 'people'], [d.trip_count, word(d.trip_count, 'trip'), 'trips'],
     [d.photos.count, word(d.photos.count, 'photo'), 'photos'], [d.travel.km, 'km', 'km'],
   ];
   return (
     <>
-      <div className="tile-bg mesh-bg" aria-hidden />
+      <div className={`tile-bg ${shots.length ? '' : 'mesh-bg'}`} aria-hidden>{shots.length ? <YearPhotos ids={shots} /> : <YearFaces d={d} />}</div>
       <div className="year-tile">
         <div className="year-big"><span className="tnum">{d.year}</span>{d.so_far && <em>so far</em>}</div>
         <div className="year-chips">
@@ -2267,7 +2335,7 @@ function yearSlides(d: YearStory, world: World | null, ctx: Ctx, openTrip: (id: 
   const out: Slide[] = [];
   const months = d.photos.months.map((m) => m.rowid);
   const range = d.so_far && d.through ? `January 1 to ${new Date(`${d.through}T12:00:00`).toLocaleDateString(undefined, { month: 'long', day: 'numeric' })}` : 'January to December';
-  out.push({ id: 'intro', tone: 'pink', bg: months.length ? <div className="story-photos settle"><Mosaic ids={spreadIds(months, 5)} /></div> : undefined,
+  out.push({ id: 'intro', tone: 'pink', bg: months.length ? <div className="story-photos settle"><Mosaic ids={spreadIds(months, 5)} /></div> : <><div className="mesh-bg" /><YearFaces d={d} /></>,
     body: <div className="slide-center"><div className="slide-eyebrow">Your Year</div><div className="slide-year tnum">{d.year}</div><div className="slide-sub">{d.so_far ? `So far: ${range}` : range}</div></div> });
   if (d.people.count) {
     const [top, ...rest] = d.people.top;
@@ -3155,6 +3223,9 @@ const NEEDS: Partial<Record<HomeId, Need>> = {
   'they-know': { enough: (d: TheyKnow) => d.advertisers + d.decided_count + d.told_count > 0, need: 'an export with your ad data',
     from: 'From Instagram, Facebook, X or LinkedIn', add: ['instagram', 'facebook', 'x', 'linkedin'],
     shows: 'Every advertiser that has you on a list, what each service decided about you, and who told them what you did elsewhere.' },
+  core: { enough: (d: CoreMemories) => d.moments.length >= 3, need: 'your photos or messages', so: (d: CoreMemories) => sofar(d.moments.length, 3, 'moment'),
+    from: 'From Photos, Messages or your iPhone backup', add: ['photos', 'imessage', 'iphone_backup'],
+    shows: 'The moments that stand out in your life, each a glowing orb colored by the feeling it held: trips, big days, good news and firsts.' },
 };
 const lockedBy = (id: HomeId, data: unknown) => !!data && !!NEEDS[id] && !(NEEDS[id]!.enough as (d: unknown) => boolean)(data);
 const soFar = (id: HomeId, data: unknown) => (NEEDS[id]?.so as ((d: unknown) => string | null) | undefined)?.(data) ?? null;

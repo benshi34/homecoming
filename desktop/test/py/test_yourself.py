@@ -426,7 +426,7 @@ class Portraits(unittest.TestCase):
         self.assertEqual(self.ids(env={**self.env, "CORPUS_DIR": str(self.corpus / "nothing")}), {v: [] for v in self.CUTS})
 
     def faceless(self, names=("Ada Lovelace",), sql=None, also=None):
-        """Why there's no photo of you, in a copy of the library with these names in Your Setup (and `sql` run on it)."""
+        """Why there's no photo of you, in a copy of the library with these names in General (and `sql` run on it)."""
         with tempfile.TemporaryDirectory() as d:
             copy = Path(d)
             (copy / "corpus.db").write_bytes((self.corpus / "corpus.db").read_bytes())
@@ -449,11 +449,11 @@ class Portraits(unittest.TestCase):
         self.assertEqual((why["why"], why["name"], found), ("other-names", "Charles Babbage", []))
         self.assertEqual([n["name"] for n in why["names"]][:2], ["Ada Lovelace", "Grace Hopper"])
         self.assertGreater(why["names"][0]["photos"], why["names"][1]["photos"])
-        # Picked: your photos by that name, kept apart from Your Setup's names (which stay as they were).
+        # Picked: your photos by that name, kept apart from the names in General (which stay as they were).
         self.assertEqual(self.faceless(["Charles Babbage"], also=["ada lovelace"]), ({"why": None}, ["p10", "p2", "p1", "p5", "p3"]))
         self.assertEqual(self.faceless(["Charles Babbage"], sql="update records set participants = null where source = 'photos'"),
                          ({"why": "none-named", "name": "Charles Babbage"}, []))  # nobody named in Photos' People
-        self.assertEqual(self.faceless([]), ({"why": "no-names"}, []))  # no name in Your Setup
+        self.assertEqual(self.faceless([]), ({"why": "no-names"}, []))  # no name in General
         self.assertEqual(self.faceless(sql="delete from records where source = 'photos'"), ({"why": "no-photos"}, []))  # Photos not read
 
 

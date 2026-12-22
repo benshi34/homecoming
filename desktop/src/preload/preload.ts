@@ -56,7 +56,7 @@ contextBridge.exposeInMainWorld('api', {
     });
     return () => hs.forEach(([ch, h]) => ipcRenderer.removeListener(ch, h));
   },
-  // Menu commands: Settings…, Setup Assistant…, Overview, AI Settings (from Settings), Export Your Library…, What's New,
+  // Menu commands: Settings…, Setup Assistant…, Home, AI Settings (from Settings), Export Your Library…, What's New,
   // and a newer Homecoming (Check for Updates…, its notification).
   onMenu: (cb: (cmd: string) => void) => {
     const hs = ['show-settings', 'show-assistant', 'show-overview', 'add-service', 'show-hub', 'show-ai', 'show-export', 'show-setup', 'show-whats-new', 'show-update', 'open-source'].map((ch) => {

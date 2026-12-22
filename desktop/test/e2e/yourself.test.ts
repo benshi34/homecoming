@@ -365,7 +365,7 @@ test('you type as them; the reply is written as you, from lookups in your librar
   assert.equal(c.turns[0].draft, '7:30 on Friday, I booked it');
   // Coming back to the page is coming back to it as it was: the people and the chat there at once, nothing loading
   // again from empty (each is a read of the whole library), and no "getting ready" line once the lookup file was ready.
-  for (const away of ['nav-overview', 'nav-ask']) {
+  for (const away of ['nav-home', 'nav-ask']) {
     await p.evaluate(() => (window as unknown as { shown: Set<string> }).shown.clear());
     await p.locator(`[data-testid=${away}]`).click();
     await p.locator('[data-testid=yourself]').waitFor({ state: 'detached' });
@@ -904,7 +904,7 @@ test('a reply after the library was read again makes the lookup file again first
   await p.locator('[data-testid=yourself-input]').press('Enter');
   await p.locator('[data-testid=yourself-reply]', { hasText: 'yep see you there' }).waitFor();
   assert.ok(fs.statSync(known).mtimeMs > made, 'made again');
-  assert.deepEqual(await stages(), ['Writing…', 'Getting your library ready for lookups…', 'Writing…', 'Putting it in your words…']);
+  assert.deepEqual(await stages(), ['Writing…', 'Getting your library ready…', 'Writing…', 'Putting it in your words…']);
   // Ready again: the next reply goes straight to writing.
   plan('codex', { answer: 'ok!', when: [{ has: 'DRAFT:', answer: 'ok!' }] });
   await p.locator('[data-testid=yourself-input]').fill('great');
@@ -920,7 +920,7 @@ test('with no photo of you, it says why and how to get one: your face named othe
   const p = run.page;
   const id = path.join(sb.corpus, 'identity.json');
   const before = fs.readFileSync(id, 'utf8');
-  // Your Setup's name isn't the one your face has in Photos: no you has a photo.
+  // The name in General isn't the one your face has in Photos: no you has a photo.
   fs.writeFileSync(id, JSON.stringify({ ...JSON.parse(before), names: ['Charles Babbage'] }));
   try {
     await p.locator('[data-testid=nav-ask]').click();
@@ -932,26 +932,26 @@ test('with no photo of you, it says why and how to get one: your face named othe
     assert.match(await names.first().innerText(), /^Ada Lovelace\s*\d+$/, 'the name Photos has most, first, with its photos');
     assert.match(await hint.innerText(), /If not, call your face “Charles Babbage” in the Photos app \(People\)/);
     await look('yourself-faceless');
-    // Picked: your photos again, under that name, kept apart from Your Setup's names; and taken back.
+    // Picked: your photos again, under that name, kept apart from the names in General; and taken back.
     await names.first().click();
     await p.locator('[data-testid=yourself-in-photos]', { hasText: 'Your photos are the ones Photos names “Ada Lovelace”.' }).waitFor();
     await p.locator('[data-testid=yourself-you][data-version=now][data-picture=photo]').waitFor();
     assert.equal(await p.locator('[data-testid=yourself-faceless]').count(), 0);
-    assert.deepEqual(JSON.parse(fs.readFileSync(id, 'utf8')).names, ['Charles Babbage'], 'Your Setup\'s names untouched');
+    assert.deepEqual(JSON.parse(fs.readFileSync(id, 'utf8')).names, ['Charles Babbage'], 'the names in General untouched');
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(sb.userData, 'yourself', 'photos-name.json'), 'utf8')), { names: ['Ada Lovelace'] });
     await p.locator('[data-testid=yourself-in-photos] button[data-action=yourself-not-me]').click();
     await hint.waitFor();
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(sb.userData, 'yourself', 'photos-name.json'), 'utf8')), { names: [] });
 
-    // No name in Your Setup: it goes there.
+    // No name in General: it goes there.
     fs.writeFileSync(id, JSON.stringify({ ...JSON.parse(before), names: [] }));
     await p.locator('[data-testid=nav-ask]').click();
     await p.locator('[data-testid=nav-yourself]').click();
     const noName = p.locator('[data-testid=yourself-faceless][data-why=no-names]');
     await noName.waitFor();
-    assert.equal(await noName.innerText(), 'To find your face in your photos, Homecoming needs your name. Your Setup…');
+    assert.equal(await noName.innerText(), 'To find your face in your photos, Homecoming needs your name. Add it in General…');
     await noName.locator('button[data-action=yourself-faceless-setup]').click();
-    await p.locator('[data-testid=your-setup]').waitFor();
+    await p.locator('[data-testid=general]').waitFor();
 
     // Nobody named in Photos: how to name your face, and Homecoming's Photos page, to read it again.
     fs.writeFileSync(id, before);
@@ -964,7 +964,7 @@ test('with no photo of you, it says why and how to get one: your face named othe
       await look('yourself-faceless-unnamed');
       await unnamed.locator('button[data-action=yourself-faceless-photos]').click();
       await p.locator('[data-testid=detail][data-source=photos]').waitFor();
-      // Not on this Mac here, so its page is a sheet over All Sources: closed.
+      // Its page, on Sources (a sheet in older versions: closed if there is one).
       const done = p.locator('.sheet-backdrop button', { hasText: 'Done' });
       if (await done.count()) await done.first().click();
     } finally {

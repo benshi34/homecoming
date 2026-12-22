@@ -1,6 +1,6 @@
 // Pieces shared by the main window and the Setup Assistant: a source's detail page, its forms and steps.
 
-import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type CSSProperties, type ReactNode, type UIEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { buildIdentity, KINDS, keyOf, type Kind, pickerRows, type PickRow } from '../shared/identity.ts';
 import { ago, bytes, count } from '../shared/format.ts';
 import type { Action, FoundService, Identity, MappingPreview, Snapshot, SourceView, UnknownSender } from '../shared/types.ts';
@@ -19,6 +19,23 @@ import { SourceGlance } from './glance.tsx';
 import type { ExplorePage } from './explore.tsx';
 
 export const vt = (name: string): CSSProperties => ({ viewTransitionName: name } as CSSProperties);
+
+// A page's own title, large, at the top of what it shows, with room above it: as Home's and Explore's, and Music's and the
+// App Store's. lede: a line on what the page is for, when the title doesn't say it.
+export function LargeTitle({ title, lede, testId, ledeTestId }: { title: string; lede?: string; testId?: string; ledeTestId?: string }) {
+  return (
+    <header className="large-title page-title" data-testid={testId}>
+      <h2>{title}</h2>
+      {lede && <p data-testid={ledeTestId}>{lede}</p>}
+    </header>
+  );
+}
+
+// The toolbar's small title comes in once the page's own has been scrolled past (class "bar-title", "faded" until then).
+export function useScrolledPast(px = 64): [boolean, (e: UIEvent<HTMLElement>) => void] {
+  const [past, setPast] = useState(false);
+  return [past, (e) => setPast(e.currentTarget.scrollTop > px)];
+}
 
 // Manifest keys of sources with several parts (Google, Instagram...), in words. iPhone parts: shared/phone.ts.
 const SOURCE_NAMES: Record<string, string> = {
@@ -45,7 +62,7 @@ export function evidenceLine(f: FoundService | UnknownSender): string {
 // The hub's suggestions: services you clearly use whose export steps are known.
 export const strongFind = (f: FoundService) => !!f.export?.url && (f.apps.length > 0 || f.visits >= 50);
 
-export function AddServiceSheet({ onClose, onAdded, initialName = '' }: { onClose: () => void; onAdded: (id: string) => void; initialName?: string }) {
+export function AddServiceSheet({ onClose, onAdded, initialName = '' }: { onClose: () => void; onAdded: (id: string, existed: boolean) => void; initialName?: string }) {
   const [name, setName] = useState(initialName);
   const [url, setUrl] = useState('');
   const [err, setErr] = useState('');
@@ -56,7 +73,7 @@ export function AddServiceSheet({ onClose, onAdded, initialName = '' }: { onClos
         e.preventDefault();
         if (locked) return;
         if (!name.trim()) return setErr('Enter the service\'s name.');
-        void api.action('*', 'add-service', { name, url }).then((r) => (r.ok && r.id ? (onAdded(r.id), onClose()) : setErr(r.error ?? 'Couldn\'t add it.')));
+        void api.action('*', 'add-service', { name, url }).then((r) => (r.ok && r.id ? (onAdded(r.id, !!(r.data as { existed?: boolean } | undefined)?.existed), onClose()) : setErr(r.error ?? 'Couldn\'t add it.')));
       }}>
         <h2>Add a Source</h2>
         <p>Any site or app that holds your data, however small. Whatever it gives you is kept, file by file, whatever the format; the steps show how to ask for it.</p>
@@ -346,7 +363,7 @@ export function PasswordForm({ onSubmit, busy, label = 'Read Backup' }: { onSubm
 
 // Who you are, from evidence: every name, address, username and number found on this Mac and in your exports,
 // ticked when the evidence is strong. Untick what isn't you; add what's missing.
-// What's ticked and typed in a picker that's kept (keep): Your Setup's, while you look at another page and come back.
+// What's ticked and typed in a picker that's kept (keep): General's, while you look at another page and come back.
 interface PickerDraft { extra: PickRow[]; checked: Set<string>; drafts: Record<Kind, string>; touched: Set<string> }
 const keptPickers = new Map<string, PickerDraft>();
 export const forgetPicker = (keep: string) => keptPickers.delete(keep);
@@ -462,7 +479,7 @@ export function SkipForm({ view, action, onSubmit, onCancel }: { view: SourceVie
   return (
     <Sheet onClose={onCancel} testId="skip-form">
       <h2>{action.id === 'cant-export' ? `Why can't ${view.name} export?` : `Skip ${view.name}?`}</h2>
-      <p>Not now keeps it in To Do, under Optional. Any other reason puts it away: it stays in All Sources, where you can include it again any time.</p>
+      <p>Not now keeps it in Add More, under Optional. Any other reason puts it away: Add More still has it, with every other source, where you can include it again any time.</p>
       <div className="sheet-actions" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
         {reasons.map((r) => <Button key={r} onClick={() => onSubmit(reasonOf(r))}>{r}</Button>)}
         <Button kind="plain" onClick={onCancel}>Cancel</Button>
@@ -594,7 +611,7 @@ export function InboxButton({ view, action }: { view: SourceView; action: Action
 const AGENT_ACTIONS = new Set(['agent-request', 'agent-download', 'agent-continue']);
 
 // A Do It for Me button anywhere (the Setup Assistant's export pages): asks the first time, like the detail page does.
-export function AgentButton({ snap, id, action }: { snap: Snapshot; id: string; action: Action }) {
+export function AgentButton({ snap, id, action, size }: { snap: Snapshot; id: string; action: Action; size?: 'small' }) {
   const [optIn, setOptIn] = useState(false);
   const [gate, setGate] = useState<Gate>(null);
   const go = () => void api.action(id, action.id);
@@ -605,7 +622,7 @@ export function AgentButton({ snap, id, action }: { snap: Snapshot; id: string; 
   const press = () => (agentGate(snap) === 'not-yet' ? setGate('not-yet') : needsOptIn ? setOptIn(true) : proceed());
   return (
     <>
-      <Button kind={action.primary ? 'primary' : 'default'} ai={action.ai} onClick={press} testAction={action.id}
+      <Button kind={action.primary ? 'primary' : 'default'} size={size} ai={action.ai} onClick={press} testAction={action.id}
         disabled={locked} title={locked ? READ_ONLY_NOTE : undefined}>{action.label}</Button>
       {gate && <AgentGateSheet snap={snap} gate={gate} onClose={() => setGate(null)} onOk={() => { setGate(null); go(); }} />}
       {optIn && <AgentOptIn snap={snap} onClose={() => setOptIn(false)} onOn={() => { setOptIn(false); go(); }} />}

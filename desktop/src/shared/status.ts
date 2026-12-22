@@ -53,7 +53,7 @@ export function claudeLooks(src: Source, st: SourceState | undefined, o: { state
 // What read-only mode (UMP_READONLY) still does: show things, and open pages and apps. Every other action is refused
 // (main.ts act), and its button is disabled with this said on it.
 export const READ_ONLY_OK = new Set(['recheck', 'open', 'open-external', 'open-download', 'open-ready', 'open-fda-settings', 'open-internet-accounts',
-  'open-notification-settings', 'open-app', 'open-chrome', 'open-inbox', 'open-sign-ins', 'check-sign-ins', 'check-notifications', 'open-app-notifications', 'glance', 'samples', 'get-claude-code', 'draft-request', 'describe-export', 'try-mapping', 'ask-claude', 'show-ai', 'show-setup', 'cancel-job']);
+  'open-notification-settings', 'open-app', 'open-chrome', 'open-inbox', 'open-sign-ins', 'check-sign-ins', 'check-notifications', 'open-app-notifications', 'glance', 'samples', 'collection', 'cards', 'get-claude-code', 'draft-request', 'describe-export', 'try-mapping', 'ask-claude', 'show-ai', 'show-setup', 'cancel-job']);
 export const READ_ONLY_NOTE = 'Read-only mode: nothing can be changed.';
 
 const HOUR = 3600_000;
@@ -221,7 +221,7 @@ const unskip: Action = { id: 'unskip', label: 'Include Again' };
 const unmark: Action = { id: 'unmark-done', label: 'Mark as Not Done' };
 // On a page that waits for Full Disk Access: the way to turn it on, right there.
 const fdaFix: Action = { id: 'open-fda-settings', label: 'Open Full Disk Access Settings…', primary: true };
-// Set aside with "Not now": kept with the optional ones in To Do, so it comes back to mind.
+// Set aside with "Not now": kept with the optional ones in Add More, so it comes back to mind.
 const NOT_NOW = 'Not now';
 function deferred(v: SourceView): SourceView {
   return { ...v, section: 'todo', optional: true, deferred: true, priority: 95, status: 'Set aside for now', steps: undefined, actions: [{ ...unskip, primary: true }] };
@@ -261,7 +261,7 @@ const BLOCKING = new Set(['fda', 'python_env', 'corpus_location']);
 function setupView(src: Source, inp: StatusInput): SourceView {
   const v = setupState(src, inp);
   if (v.section !== 'todo') return v;
-  // A check that holds everything else up needs you (first in To Do, with a dot); the rest are to do, in Setup Checks.
+  // A check that holds everything else up needs you (a dot, and Setup Checks' count in orange); the rest are to do.
   if (!v.optional && !v.blockedBy && BLOCKING.has(src.id)) v.needsYou = true;
   if (src.id.startsWith('retention_')) v.notes = [...(v.notes ?? []), KEEP_WHY];
   const no = NOT_FOR_ME[src.id];
@@ -481,7 +481,7 @@ function macView(src: Source, inp: StatusInput): SourceView {
 const udidOf = (b: Backup) => b.udid ?? b.id;
 
 // The device whose backup is read, when several are backed up here (a family's iPhones, an iPad): the one chosen in
-// Your Setup, else the one read before, else the newest iPhone's, else the newest. So someone else's newer backup
+// General, else the one read before, else the newest iPhone's, else the newest. So someone else's newer backup
 // never takes the place of yours.
 export function phoneDevice(probe: Probe | null, chosen?: string): string | null {
   const done = (probe?.backups ?? []).filter((b) => b.finished && b.date).sort((a, b) => (a.date! < b.date! ? 1 : -1));
@@ -494,7 +494,7 @@ export function phoneDevice(probe: Probe | null, chosen?: string): string | null
   return b ? udidOf(b) : null;
 }
 
-// Each device backed up here, with its newest finished backup: for Your Setup's choice.
+// Each device backed up here, with its newest finished backup: for General's choice.
 export function phoneDevices(probe: Probe | null): Backup[] {
   const done = (probe?.backups ?? []).filter((b) => b.finished && b.date).sort((a, b) => (a.date! < b.date! ? 1 : -1));
   return done.filter((b, i) => done.findIndex((x) => udidOf(x) === udidOf(b)) === i);
@@ -506,7 +506,7 @@ export function latestBackup(probe: Probe | null, chosen?: string): Backup | nul
   return phoneDevices(probe).find((b) => udidOf(b) === u) ?? null;
 }
 
-// The device what's in the library came from, when it isn't the one now read (Your Setup picked another).
+// The device what's in the library came from, when it isn't the one now read (General picked another).
 export function otherPhoneRead(probe: Probe | null, chosen?: string): { device: string; udid: string } | null {
   const m = probe?.mirror;
   if (!m) return null;
@@ -554,7 +554,7 @@ function iphoneView(src: Source, inp: StatusInput): SourceView {
     return { ...v, section: 'todo', priority: 30, status: 'No backup on this Mac yet', actions: [{ id: 'open-app', label: 'Open Finder', primary: true }, { id: 'recheck', label: 'Check Again' }, skip] };
   }
   const desc = `${b.device ?? 'iPhone'}${b.ios ? `, iOS ${b.ios}` : ''}, backed up ${day(b.date)}`;
-  // Several devices backed up here (a family's, an iPad): which one is yours is picked in Your Setup.
+  // Several devices backed up here (a family's, an iPad): which one is yours is picked in General.
   const another: Action[] = phoneDevices(probe).length > 1 ? [{ id: 'show-setup', label: 'Pick Another Device…' }] : [];
   v.steps = undefined;
   v.detail = desc;
@@ -950,6 +950,7 @@ export function computeSources(inp: StatusInput): SourceView[] {
       : src.group === 'mac' ? withContents(macView(src, inp), src, inp.stats)
         : src.group === 'iphone' ? iphoneView(src, inp)
           : withContents(exportView(src, inp), src, inp.stats);
+    if (inp.state.sources[src.id]?.queuedAt && v.section !== 'done' && v.section !== 'unavailable') v.queued = true;
     if (noAi && v.actions.some((a) => a.ai)) {
       v.actions = v.actions.filter((a) => !a.ai);
       if (v.actions.length && !v.actions.some((a) => a.primary)) v.actions[0] = { ...v.actions[0], primary: true };
@@ -980,7 +981,7 @@ export function computeSources(inp: StatusInput): SourceView[] {
   if (o && (o.done || o.skippedAt) && o.chosen === undefined && !o.moreDone) {
     for (const v of views) {
       const forLater = isAccount(v) || v.group === 'iphone' || KEEP_SOURCES.includes(v.id);
-      if (forLater && v.section === 'todo' && !v.needsYou && !v.requestedAt && !v.deferred && !v.blockedBy) v.later = true;
+      if (forLater && v.section === 'todo' && !v.needsYou && !v.requestedAt && !v.deferred && !v.blockedBy && !v.queued) v.later = true;
     }
   }
   return views.sort((a, b) => a.priority - b.priority);
@@ -992,7 +993,7 @@ export function summarize(views: SourceView[], stats: Stats | null): Summary {
     records,
     sourcesDone: views.filter((v) => v.group !== 'setup' && v.section === 'done').length,
     needsYou: views.filter((v) => v.needsYou && !v.blockedBy && !v.optional).length,
-    todo: views.filter((v) => v.group !== 'setup' && v.section === 'todo' && !v.blockedBy && !v.optional && !v.later).length, // as To Do's badge counts
+    todo: views.filter((v) => v.group !== 'setup' && v.section === 'todo' && !v.blockedBy && !v.optional && !v.later).length, // as Add More's Ready to add counts
     working: views.filter((v) => v.section === 'working').length,
   };
 }
@@ -1001,7 +1002,7 @@ export const DOWNLOADS_BLOCKED = 'Homecoming can\'t look in your Downloads folde
 
 // What to do next: of what needs you and what's still to do, the most pressing (priority says), the optional ones last.
 // Not a check that doesn't need you (Setup Checks lists those, with its count), nor what you haven't added yet: while
-// the iPhone and accounts are still to be added, they're what's next (the Overview's card), not an optional one.
+// the iPhone and accounts are still to be added, they're what's next (Home's Add Your iPhone), not an optional one.
 export function nextUp(views: SourceView[]): string | null {
   const next = views.filter((v) => !v.blockedBy && !v.later && (v.needsYou || (v.section === 'todo' && v.group !== 'setup'))).sort((a, b) => a.priority - b.priority);
   return (next.find((v) => !v.optional) ?? (views.some((v) => v.later) ? undefined : next[0]))?.id ?? null;

@@ -11,7 +11,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
 import { BY_ID } from '../../src/shared/catalog.ts';
-import { act, claudeChecked, DESKTOP, find, launch, type Running, type Sandbox, sandbox, sandboxEnv, selectSource, shot, snap, until } from './harness.ts';
+import { act, claudeChecked, DESKTOP, find, launch, openSources, type Running, type Sandbox, sandbox, sandboxEnv, selectSource, shot, snap, until } from './harness.ts';
 
 let sb: Sandbox;
 let run: Running;
@@ -93,11 +93,9 @@ test('Ask for Everything: who does each, Chrome signed in to Spotify from its pa
   assert.equal(find(s, 'instagram').signIn?.state, 'in');
   assert.deepEqual(find(s, 'spotify').signIn, { state: 'out' });
   assert.ok(find(s, 'instagram').notes?.some((n) => /^Chrome is signed in to Instagram, so Claude can ask for it without you/.test(n)));
-  await p.click('[data-testid=nav-overview]');
-  const card = p.locator('[data-testid=ask-everything]');
-  // (once the window has the sign-ins: they come a moment after the rest)
-  await card.filter({ hasText: /5 exports still to ask for[\s\S]*Claude can ask for 2 on its own · sign in to Spotify first · 1 request by email · 1 for you to do/ }).waitFor({ timeout: 10_000 });
-  await card.locator('button[data-action=ask-everything]').click();
+  await openSources(p, 'progress');
+  // Claude's two, Spotify to sign in to, and one by email (the one for you to do is on its own page).
+  await p.locator('button[data-action=queue-ask-all]', { hasText: 'Ask for All 4' }).click();
   const sheet = p.locator('[data-testid=request-all]');
   await sheet.locator('[data-testid=ra-claude] [data-testid=ra-row-instagram]', { hasText: 'Chrome is signed in' }).waitFor();
   await sheet.locator('[data-testid=ra-claude] [data-testid=ra-row-svc_lumennotes]', { hasText: 'Claude checks you\'re signed in' }).waitFor(); // a service you added, with its export page
@@ -128,12 +126,13 @@ test('Claude asks for all three at once, says what needs you once at the end, an
   assert.match(await sheet.locator('[data-testid=ra-how]').innerText(), /^Claude asks for each one in your Chrome, all at once, each in a tab group of its own, while you do something else/);
   await sheet.locator('button[data-action=ra-ask]', { hasText: 'Ask Claude for 3' }).click();
   await sheet.waitFor({ state: 'detached' });
-  // Once each site has been opened: all three at once, each saying what it's doing, on the Overview as on each page.
+  // Once each site has been opened: all three at once, each saying what it's doing, on Home as on each page.
   const ids = ['spotify', 'instagram', 'svc_lumennotes'];
   const atIt = (x: Awaited<ReturnType<typeof snap>>, id: string) => find(x, id).actions.some((a) => a.id === 'agent-stop') && !find(x, id).waiting;
   let s = await until(p, 'three at once', (x) => ids.every((id) => atIt(x, id)), 30_000);
   assert.ok(ids.every((id) => !/^Waiting/.test(find(s, id).status)), ids.map((id) => find(s, id).status).join(' / '));
-  const box = p.locator('[data-testid=overview] [data-testid=claude-work]');
+  await p.click('[data-testid=nav-home]');
+  const box = p.locator('[data-testid=home] [data-testid=claude-work]');
   await box.locator('[data-testid=claude-work-title]', { hasText: 'Claude is working on 3 services at once' }).waitFor({ timeout: 5_000 });
   await shot(p, 'request-all-at-once');
   // Spotify stops for the sign-in; Instagram and Lumen Notes are requested.
@@ -226,8 +225,8 @@ test('Sites at once, in AI Settings: one at a time, the rest waiting their turn;
   let s = await until(p, 'one at it, two waiting', (x) => atIt(x).length === 1 && waiting(x).length === 2, 10_000);
   assert.deepEqual(atIt(s), ['instagram']);
   assert.equal(find(s, 'spotify').status, 'Waiting: Claude is doing Instagram first');
-  await p.click('[data-testid=nav-overview]');
-  const box = p.locator('[data-testid=overview] [data-testid=claude-work]');
+  await p.click('[data-testid=nav-home]');
+  const box = p.locator('[data-testid=home] [data-testid=claude-work]');
   assert.match(await box.innerText(), /Claude is working on 3 services[\s\S]*2 more wait their turn: Claude works on one at a time, as set in AI Settings\./);
   await p.waitForTimeout(1500);
   assert.equal(atIt(await snap(p)).length, 1, 'still one at a time');
@@ -235,7 +234,7 @@ test('Sites at once, in AI Settings: one at a time, the rest waiting their turn;
   await p.locator('[data-testid=nav-ai]').click();
   await pick.selectOption('3');
   s = await until(p, 'all three at once', (x) => atIt(x).length === 3, 10_000);
-  await p.click('[data-testid=nav-overview]');
+  await p.click('[data-testid=nav-home]');
   await box.locator('[data-testid=claude-work-title]', { hasText: 'Claude is working on 3 services at once' }).waitFor({ timeout: 5_000 });
   await box.locator('button[data-action=agent-stop-all]').click();
   await until(p, 'all stopped', (x) => atIt(x).length === 0 && waiting(x).length === 0, 15_000);

@@ -18,6 +18,9 @@ open it.
     python3 explore.py watching             what you watched: channels and shows, rewatches, late nights
     python3 explore.py journeys             every time you went somewhere far, worked out from where your photos (or
                                             anything else with a location) were made; which of them were flights
+    python3 explore.py core                 core memories: the moments that stand out in your life (trips, big days,
+                                            news several people wrote about, firsts, conversations that ran deep), each
+                                            with its feeling, by rules
     python3 explore.py year [YYYY]          a year as a story: people, trips, distance, photos, what you made, steps;
                                             the latest year by default
     python3 explore.py stream [YYYY-MM]     a month as a stream of events, in order (connectors/stream.py): the latest
@@ -66,7 +69,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from faces import handle_of  # noqa: E402  (desktop/py/faces.py, beside this file)
 DB = CORPUS / "corpus.db"
 CACHE = Path(os.environ.get("UMP_EXPLORE_CACHE") or Path(tempfile.gettempdir()) / "ump-explore")
-VERSION = 9  # bump when an artifact's shape changes, so old cached results aren't served
+VERSION = 12  # bump when an artifact's shape changes, so old cached results aren't served
 
 CHATS = ("imessage", "instagram", "messenger", "discord", "phone_whatsapp", "whatsapp", "whatsapp_export")
 ONE_SIDED = {"discord"}  # exports that keep only your own messages
@@ -2623,6 +2626,777 @@ def located(con, pg=None, step=0, between=None):
     return [p for i, p in enumerate(pts) if not (0 < i < len(pts) - 1 and impossible(pts[i - 1], p) and impossible(p, pts[i + 1]))]
 
 
+# ---------------------------------------------------------------- core memories
+
+# The moments that stand out in a life, each a glowing orb on the page: trips, days far above your own usual (photos,
+# favorites, Photos' own Memories, a burst of texts), days when several people wrote the same thing (congratulations,
+# good luck, sympathy), and the first text with the people you've talked to most. And conversations, one on one, that
+# photos rarely show: an argument, a heavy or worried talk, a long talk in paragraphs, a night up talking, and the first
+# "I love you" with someone you talk to most. Each is colored by the feeling it most likely held, by rules: what Photos
+# sees in the pictures and what people wrote. (The window can have the AI picked in AI Settings read them instead: main
+# core_feelings.ts, from what each moment carries here.)
+
+CORE_PER_YEAR = 6  # moments kept from one year
+CORE_TRIPS = 4  # of them, trips at most (so a year of travel still has room for its other days)
+CORE_MOST = 60  # and from all of them
+CORE_BRIGHTEST = 5  # the brightest, floating at the top of the page
+CORE_CLOSEST = 3  # the people you've talked to most, whose first text is a moment
+CORE_TEXTS = 10  # texts a moment carries: the page shows the first few, the AI reads them all
+FEELINGS = ("joy", "love", "calm", "nerves", "sadness", "anger")  # in this order when two tie
+# Conversations: a one-on-one chat on one day (a night's texts, until 4 am, count with the evening before).
+CORE_TALKS_PER_YEAR = 3  # kept from one year, besides the moments above
+CORE_TALKS_MOST = 20  # and from all of them
+CORE_TALKS_PERSON = 2  # with one person in a year (the one you text most would fill every year)
+CORE_TALKS_FEELING = 2  # of one feeling in a year
+NIGHT_ENDS = 4  # a night's texts count with the evening before, until this hour
+TALK_HITS = 4  # lines with one feeling's words, within TALK_WINDOW, for a talk of that feeling
+TALK_WINDOW = timedelta(hours=2)
+TALK_LONG = 200  # characters: a long text, a paragraph
+TALK_LONGS = 6  # long texts in a day, both of you writing two or more, three times your usual: a serious talk
+TALK_NIGHT = 100  # texts between midnight and NIGHT_ENDS, both of you writing a third of them or so: up all night
+TALK_LOVE_AFTER = (300, 60)  # the first "I love you" after this many texts and days of them
+TALK_LINES = 20  # the texts a talk carries: the sheet shows them all, the AI reads them all
+
+# Several people writing one of these the same day (each person once, three or more): what kind of day it was.
+WISHES = {
+    "congrats": (re.compile(r"\b(congrat\w*|so proud of you|mazel tov)\b", re.I), "joy", "sent congratulations", "Good news"),
+    "birthday": (re.compile(r"\b(happy (?:birthday|bday|b-day)|hbd)\b", re.I), "joy", "wished you a happy birthday", "Your birthday"),
+    "luck": (re.compile(r"\b(good luck|best of luck|you(?:'ve| have)? got this|break a leg|rooting for you|fingers crossed)\b", re.I),
+             "nerves", "wished you luck", "A big day"),
+    "worry": (re.compile(r"\b(get well|feel better soon|are you (?:ok|okay|alright)\b|hope you(?:'re| are) (?:ok|okay)|praying for you)", re.I),
+              "nerves", "checked on you", "A worrying day"),
+    "sympathy": (re.compile(r"\b(condolences|sorry for your loss|so sorry to hear|thinking of you|rest in peace)\b", re.I),
+                 "sadness", "sent their sympathy", "A hard day"),
+    "goodbye": (re.compile(r"\b(going to miss you|gonna miss you|will miss you|miss you already|good ?bye)\b", re.I),
+                "sadness", "said goodbye", "Goodbye"),
+    "anniversary": (re.compile(r"\bhappy anniversary\b", re.I), "love", "wished you a happy anniversary", "Your anniversary"),
+}
+WISHED = 3  # people writing the same kind of thing, for it to be that kind of day
+# News in your own words: the line a moment is remembered by. (passed away: sad news, the rest good.)
+NEWS = re.compile(r"\b(i got (?:the job|the offer|an offer|in\b|into|accepted|engaged|married|promoted)|we got (?:engaged|married|the (?:house|apartment|place))|"
+                  r"signed the lease|(?:i'm|i am|we're|we are) engaged|i passed (?:my|the)\b|i graduated|it'?s official|(?:i|we) won(?![\w'’])|passed away|"
+                  r"(?:she|he) said yes)", re.I)
+# A feeling's words in that day's texts, yours and theirs (each text counts once for each feeling it has).
+FEEL_WORDS = {
+    "joy": re.compile(r"\b(so happy|best day|so excited|amazing news|great news|yay+|let'?s go+)\b|🎉|🥳", re.I),
+    "love": re.compile(r"\b(love you|i love|anniversary|engaged|wedding|vows)\b|❤️|😍|🥰|💕", re.I),
+    "calm": re.compile(r"\b(peaceful|so calm|relaxing|so quiet|unwind\w*)\b", re.I),
+    "nerves": re.compile(r"\b(nervous|anxious|scared|terrified|freaking out|so stressed|panick\w*|hospital|surgery|emergency room)\b|😰|😬|😨", re.I),
+    "sadness": re.compile(r"\b(passed away|funeral|heartbroken|devastated|broke up|so sad|going to miss|gonna miss)\b|😢|😭|💔", re.I),
+    "anger": re.compile(r"\b(furious|pissed|so mad|so angry|unacceptable|ridiculous|fed up|livid)\b|😡|🤬|😤", re.I),
+}
+# A conversation's own words: said to each other, not about a game or a show. ("wtf", "what the hell" and crying-laughing
+# emoji are mostly banter: they count only in a serious talk, and only toward anger.)
+TALK_WORDS = {
+    "anger": re.compile(r"\b(i'?m (?:so |really |actually )?(?:mad|angry|upset|annoyed|hurt|pissed|furious)|(?:mad|angry|upset|pissed) (?:at|with) (?:you|me)|"
+                        r"you always|you never|why would you|how could you|why did you|i can'?t believe you|leave me alone|i'?m done with|stop texting me|"
+                        r"not okay with|disrespect\w*|that'?s not fair|you don'?t (?:care|listen|get it)|you made me|fed up|livid|furious)\b|😡|🤬", re.I),
+    "sadness": re.compile(r"\b(passed away|funeral|heartbroken|devastated|broke up|breaking up|break up|so sad|diagnosed|cancer|i'?m not (?:ok|okay)|"
+                          r"depressed|i'?m crying|i cried|lonely|miss you so much|hospice|lost my)\b|😢|💔", re.I),
+    "nerves": re.compile(r"\b(nervous|anxious|anxiety|scared|terrified|freaking out|so stressed|panick\w*|hospital|surgery|emergency room|"
+                         r"waiting to hear|wish me luck)\b|😰|😨", re.I),
+}
+TALK_ADJ = {"anger": "heated", "sadness": "sad", "nerves": "worried"}
+WEAK_ANGER = re.compile(r"\b(pissed|wtf|what the (?:hell|fuck)|ridiculous|so mad|so angry|unacceptable|i'?m done|stop it|whatever)\b|😤", re.I)
+SORRY = re.compile(r"\b(i'?m (?:so |really |very )?sorry|i apologi[sz]e|my bad|forgive me|i was wrong|i shouldn'?t have|i didn'?t mean|we'?re good|"
+                   r"no hard feelings)\b", re.I)
+I_LOVE = re.compile(r"\b(i love (?:you|u)|ily)\b", re.I)
+# What Photos sees in the pictures (its scene labels), and the feeling each kind brings.
+NATURE = {"Landscape", "Beach", "Sunset", "Sunrise", "Mountain", "Mountain Range", "Lake", "Forest", "Hiking", "Waterfall", "Ocean", "Sea",
+          "Natural Environment", "Wilderness", "Shore", "Coast", "Snow", "Grassland", "Meadow", "Woodland", "Badlands", "Cliff", "Canyon",
+          "Desert", "Aurora", "Rainbow", "Valley", "Horizon", "Fog"}
+CELEBRATE = {"Birthday", "Birthday Cake", "Fireworks", "Graduation", "Ceremony", "Square Academic Cap", "Confetti", "Party",
+             "Concert", "Rock Concert", "Block Party", "Trophy", "Celebration", "Festival", "Parade", "Medal"}
+LOVE_SCENES = {"Wedding", "Wedding Dress", "Bride", "Groom", "Kiss"}
+WORRY_SCENES = {"Hospital"}
+SAD_SCENES = {"Grave", "Funeral", "Cemetery"}
+# Photos' titles that say only when it was or what kind of day (not which): a moment is named by its place instead.
+PLAIN_TITLE = re.compile(r"^(on this day|exploring|summer|winter|spring|fall|autumn|best of .*|.* over the years|together|home|weekend|"
+                         r"(recent )?highlights|(\d{4} )?trip|day trip|"
+                         r"(january|february|march|april|may|june|july|august|september|october|november|december)( \d{1,2})?(,? \d{4})?|\d{4})$", re.I)
+
+
+def plain_text(s):
+    """Photos' title with its line breaks and no-break spaces as plain spaces."""
+    return re.sub(r"\s+", " ", str(s or "").replace("\xa0", " ")).strip()
+
+
+def and_list(xs):
+    xs = [x for x in xs if x]
+    return xs[0] if len(xs) == 1 else f"{', '.join(xs[:-1])} and {xs[-1]}" if xs else ""
+
+
+def trip_title(places, countries):
+    """As the window names a trip (explore.tsx tripTitle): "Tokyo and Kyoto, Japan"."""
+    if not places:
+        return and_list(countries[:3]) or "A trip"
+    where = and_list(places[:2])
+    return f"{where}, {countries[0]}" if len(countries) == 1 else where
+
+
+def short_name(name):
+    """A name as a line shows it: a very long one (a contact named as a joke) cut short."""
+    return clip_text(name, 28)
+
+
+def clip_text(s, n=160):
+    s = " ".join(str(s or "").split())
+    return s if len(s) <= n else s[:n - 1].rstrip() + "…"
+
+
+def core():
+    with Progress(["Your people", "Your photos, day by day", "Your trips", "What people wrote", "Picking the moments"]) as pg:
+        return _core(connect(), me_names(), pg)
+
+
+def _core_day():
+    return {"photos": [], "fav": 0, "views": 0, "faces": collections.Counter(), "scenes": collections.Counter(), "nature": 0,
+            "celebrate": collections.Counter(), "love": collections.Counter(), "worry": collections.Counter(), "sad": collections.Counter(),
+            "spots": collections.Counter(), "places": collections.Counter(), "countries": collections.Counter(), "memories": [],
+            "msgs": 0, "texted": collections.Counter(), "wishes": collections.defaultdict(dict), "news": [], "feel": collections.Counter(),
+            "feel_word": {}, "said": [], "plain": []}
+
+
+def _core_talk():
+    return {"n": 0, "me": 0, "name": None, "threads": set(), "late": 0, "late_me": 0, "long_me": 0, "long_them": 0, "longs": [],
+            "hits": collections.defaultdict(list), "weak": 0, "sorry": []}
+
+
+def night_of(t):
+    """The day a text counts with: a night's, until NIGHT_ENDS, with the evening before."""
+    return (t - timedelta(hours=NIGHT_ENDS)).date()
+
+
+def _core(con, mine, pg):
+    pg.step(0)
+    P = cached("people", people)
+    closest = {p["key"] for p in sorted(P["people"], key=lambda p: -p["messages"])[:CORE_CLOSEST]}
+    merged = merged_names()
+    # A name in Photos or a chat, as Your People has them (their key, for their picture): by key, alias or the first
+    # name Photos uses.
+    known = {}
+    for p in P["people"]:
+        for k in (p["key"], *p.get("aliases", []), *p.get("photo_keys", [])):
+            known.setdefault(k, (p["key"], p["name"]))
+    days = collections.defaultdict(_core_day)
+    talks = collections.defaultdict(_core_talk)  # (person, day): their one-on-one chat that day
+    loves = {}  # person: their first "I love you" (time, rowid, yours), for the people you text most
+
+    # Photos, day by day, in each photo's own time zone.
+    where = "source = 'photos' and kind in ('photo', 'video') and ts is not null"
+    pg.step(1, count_where(con, where))
+    for i, (rowid, ts, text, meta) in enumerate(con.execute(f"select rowid, ts, text, meta from records where {where}")):
+        pg.tick(i)
+        m = meta_of(meta)
+        t = parse(ts, m.get("timezone"))
+        if not t:
+            continue
+        d = days[t.date()]
+        fav = m.get("favorite") is True
+        views = int(num(m.get("views")))
+        d["photos"].append((rowid, fav, views))
+        d["fav"] += fav
+        d["views"] += views
+        for name in people_in_photo(text):
+            if key(name) and key(name) not in mine:
+                d["faces"][name] += 1
+        s = re.search(r"^Scenes: (.+)$", text or "", re.M)
+        # In the order Photos lists them (a set's order changes from run to run, and a tie would too).
+        labels = list(dict.fromkeys(x.strip() for x in s.group(1).split(",") if x.strip())) if s else []
+        d["scenes"].update(labels)
+        d["nature"] += any(x in NATURE for x in labels)
+        for kind, names in (("celebrate", CELEBRATE), ("love", LOVE_SCENES), ("worry", WORRY_SCENES), ("sad", SAD_SCENES)):
+            d[kind].update(x for x in labels if x in names)
+        place, country = place_parts(text)
+        spot = spot_of(text)
+        if spot:
+            d["spots"][spot] += 1
+        if place:
+            d["places"][place] += 1
+        if country:
+            d["countries"][country] += 1
+    # Photos' own Memories of a day or a trip (not a season's or a year's): each day it covers.
+    for rowid, ts, ts_end, title in con.execute("select rowid, ts, ts_end, title from records where source = 'photos_memories' and kind = 'memory'"):
+        a, b = parse(ts), parse(ts_end or ts)
+        if not a or not b or (b - a).days > 14:
+            continue
+        for day in days_between(a.date(), max(a.date(), b.date())):
+            if day in days:  # a day with photos
+                days[day]["memories"].append(plain_text(title))
+
+    pg.step(2)
+    trips = cached("places", places)["trips"]
+    # Each trip day's places, in words, so a text about where you were comes first among that trip's.
+    trip_words = {}
+    for tr in trips:
+        words = {w for x in tr["places"] + tr["countries"] for w in re.findall(r"[^\W\d_]{4,}", x.casefold())}
+        for day in days_between(date.fromisoformat(tr["start"]), date.fromisoformat(tr["end"])):
+            trip_words[day] = words
+
+    # What people wrote, day by day: how much, who, what several of them said, your news, and each feeling's words.
+    ident = identities(con, mine)
+    pg.step(3, count_where(con, MESSAGES))
+    q = f"select rowid, source, ts, is_me, author, thread, thread_name, participants, text, meta from records where {MESSAGES}"
+    for i, (rowid, source, ts, is_me, author, thread, thread_name, participants, text, meta) in enumerate(con.execute(q)):
+        pg.tick(i)
+        t = parse(ts)
+        if not t:
+            continue
+        d = days[t.date()]
+        d["msgs"] += 1
+        me = str(is_me) == "1" or author == "me"
+        who = chat_partner(source, thread_name, participants, meta_of(meta) if source in ("imessage", "discord") else {}, mine)
+        k, name = None, None
+        if who and key(who) not in mine:
+            pk = ident(source, thread, who, person_meta(meta))
+            if pk:
+                k, name = merged.get(pk, (pk, person_meta(meta).get("person_name") or who))
+                d["texted"][(k, name)] += 1
+        if k:
+            core_talk_text(talks[(k, night_of(t))], loves if k in closest else None, k, name, source, thread, t, me, rowid, text)
+        if not text or len(text) > 400:
+            continue
+        # Wishes count from one-on-one chats only: in a group, a "congrats" is as likely for someone else.
+        sender = None if me else k
+        sender_name = None if me else name
+        tags = set()  # what it says: a wish's kind, news, a feeling
+        if sender:
+            for cls, (rx, *_) in WISHES.items():
+                if rx.search(text):
+                    d["wishes"][cls].setdefault(sender, (rowid, sender_name, text))
+                    tags.add(cls)
+        if me and NEWS.search(text):
+            d["news"].append((rowid, text))
+            tags.add("news")
+        for f, rx in FEEL_WORDS.items():
+            mt = rx.search(text)
+            if mt:
+                d["feel"][f] += 1
+                d["feel_word"].setdefault(f, mt.group(0))
+                tags.add(f)
+        if trip_words.get(t.date()) and trip_words[t.date()] & set(re.findall(r"[^\W\d_]{4,}", text.casefold())):
+            tags.add("place")
+        line = (rowid, "You" if me else short_name(name or author or "Someone"), clip_text(text), tags)
+        if tags and len(d["said"]) < 30:
+            d["said"].append(line)
+        elif not tags and len(d["plain"]) < 12 and len(text) >= 8:
+            d["plain"].append(line)
+
+    pg.step(4)
+    began = min((day for day, d in days.items() if d["msgs"]), default=None)
+    return core_moments(con, days, trips, P, known, mine, core_talks(con, talks, loves, P, began))
+
+
+def core_talk_text(c, loves, k, name, source, thread, t, me, rowid, text):
+    """One text of a one-on-one chat, into its day's: how much, how long, how late, and the words that say how it went."""
+    c["n"] += 1
+    c["me"] += me
+    c["name"] = c["name"] or name
+    c["threads"].add((source, thread))
+    if t.hour < NIGHT_ENDS:
+        c["late"] += 1
+        c["late_me"] += me
+    if not text:
+        return
+    if len(text) >= TALK_LONG:
+        c["long_me" if me else "long_them"] += 1
+        if len(c["longs"]) < 200:
+            c["longs"].append(t)
+    s = text[:1500].replace("’", "'")
+    for f, rx in TALK_WORDS.items():
+        mt = rx.search(s)
+        if mt:
+            c["hits"][f].append((t, mt.group(0).lower()))
+    c["weak"] += bool(WEAK_ANGER.search(s))
+    if SORRY.search(s):
+        c["sorry"].append(t)
+    if loves is not None and I_LOVE.search(s) and (k not in loves or t < loves[k][0]):
+        loves[k] = (t, rowid, me)
+
+
+def densest(hits):
+    """The most of these (time, word) within TALK_WINDOW: (how many, first time, last time, their words)."""
+    hits = sorted(hits)
+    best, j = (0, None, None, []), 0
+    for i in range(len(hits)):
+        while hits[i][0] - hits[j][0] > TALK_WINDOW:
+            j += 1
+        if i - j + 1 > best[0]:
+            best = (i - j + 1, hits[j][0], hits[i][0], list(dict.fromkeys(w for _, w in hits[j:i + 1])))
+    return best
+
+
+def clock(t):
+    return f"{t:%I:%M %p}".lstrip("0").lower()
+
+
+def core_talks(con, talks, loves, P, began):
+    """The conversations that stand out, as moments without their texts yet (core_moments picks them, then talk_texts):
+    a day's chat with lines of one feeling close together, a serious talk in paragraphs, a night up talking, and the first
+    "I love you" with one of the people you text most."""
+    per = collections.defaultdict(list)
+    for (k, day), c in talks.items():
+        per[k].append(c)
+    usual, usual_long = {}, {}
+    for k, cs in per.items():
+        ns = sorted(c["n"] for c in cs)
+        ls = sorted(c["long_me"] + c["long_them"] for c in cs)
+        usual[k] = max(5, ns[len(ns) // 2])
+        usual_long[k] = ls[int(len(ls) * 0.9)]
+    out = []
+    for (k, day), c in talks.items():
+        best = {f: densest(h) for f, h in c["hits"].items()}
+        longs = c["long_me"] + c["long_them"]
+        serious = c["long_me"] >= 2 and c["long_them"] >= 2 and longs >= max(TALK_LONGS, 3 * usual_long[k])
+        night = c["late"] >= TALK_NIGHT and min(c["late_me"], c["late"] - c["late_me"]) >= 0.3 * c["late"]
+        worded = any(b[0] >= TALK_HITS for b in best.values())
+        if not (worded or serious or night):
+            continue
+        sc = {f: best[f][0] if f in best else 0 for f in TALK_WORDS}
+        if serious:
+            sc["anger"] += 0.5 * min(c["weak"], 8)
+        top = max(TALK_WORDS, key=lambda f: (sc[f], -FEELINGS.index(f)))
+        sub = "words" if worded else "serious" if serious else "night"
+        feeling = top if worded or sc[top] >= 2 else "nerves" if sub == "serious" else "love"
+        x = c["n"] / usual[k]
+        b = best.get(feeling)
+        if sub == "words":
+            score = {"anger": 3, "sadness": 3, "nerves": 2}[feeling] + 1.5 * min(b[0], 10) + math.log2(1 + x) + 0.3 * min(longs, 10)
+        elif sub == "serious":
+            score = 2 + 0.5 * min(longs, 20) + math.log2(1 + x) + 1.5 * min(sc[feeling] if feeling in sc else 0, 10)
+        else:
+            score = 2 + 2 * math.log2(c["late"] / 50) + 0.3 * min(longs, 10)
+        # The stretch it's about: the feeling's words close together (an argument, and the apologies after it, that day);
+        # the paragraphs; the night's texts.
+        if b and b[0] >= 2:
+            a, z = b[1], b[2]
+            sorry = [t for t in c["sorry"] if t >= a] if feeling == "anger" else []
+            if sorry:
+                z = max(z, sorry[min(len(sorry), 3) - 1])
+        elif sub == "serious":
+            a, z = min(c["longs"]), max(c["longs"])
+            sorry = []
+        else:
+            a = datetime.combine(day + timedelta(days=1), datetime.min.time(), tzinfo=TZ)
+            z, sorry = a + timedelta(hours=NIGHT_ENDS), []
+        out.append({"k": k, "day": day, "c": c, "sub": sub, "feeling": feeling, "score": round(score, 2), "best": b if b and b[0] >= 2 else None,
+                    "serious": serious, "longs": longs, "x": x, "usual": usual[k], "a": a, "z": z, "sorry": len(sorry), "love": None})
+    # The first "I love you", with one of the people you text most: after a while of texting (not where your records begin).
+    firsts = {p["key"]: p for p in P["people"]}
+    for k, (t, rowid, me) in loves.items():
+        p = firsts.get(k)
+        first = local_date(p["first"]["ts"]) if p and p.get("first") else None
+        day = night_of(t)
+        before = sum(c["n"] for (kk, d), c in talks.items() if kk == k and d < day)
+        if not first or not began or before < TALK_LOVE_AFTER[0] or (t.date() - first).days < TALK_LOVE_AFTER[1] or (t.date() - began).days <= 60:
+            continue
+        c = talks[(k, day)]
+        out.append({"k": k, "day": day, "c": c, "sub": "love", "feeling": "love", "score": 14.0, "best": None, "serious": False,
+                    "longs": c["long_me"] + c["long_them"], "x": c["n"] / usual.get(k, 5), "usual": usual.get(k, 5),
+                    "a": t - timedelta(minutes=40), "z": t + timedelta(minutes=40), "sorry": 0, "love": (rowid, me, before)})
+    return out
+
+
+def talk_texts(con, c, a, z, key):
+    """A conversation's texts from a to z (times here), in order: up to TALK_LINES, the ones key() picks and those around
+    them. Each: (time, yours, text, rowid, picked)."""
+    lo = (a - timedelta(minutes=20)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    hi = (z + timedelta(minutes=20)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    rows = []
+    for source, thread in c["threads"]:
+        q = "select rowid, ts, is_me, author, text from records where kind = 'message' and source = ? and thread = ? and ts >= ? and ts <= ?"
+        for rowid, ts, is_me, author, text in con.execute(q, (source, thread, lo, hi)):
+            t = parse(ts)
+            if t and text and text.strip():
+                me = str(is_me) == "1" or author == "me"
+                rows.append((t, me, text, rowid, key(rowid, me, text)))
+    rows.sort()
+    keys = [i for i, r in enumerate(rows) if r[4]] or [len(rows) // 2] if rows else []
+    chosen = set(spread(keys, TALK_LINES))
+    reach = 1
+    while len(chosen) < min(TALK_LINES, len(rows)):  # then those around them, nearest first
+        for i in list(keys):
+            for j in (i - reach, i + reach):
+                if 0 <= j < len(rows) and len(chosen) < TALK_LINES:
+                    chosen.add(j)
+        reach += 1
+    return [rows[i] for i in sorted(chosen)]
+
+
+def talk_moment(con, cand):
+    """A conversation as a moment: its texts, its title and line, why it stands out, and its feeling by rules."""
+    c, k, day, f, sub = cand["c"], cand["k"], cand["day"], cand["feeling"], cand["sub"]
+    name = short_name(c["name"] or "Someone")
+    first = short_name((c["name"] or "Someone").split()[0])
+    b = cand["best"]
+    words = TALK_WORDS.get(f)
+    if sub == "love":
+        love_rowid = cand["love"][0]
+        lines = talk_texts(con, c, cand["a"], cand["z"], lambda rowid, me, text: rowid == love_rowid)
+    elif b:
+        lines = talk_texts(con, c, cand["a"], cand["z"], lambda rowid, me, text: bool(words.search(text[:1500].replace("’", "'")) or (f == "anger" and SORRY.search(text[:1500].replace("’", "'")))))
+    elif sub == "serious":
+        lines = talk_texts(con, c, cand["a"], cand["z"], lambda rowid, me, text: len(text) >= TALK_LONG)
+    else:
+        lines = talk_texts(con, c, cand["a"], cand["z"], lambda rowid, me, text: len(text) >= 100)
+    if not lines:
+        return None
+    worried_night = lines[0][0].hour >= 18 or lines[0][0].hour < NIGHT_ENDS
+    if sub == "love":
+        title = "The first “I love you”"
+        line = f"With {first}, after {cand['love'][2]:,} texts"
+        why = f"{'You' if cand['love'][1] else first} said it first"
+    elif sub == "night" and f == "love":
+        title, why = f"Up all night with {first}", f"{c['late']:,} texts between midnight and {NIGHT_ENDS} am"
+    else:
+        title = f"A long talk with {first}" if sub == "serious" and not b and f == "nerves" else {
+            "anger": f"Talking it out with {first}", "sadness": f"A heavy talk with {first}",
+            "nerves": f"A worried {'night' if worried_night else 'day'} with {first}"}[f]
+        if sub == "words":
+            mins = round((b[2] - b[1]).total_seconds() / 60)
+            why = f"{b[0]} {TALK_ADJ[f]} lines in " + (f"{mins} minutes" if mins >= 2 else "a few minutes")
+        else:
+            why = f"{cand['longs']} long texts from you both"
+        if cand["sorry"] >= 2:
+            why += f", then {cand['sorry']} apologies"
+    if sub != "love":
+        line = f"{c['n']:,} texts with {first}, {clock(lines[0][0])} to {clock(lines[-1][0])}"
+    reasons = [f"{c['n']:,} texts" + (f", {round(cand['x'])}× your usual with {first}" if cand["x"] >= 2 else "")]
+    if b:
+        reasons.append(", ".join(f"“{w}”" for w in b[3][:3]))
+    if cand["serious"] and not why.startswith(f"{cand['longs']} long"):
+        reasons.append(f"{cand['longs']} long texts from you both")
+    if c["late"] >= 30 and sub != "night":
+        reasons.append(f"{c['late']:,} texts after midnight")
+    if sub == "love":
+        reasons.append(f"After {cand['love'][2]:,} texts")
+    picked = next((r for r in lines if r[4]), lines[0])
+    h = hashlib.sha1(str(k).encode()).hexdigest()[:6]
+    return {
+        "id": f"{day.isoformat()}~{h}", "kind": "talk", "start": day.isoformat(), "end": day.isoformat(), "days": 1, "title": title,
+        "line": line, "feeling": f, "feeling_why": why, "score": cand["score"], "cover": None, "sample": [], "photos": 0, "favorites": 0,
+        "messages": c["n"], "place": None, "country": None, "people": [{"name": name, "key": k, "photos": 0, "messages": c["n"]}],
+        "why": reasons[:5], "texts": [], "scenes": [], "photos_title": None, "trip": None,
+        "talk": {"sub": sub, "with": name, "key": k, "from": lines[0][0].strftime("%Y-%m-%dT%H:%M"), "to": lines[-1][0].strftime("%Y-%m-%dT%H:%M"),
+                 "texts": c["n"], "usual": cand["usual"], "rowid": picked[3],
+                 "lines": [{"from": "You" if me else first, "me": me, "text": clip_text(text, 300), "rowid": rowid, "at": t.strftime("%Y-%m-%dT%H:%M")}
+                           for t, me, text, rowid, _ in lines]},
+    }
+
+
+def core_moments(con, days, trips, P, known, mine, talks=()):
+    """The moments, from each day's photos, messages and Memories, and your trips, and the conversations that stand out
+    (core_talks); colored by rules."""
+    def median(xs):
+        xs = sorted(xs)
+        return xs[len(xs) // 2] if xs else 0
+    usual_photos = max(1, median([len(d["photos"]) for d in days.values() if d["photos"]]))
+    usual_msgs = max(1, median([d["msgs"] for d in days.values() if d["msgs"]]))
+
+    def wished(d):
+        return {cls: who for cls, who in d["wishes"].items() if len(who) >= WISHED}
+
+    def day_score(d):
+        n = len(d["photos"])
+        s = 2.0 * math.log2(1 + n / usual_photos) if n else 0.0
+        s += 1.5 * min(d["fav"], 8) + 0.5 * math.log2(1 + d["views"])
+        if d["memories"]:
+            s += 2 if all(PLAIN_TITLE.match(x) for x in d["memories"]) else 4
+        if d["msgs"] > 2 * usual_msgs:
+            s += math.log2(d["msgs"] / usual_msgs)
+        for cls, who in wished(d).items():
+            s += (2 if cls == "birthday" else 5) + 1.5 * min(len(who) - WISHED, 8)
+        s += 2 * bool(d["news"])
+        s += 2 * (sum(d["celebrate"].values()) >= 3 or sum(d["love"].values()) >= 2)
+        return s
+
+    scored = {day: day_score(d) for day, d in days.items()}
+    # A day stands out when it's above nearly all your others (or, in a small library, above a floor of its own).
+    ranked = sorted(scored.values())
+    floor = max(6.0, ranked[int(len(ranked) * 0.97)] if ranked else 0)
+
+    # The first text with each of the people you've talked to most: where it started.
+    # (Not in the first two months of your messages: that's only where your records begin, not where you met.)
+    firsts = {}
+    began = min((day for day, d in days.items() if d["msgs"]), default=None)
+    for p in sorted(P["people"], key=lambda p: -p["messages"])[:CORE_CLOSEST]:
+        f = p.get("first")
+        d = local_date(f["ts"]) if f else None
+        if d and p["messages"] >= 50 and began and (d - began).days > 60:
+            firsts.setdefault(d, (p, f["rowid"]))
+
+    # Moments: each trip, then each run of days that stand out (a day apart at most, four days at most), each first.
+    groups = []  # (kind, [days], trip or None)
+    taken = set()
+    for t in trips:
+        ds = list(days_between(date.fromisoformat(t["start"]), date.fromisoformat(t["end"])))
+        groups.append(("trip", ds, t))
+        taken.update(ds)
+    loose = sorted(day for day, s in scored.items() if day not in taken and (s >= floor or day in firsts or wished(days[day])))
+    run = []
+    for day in loose:
+        if run and ((day - run[-1]).days > 1 or len(run) >= 4 or day in firsts or run[-1] in firsts):
+            groups.append(("day", run, None))
+            run = []
+        run.append(day)
+    if run:
+        groups.append(("day", run, None))
+
+    moments = []
+    for kind, ds, trip in groups:
+        mo = core_moment(con, kind, ds, trip, days, scored, firsts, known, mine, usual_photos, usual_msgs)
+        if mo:
+            moments.append(mo)
+    # A birthday comes every year: the one the most people wrote on, and no other (unless something else made it stand out).
+    bdays = [m for m in moments if m["kind"] == "birthday"]
+    if len(bdays) > 1:
+        keep = max(bdays, key=lambda m: (m["wished"], m["score"]))
+        moments = [m for m in moments if m["kind"] != "birthday" or m is keep]
+    # The strongest of each year, then of all of them.
+    picked, per_year, trips_in = [], collections.Counter(), collections.Counter()
+    for m in sorted(moments, key=lambda m: -m["score"]):
+        yr = m["start"][:4]
+        if (m["score"] < floor and m["kind"] not in ("news", "birthday", "first")) or per_year[yr] >= CORE_PER_YEAR or len(picked) >= CORE_MOST:
+            continue
+        if m["kind"] == "trip" and trips_in[yr] >= CORE_TRIPS:
+            continue
+        per_year[yr] += 1
+        trips_in[yr] += m["kind"] == "trip"
+        picked.append(m)
+    # A feeling a year has no orb of yet gets one more place there (two at most): a hard day isn't crowded out by trips.
+    extra = collections.Counter()
+    for m in sorted(moments, key=lambda m: -m["score"]):
+        yr = m["start"][:4]
+        if m in picked or extra[yr] >= 2 or (m["score"] < floor and m["kind"] not in ("news", "first")) or m["kind"] == "birthday":
+            continue
+        if m["feeling"] not in {x["feeling"] for x in picked if x["start"][:4] == yr}:
+            extra[yr] += 1
+            picked.append(m)
+    picked += core_talks_picked(con, talks)
+    if picked:
+        lo, hi = min(m["score"] for m in picked), max(m["score"] for m in picked)
+        for m in picked:
+            m["glow"] = round((m["score"] - lo) / (hi - lo), 3) if hi > lo else 1.0
+    # The brightest: the strongest, two of a kind at most (two trips, two big days...), so they aren't all trips.
+    # One conversation at most: photos are the ones to see from across the room.
+    brightest, kinds = [], collections.Counter()
+    for m in sorted(picked, key=lambda m: -m["score"]):
+        if len(brightest) < CORE_BRIGHTEST and kinds[m["kind"]] < (1 if m["kind"] == "talk" else 2):
+            brightest.append(m["id"])
+            kinds[m["kind"]] += 1
+    for m in sorted(picked, key=lambda m: -m["score"]):  # too few kinds to fill it: the next strongest
+        if len(brightest) < CORE_BRIGHTEST and m["id"] not in brightest and (m["kind"] != "talk" or not kinds["talk"]):
+            brightest.append(m["id"])
+            kinds[m["kind"]] += 1
+    picked.sort(key=lambda m: m["start"], reverse=True)
+    for m in picked:
+        m.pop("wished", None)
+    looked = [d for d in days.values() if d["photos"] or d["msgs"]]
+    return {"moments": picked, "brightest": brightest, "counts": dict(collections.Counter(m["feeling"] for m in picked)),
+            "years": sorted({m["start"][:4] for m in picked}, reverse=True),
+            "looked": {"days": len(looked), "photos": sum(len(d["photos"]) for d in looked), "messages": sum(d["msgs"] for d in looked)},
+            "first": min(days).isoformat() if days else None, "last": max(days).isoformat() if days else None}
+
+
+def core_talks_picked(con, cands):
+    """The strongest conversations of each year, then of all of them: a few a year, two at most with one person or of one
+    feeling, one night up talking. The same person and feeling the next day (an argument that went on) is the same one."""
+    picked, per_year, per_person, per_feeling, nights = [], collections.Counter(), collections.Counter(), collections.Counter(), collections.Counter()
+    for cand in sorted(cands, key=lambda x: (x["sub"] != "love", -x["score"], x["day"])):  # a first "I love you" before all
+        yr = str(cand["day"].year)
+        near = next((p for p in picked if p["_k"] == cand["k"] and abs((date.fromisoformat(p["id"][:10]) - cand["day"]).days) <= 1), None)
+        if near:
+            if near["feeling"] == cand["feeling"] and cand["sub"] != "love":  # its other day
+                near["start"], near["end"] = min(near["start"], cand["day"].isoformat()), max(near["end"], cand["day"].isoformat())
+                near["days"] = (date.fromisoformat(near["end"]) - date.fromisoformat(near["start"])).days + 1
+                near["messages"] += cand["c"]["n"]
+            continue
+        if (per_year[yr] >= CORE_TALKS_PER_YEAR or per_person[(yr, cand["k"])] >= CORE_TALKS_PERSON or per_feeling[(yr, cand["feeling"])] >= CORE_TALKS_FEELING
+                or len(picked) >= CORE_TALKS_MOST or (cand["sub"] == "night" and nights[yr])):
+            continue
+        m = talk_moment(con, cand)
+        if not m:
+            continue
+        m["_k"] = cand["k"]
+        per_year[yr] += 1
+        per_person[(yr, cand["k"])] += 1
+        per_feeling[(yr, cand["feeling"])] += 1
+        nights[yr] += cand["sub"] == "night"
+        picked.append(m)
+    for m in picked:
+        m.pop("_k")
+        if m["days"] > 1:
+            m["why"] = [*m["why"][:4], f"Over {m['days']} days"]
+    return picked
+
+
+def core_moment(con, kind, ds, trip, days, scored, firsts, known, mine, usual_photos, usual_msgs):
+    """One moment: what made it stand out, who was there, its photos and texts, and its feeling by rules."""
+    ds = [d for d in ds if d in days] or ds
+    have = [days[d] for d in ds if d in days]
+    if not have:
+        return None
+    photos = [p for d in have for p in d["photos"]]
+    fav = sum(d["fav"] for d in have)
+    msgs = sum(d["msgs"] for d in have)
+    sum_of = lambda field: sum((d[field] for d in have), collections.Counter())  # noqa: E731
+    faces, scenes, spots, places_, countries = (sum_of(f) for f in ("faces", "scenes", "spots", "places", "countries"))
+    celebrate, love, worry, sad = (sum_of(f) for f in ("celebrate", "love", "worry", "sad"))
+    texted = sum_of("texted")
+    feel = sum_of("feel")
+    nature = sum(d["nature"] for d in have)
+    memories = collections.Counter(x for d in have for x in d["memories"])
+    best = max(ds, key=lambda d: scored.get(d, 0))
+    named = [x for x in dict.fromkeys([*days.get(best, {}).get("memories", []), *(x for x, _ in memories.most_common())]) if not PLAIN_TITLE.match(x)]
+    wishes = {}
+    for d in have:
+        for cls, who in d["wishes"].items():
+            wishes.setdefault(cls, {}).update(who)
+    wishes = {cls: who for cls, who in wishes.items() if len(who) >= WISHED}
+    news = [n for d in have for n in d["news"]]
+    first = next((firsts[d] for d in ds if d in firsts), None)
+    score = max(scored.get(d, 0) for d in ds)
+    if kind == "trip":
+        score += 1.5 * math.log2(1 + trip["days"]) + min(4.0, 0.3 * fav)
+    elif len(ds) > 1:
+        score += 0.5 * sum(sorted((scored.get(d, 0) for d in ds), reverse=True)[1:]) / len(ds)
+    if first:
+        score += 5
+    if not photos and not wishes and not news and not first and msgs <= 2 * usual_msgs * len(ds):
+        return None
+    if kind == "day":
+        top_wish = max(wishes, key=lambda c: len(wishes[c]), default=None)
+        kind = "first" if first and not top_wish and len(photos) < 3 * usual_photos else (
+            "birthday" if top_wish == "birthday" and not news and len(wishes) == 1 else "news" if (top_wish or news) else "day")
+        if kind == "day" and not photos:  # only a burst of texts: its conversation is the moment, if one stands out
+            return None
+
+    # The feeling, by rules: each sign adds to one, the strongest wins (FEELINGS' order breaks a tie).
+    f, why = collections.Counter(), {}
+
+    def add(feeling, n, reason):
+        f[feeling] += n
+        if n >= why.get(feeling, (0, ""))[0]:
+            why[feeling] = (n, reason)
+
+    days_n = trip["days"] if trip else len(ds)
+    if trip:
+        add("joy", 2, f"{days_n} days away")
+    for cls, who in wishes.items():
+        add(WISHES[cls][1], 3 + 0.5 * min(len(who) - WISHED, 8), f"{len(who)} people {WISHES[cls][2]}")
+    if len(photos) >= 5 and nature / len(photos) >= 0.45 and msgs <= 1.5 * usual_msgs * len(ds):
+        top = next((s for s, _ in scenes.most_common() if s in NATURE), "nature")
+        add("calm", 3 + 4 * (nature / len(photos) - 0.45), f"Most of the photos are {top.lower()}" if top != "nature" else "Most of the photos are nature")
+    for counter, feeling, need, n in ((celebrate, "joy", 3, 2.5), (love, "love", 2, 4), (worry, "nerves", 2, 3), (sad, "sadness", 2, 3)):
+        if sum(counter.values()) >= max(need, 0.03 * len(photos)):  # a few of the photos, not three in a thousand
+            add(feeling, n, f"Photos sees {a_an(counter.most_common(1)[0][0].lower())}")
+    if first:
+        add("love", 4, f"Your first text with {short_name(first[0]['name'])}")
+    for rowid, text in news:
+        phrase = NEWS.search(text).group(0)
+        add("sadness" if "passed away" in phrase.lower() else "joy", 3, f"You wrote “{phrase}”")
+    for k, n in feel.items():
+        if n >= 3 and n / max(1, msgs) >= 0.03:  # a few texts, and enough of the day's, not a word in passing
+            word = next((d["feel_word"][k] for d in have if k in d["feel_word"]), "")
+            add(k, min(3.0, 0.5 * n), f"“{word}” in your texts" if word.strip() else "The words in your texts")
+    if not f:
+        add("joy", 1, "A day you took many photos" if photos else "A day you talked a lot")
+    feeling = max(FEELINGS, key=lambda k: (f[k], -FEELINGS.index(k)))
+
+    # Who was there: the people in its photos, then those you texted most.
+    people_ = {}
+    for name, n in faces.most_common():
+        k, nm = known.get(key(name), (None, name))
+        e = people_.setdefault(k or key(name), {"name": short_name(nm), "key": k, "photos": 0, "messages": 0})
+        e["photos"] += n
+    for (k, name), n in texted.most_common(8):
+        if key(name) in mine:
+            continue
+        e = people_.setdefault(k, {"name": short_name(name), "key": k, "photos": 0, "messages": 0})
+        e["messages"] += n
+    who = sorted(people_.values(), key=lambda e: (-e["photos"], -e["messages"]))[:8]
+    firsts_of = lambda es: [e["name"].split()[0] for e in es]  # noqa: E731
+
+    place = trip["places"][0] if trip and trip["places"] else (places_.most_common(1)[0][0] if places_ else None)
+    country = trip["countries"][0] if trip and trip["countries"] else (countries.most_common(1)[0][0] if countries else None)
+    spot = spots.most_common(1)[0][0] if spots else None
+
+    # Its title and line, by rules (a line in your own words when you wrote your news).
+    with_ = [e for e in who if e["photos"]][:2]
+    with_text = f" with {and_list(firsts_of(with_))}" if with_ else ""
+    top_wish = max(wishes, key=lambda c: len(wishes[c]), default=None)
+    if kind == "trip":
+        title = trip_title(trip["places"], trip["countries"])
+        line = f"{days_n} days in {and_list(trip['places'][:2]) or title}{with_text}"
+    elif kind == "first":
+        title = f"First text with {short_name(first[0]['name'])}"
+        line = f"The first of {first[0]['messages']:,} texts with {short_name(first[0]['name'].split()[0])}"
+    elif kind in ("news", "birthday"):
+        title = named[0] if named else (WISHES[top_wish][3] if top_wish else "Big news")
+        line = f"“{clip_text(news[0][1], 90)}”" if news else f"{len(wishes[top_wish])} people {WISHES[top_wish][2]}"
+    else:
+        title = named[0] if named else (spot or place or datetime(best.year, best.month, best.day).strftime("A day in %B"))
+        line = f"{len(photos):,} photos" + (f" at {spot}" if spot and spot != title else f" in {place}" if place and place != title else "") + with_text
+
+    # Why it stands out, in plain words.
+    reasons = []
+    if trip:
+        reasons.append(f"{days_n} days away" + (f", {trip['farthest_km']:,} km from home" if trip.get("farthest_km", 0) >= 300 else ""))
+    if photos:
+        ratio = len(photos) / usual_photos / len(ds)
+        reasons.append(f"{len(photos):,} {'photo' if len(photos) == 1 else 'photos'}" + (f", {fav} of them favorites" if fav > 1 else ", one a favorite" if fav else "")
+                       + (f" ({round(ratio)}× a usual day)" if len(ds) == 1 and ratio >= 3 else ""))
+    if named:
+        reasons.append(f"Photos made a Memory of it: “{named[0]}”")
+    elif memories:
+        reasons.append("Photos made a Memory of it")
+    for cls, w in sorted(wishes.items(), key=lambda kv: -len(kv[1])):
+        reasons.append(f"{len(w)} people {WISHES[cls][2]}")
+    if msgs >= 3 * usual_msgs * len(ds):
+        reasons.append(f"{round(msgs / usual_msgs / len(ds))}× your usual texts")
+    if first:
+        reasons.append(f"The first of {first[0]['messages']:,} texts with {short_name(first[0]['name'])}")
+
+    # Its texts: your news, then what several people wrote, then anything with a feeling in it, yours first; then the
+    # day's others. The page shows the first few; the AI reads them all.
+    texts, seen = [], set()
+
+    def say(rowid, frm, text):
+        if rowid not in seen and text.casefold() not in seen and len(texts) < CORE_TEXTS:  # each text once, said once
+            seen.update((rowid, text.casefold()))
+            texts.append({"from": frm, "text": clip_text(text), "rowid": rowid})
+    for rowid, text in news:
+        say(rowid, "You", text)
+    for cls in sorted(wishes, key=lambda c: -len(wishes[c])):
+        for rowid, name, text in list(wishes[cls].values())[:3]:
+            say(rowid, short_name(name or "Someone"), text)
+    said = [x for d in have for x in d["said"]]
+    # The feeling's own words when words (or a feeling a trip doesn't bring) made it; then texts about where you were.
+    own = feeling not in ("joy", "love") or why[feeling][1].endswith("in your texts")
+    for rowid, frm, text, tags in sorted(said, key=lambda x: (not (own and feeling in x[3]), "place" not in x[3], len(x[2]) < 8, x[1] != "You")):
+        say(rowid, frm, text)
+    for rowid, frm, text, _ in [x for d in have for x in d["plain"]]:
+        say(rowid, frm, text)
+
+    # Its photos: the cover is the favorite looked at most (one this Mac has a picture of), then a spread of the rest.
+    ids = [r for r, _, _ in photos]
+    order = [r for r, _, _ in sorted(photos, key=lambda p: (-p[1], -p[2]))] if fav or any(p[2] for p in photos) else middle_out(ids)
+    cover = viewable(con, order[:12]) if ids else None
+    sample = [cover] + [r for r in spread(ids, 13) if r != cover] if cover else spread(ids, 12)
+    start, end = (trip["start"], trip["end"]) if trip else (ds[0].isoformat(), ds[-1].isoformat())
+    return {
+        "id": start, "kind": kind, "start": start, "end": end, "days": days_n, "title": title, "line": line, "feeling": feeling,
+        "feeling_why": why[feeling][1], "score": round(score, 2), "cover": cover, "sample": sample[:12], "photos": len(photos),
+        "favorites": fav, "messages": msgs, "place": place, "country": country, "people": who, "why": reasons[:5], "texts": texts,
+        "scenes": [s for s, _ in scenes.most_common(8) if s not in ("People", "Clothing", "Outdoor", "Sky")][:6],
+        "photos_title": named[0] if named else None, "trip": trip["id"] if trip else None, "wished": len(wishes.get(top_wish, {})) if top_wish else 0,
+    }
+
+
+def a_an(word):
+    return f"{'an' if word[:1] in 'aeiou' else 'a'} {word}"
+
+
 # ---------------------------------------------------------------- your year
 
 # What you did, by kind, for your busiest day; kinds this file doesn't know still count toward it.
@@ -2655,6 +3429,67 @@ def viewable(con, rowids):
         if r and preview_file(r[0], r[1], meta_of(r[2]).get("files")):
             return rowid
     return None
+
+
+# A year's best photos, for Your Year's tile: real ones, not papers and screens, those you kept closest first.
+SHOTS = 24  # in all, spread over the year's months
+SHOTS_A_MONTH = 6  # at most (a year just begun)
+NOT_A_SHOT = {"Screenshot", "Screenshots", "Receipts", "Illustrations", "Documents", "Handwriting", "Animated", "QR Codes",  # Photos' kinds
+              "Document", "Printed Page", "Receipt", "Chart", "Diagram", "Screen", "Computer Monitor", "Computer Program", "Whiteboard", "Ticket",  # its scenes
+              "Menu", "Barcode", "Qr Code", "Newspaper", "Paper", "Nutrition Facts Label", "Map", "Cartoon", "Video Game", "Id Card", "Credit Card"}
+PLAIN_SHOT = {"Appliance", "Bathroom", "Toilet", "Cord", "Container", "Carton", "Cardboard Box", "Consumer Electronics", "Computer", "Gadget", "Machine",
+              "Luggage", "Television", "Trash Can", "Interior Shop", "Tire", "Parking Lot", "Advertising", "Door", "Hospital", "Ceiling", "Interior Room", "Bedroom",
+              "Bed", "Bedding", "Pillow", "Lamp", "Furniture", "Mirror", "Nightclub", "Bathtub", "Bath", "Swimsuit", "Bodybuilding", "Sunbathing"}
+FINE_SHOT = {"Sunset", "Sunrise", "Beach", "Ocean", "Sea", "Coast", "Shore", "Lake", "River", "Waterfall", "Mountain", "Mountain Range", "Canyon", "Cliff",
+             "Desert", "Forest", "Snow", "Skyline", "Cityscape", "Skyscraper", "Bridge", "Flower", "Blossom", "Cherry Blossom", "Garden", "Fireworks",
+             "Concert", "Performance", "Celebration", "Birthday Cake", "Wedding", "Graduation", "Temple", "Shrine", "Boat", "Dog", "Cat", "Aurora", "Night Sky"}
+
+
+def shot_of(rowid, at, text, m):
+    """A photo as one of a year's best: how much it was kept close (a favorite, people you know, looked at, sent on) and
+    what it shows; None for a video, or a picture of a paper or a screen."""
+    if m.get("type") == "video" or m.get("screenshot"):
+        return None
+    lines = str(text or "").splitlines()
+    named = lambda head: [x.strip() for ln in lines if ln.startswith(head) for x in ln[len(head):].split(",") if x.strip()]  # noqa: E731
+    kinds = re.search(r"\((.+)\)", lines[0]) if lines else None
+    scenes = named("Scenes: ")
+    if NOT_A_SHOT & {*scenes, *(x.strip() for x in (kinds.group(1).split(",") if kinds else ()))}:
+        return None
+    who, place = named("People: "), named("Place: ")
+    score = (4 * (m.get("favorite") is True) + (1.5 + 0.5 * min(len(who), 3) if who else 0) + min(2.0, 0.5 * math.log2(1 + num(m.get("views"))))
+             + min(1.5, num(m.get("shares"))) + bool(m.get("edited"))
+             + 3 * ("Outdoor" in scenes) + 2 * bool(FINE_SHOT & set(scenes)) - 3 * bool(PLAIN_SHOT & set(scenes))
+             - 2 * any(ln.startswith("Text in image: ") for ln in lines)
+             - 4 * (not m.get("camera") and m.get("lat") is None))  # saved from somewhere, most likely: not one you took
+    return {"rowid": rowid, "at": at, "score": score, "like": [*who[:2], *place[:1], *scenes[:1]],
+            "file": next(iter(m.get("files") or []), None)}
+
+
+def year_shots(con, shots):
+    """{month: rowids} of a year's best photos: a few a month, on different days, and not all of one place or person;
+    each one this Mac has a picture of."""
+    months = collections.defaultdict(list)
+    for s in shots:
+        months[s["at"].month].append(s)
+    each = min(SHOTS_A_MONTH, max(2, -(-SHOTS // len(months)))) if months else 0
+    seen, files, out = collections.Counter(), set(), {}
+    for mo, left in sorted(months.items()):
+        busy = collections.Counter(s["at"].date() for s in left)
+        for s in left:
+            s["score"] += 0.4 * math.log2(busy[s["at"].date()])  # a day of many photos: a day out
+        got = []
+        while left and len(got) < each:
+            s = max(left, key=lambda s: (s["score"] - 0.8 * sum(min(3, seen[x]) for x in s["like"]) - 8 * (s["file"] in files), -s["rowid"]))
+            left.remove(s)
+            if viewable(con, [s["rowid"]]):
+                got.append(s)
+                seen.update(s["like"])
+                files.update([s["file"]] if s["file"] else [])
+                left = [x for x in left if x["at"].date() != s["at"].date()]
+        if got:
+            out[mo] = got
+    return out
 
 
 def years_present(con):
@@ -2697,13 +3532,14 @@ def _year(con, y, P, PL, J, R, F, M, media, pg):
     counts, apps, day_counts, day_kinds = collections.Counter(), collections.Counter(), collections.Counter(), collections.defaultdict(collections.Counter)
     sent = received = 0
     photos_by_day = collections.defaultdict(list)
+    shots = []
     # For Your Year's widgets: each number's months (a shape to draw; the totals come from where each is counted), your
     # messages and theirs by month, and messages by day.
     by_month = collections.defaultdict(lambda: [0] * 12)
     msg_months = [[0, 0] for _ in range(12)]
     msg_days = collections.Counter()
-    for i, (rowid, source, kind, ts, is_me, meta) in enumerate(con.execute(
-            f"select rowid, source, kind, ts, is_me, case when kind in ('photo', 'video') then meta end from records "
+    for i, (rowid, source, kind, ts, is_me, meta, text) in enumerate(con.execute(
+            f"select rowid, source, kind, ts, is_me, case when kind in ('photo', 'video') then meta end, case when kind = 'photo' then text end from records "
             f"where ts >= ? and ts < ? and kind not in ({','.join(repr(k) for k in NOT_YOURS)}) and source != 'shared_photos'", rng)):
         pg.tick(i)
         t = parse(ts, meta_of(meta).get("timezone") if meta else None)
@@ -2728,13 +3564,17 @@ def _year(con, y, P, PL, J, R, F, M, media, pg):
         day_kinds[d][kind] += 1
         if kind in ("photo", "video"):
             photos_by_day[d].append(rowid)
-    # Twelve photos, one a month: from the month's most photographed day, the photo nearest the middle of it that
-    # this Mac has a picture of (a video's, or one only in iCloud, may not have one).
+            shot = shot_of(rowid, t, text, meta_of(meta)) if kind == "photo" else None
+            if shot:
+                shots.append(shot)
+    # The year's best photos, and twelve, one a month: its best; with none, from the month's most photographed day, the
+    # photo nearest the middle of it that this Mac has a picture of (a video's, or one only in iCloud, may not have one).
+    best_shots = year_shots(con, shots)
     months = []
     for mo in range(1, 13):
         ds = sorted((d for d in photos_by_day if d[5:7] == f"{mo:02d}"), key=lambda x: -len(photos_by_day[x]))
         if ds:
-            pick = viewable(con, [r for d in ds[:3] for r in middle_out(photos_by_day[d])][:10])
+            pick = best_shots[mo][0]["rowid"] if mo in best_shots else viewable(con, [r for d in ds[:3] for r in middle_out(photos_by_day[d])][:10])
             if pick:
                 months.append({"month": f"{y}-{mo:02d}", "rowid": pick, "count": sum(len(photos_by_day[x]) for x in ds)})
     busiest = max(day_counts.items(), key=lambda kv: kv[1]) if day_counts else None
@@ -2802,7 +3642,8 @@ def _year(con, y, P, PL, J, R, F, M, media, pg):
         "trip_count": len(trips),
         "travel": {"km": jy["km"], "flights": jy["flights"], "countries": jy["countries"], "new_countries": [i["what"] for i in new_countries],
                    "legs": [leg for leg in J["legs"] if leg["arrived"][:4] == y][:80]},
-        "photos": {"count": counts["photo"] + counts["video"], "months": months},
+        "photos": {"count": counts["photo"] + counts["video"], "months": months,
+                   "best": [s["rowid"] for mo in sorted(best_shots) for s in sorted(best_shots[mo], key=lambda s: s["at"])]},
         "made": {"days": len(made_days), "totals": {k: n for k, n in M["totals"].get(y, {}).items() if k != "photos"},
                  "streak": {"days": best[0], "start": best[1], "end": best[2]}},
         "rhythm": {"peak_hour": max(range(24), key=lambda h: hours[h]) if hours and any(hours) else None,
@@ -3651,6 +4492,8 @@ def main(argv):
         out = cached(cmd, {"listening": listening, "movement": movement, "curiosity": curiosity, "watching": watching}[cmd])
     elif cmd == "journeys":
         out = cached("journeys", journeys)
+    elif cmd == "core":
+        out = cached("core", core)
     elif cmd == "year":
         y = rest[0] if rest and rest[0].isdigit() else None
         if not y:

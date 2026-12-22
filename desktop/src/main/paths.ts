@@ -86,7 +86,7 @@ export function adoptFolder(oldDir: string, newDir: string): string {
   }
 }
 
-// What Your Setup tells the connectors and bridge.py (src/shared/setup.ts setupEnv): set by the main process whenever
+// What General tells the connectors and bridge.py (src/shared/setup.ts setupEnv): set by the main process whenever
 // the settings change, and given to every Python it starts.
 let setup: Record<string, string> = {};
 export function setSetupEnv(e: Record<string, string>) {

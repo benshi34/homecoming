@@ -8,6 +8,7 @@ time for calls, words for notes, steps for Health...). Read-only, from corpus.db
 import datetime as dt
 import json
 import os
+import re
 import sqlite3
 from pathlib import Path
 from urllib.parse import urlparse
@@ -233,6 +234,103 @@ if __name__ == "__main__":
 SAMPLE_META = ("seconds", "direction", "type", "steps", "distance_km", "repo", "all_day", "location", "bytes", "ext", "product", "camera", "model", "artist", "album")
 
 
+SAMPLE_COLS = "rowid, source, kind, ts, ts_end, author, is_me, thread, thread_name, title, text, url, meta"
+
+
+def _sample(row):
+    """A record as samples and cards show it: its words cut short, and only the meta that says what it is."""
+    rowid, source, kind, ts, ts_end, author, is_me, thread, thread_name, title, text, url, meta = row
+    try:
+        m = json.loads(meta) if meta else {}
+    except ValueError:
+        m = {}
+    keep = {k: m[k] for k in SAMPLE_META if k in m and m[k] not in (None, "")}
+    if m.get("lat") is not None:
+        keep["place"] = True
+    # Yours: marked so, or written by "me" (some sources say only that).
+    mine = is_me in ("1", "true", "True") or (author or "").lower() == "me"
+    return {"rowid": rowid, "source": source, "kind": kind, "ts": ts, "ts_end": ts_end, "author": None if mine else author, "is_me": mine,
+            "thread": thread, "thread_name": thread_name, "title": _snippet(title, 200) or None, "text": _snippet(text, 400) or None,
+            "url": url, "meta": keep}
+
+
+# Records a card shows as a picture, with no words needed.
+PICTURE_KINDS = {"photo", "video"}
+# Kinds worth a card when they've something in them; others show only when none of these turned up.
+GOOD_KINDS = {"message", "note", "event", "song", "listen", "media", "search", "call", "ai_turn", "commit", "reminder", "health_day", "post",
+              "comment", "trip", "saved", "visit"}
+
+
+# An attachment written into a record's words ("[attachment: IMG_0042.jpeg (image/jpeg)]"): on a card it reads as broken.
+ATTACHMENT = re.compile(r"\[attachment:[^\]]*\]", re.I)
+
+
+def _worth_a_card(kind, title, text, mine):
+    """0: nothing to show (no words, or not something you did); 1: shows; 2: shows well (a message with something in
+    it, not "ok"; an email you wrote, not a store's). Words with an attachment written into them only show if there's
+    nothing better, and not at all when there's little else in them."""
+    if kind in NOT_ACTIVITY:
+        return 0
+    if kind in PICTURE_KINDS:
+        return 2
+    raw = f"{title or ''} {text or ''}"
+    words = " ".join(ATTACHMENT.sub(" ", raw).split())
+    if len(words) < 3:
+        return 0
+    if ATTACHMENT.search(raw):
+        return 1 if len(words) >= 24 else 0
+    if kind == "message":
+        return 2 if 12 <= len(words) <= 240 else 1
+    if kind in ("email", "ai_turn"):  # one you wrote, not a store's mail or an AI's reply
+        return 2 if mine else 1
+    if kind == "note":
+        return 2 if len(words) >= 20 else 1
+    return 2 if kind in GOOD_KINDS else 1
+
+
+def cards(db_path, groups, tries=12, seed=None, picture=None):
+    """A record for each source's card (the Collected tab), picked at random from all of its records: places in time,
+    which the source-and-time index finds without reading the rest. Of a few tried, the first that shows well, else
+    the best that shows at all. A photo or video counts only when `picture(source, id, meta)` says there's a picture of
+    it on this Mac. {source id: manifest keys} in, {source id: [record]} out ([] when none shows)."""
+    import random
+    rnd = random.Random(seed)
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
+    out = {}
+    for sid, keys in groups.items():
+        counts = [(k, con.execute("select count(*) from records where source = ? and ts is not null", (k,)).fetchone()[0]) for k in keys]
+        counts = [(k, n) for k, n in counts if n]
+        total = sum(n for _, n in counts)
+        found, seen = [], set()
+        for _ in range(tries if total else 0):
+            i = rnd.randrange(total)
+            for k, n in counts:
+                if i < n:
+                    break
+                i -= n
+            r = con.execute(f"select {SAMPLE_COLS} from records where source = ? and ts is not null order by ts limit 1 offset ?", (k, i)).fetchone()
+            if not r or r[0] in seen:
+                continue
+            seen.add(r[0])
+            mine = r[6] in ("1", "true", "True") or (r[5] or "").lower() == "me"
+            worth = _worth_a_card(r[2], r[9], r[10], mine)
+            if worth and r[2] in PICTURE_KINDS:
+                rid = con.execute("select id from records where rowid = ?", (r[0],)).fetchone()[0]
+                try:
+                    m = json.loads(r[12]) if r[12] else {}
+                except ValueError:
+                    m = {}
+                worth = worth if picture and picture(r[1], rid, m if isinstance(m, dict) else {}) else 0
+            if worth:
+                found.append((worth, r))
+                if worth == 2:
+                    break
+        best = max(found, key=lambda x: x[0], default=None)
+        out[sid] = [_sample(best[1])] if best else []
+    con.close()
+    return out
+
+
 def samples(db_path, sources, mode="years", limit=12, offset=0, q="", seed=None):
     """Records to show as they are: spread across the years (a few from each, picked at random), the latest, a
     random handful, or every one, newest first, a page at a time (mode "all", with offset and an optional search)."""
@@ -240,7 +338,7 @@ def samples(db_path, sources, mode="years", limit=12, offset=0, q="", seed=None)
     qs = ",".join("?" * len(sources))
     where = f"source in ({qs}) and ts is not null and kind not in ({','.join('?' * len(NOT_ACTIVITY))})"
     args = [*sources, *sorted(NOT_ACTIVITY)]
-    cols = "rowid, source, kind, ts, ts_end, author, is_me, thread, thread_name, title, text, url, meta"
+    cols = SAMPLE_COLS
     if q.strip():
         where += " and (title like ? or text like ? or thread_name like ? or author like ?)"
         like = f"%{q.strip()}%"
@@ -264,18 +362,5 @@ def samples(db_path, sources, mode="years", limit=12, offset=0, q="", seed=None)
         rows.sort(key=lambda r: r[3])
     total = con.execute(f"select count(*) from records where {where}", args).fetchone()[0] if mode == "all" else None
     con.close()
-    out = []
-    for rowid, source, kind, ts, ts_end, author, is_me, thread, thread_name, title, text, url, meta in rows:
-        try:
-            m = json.loads(meta) if meta else {}
-        except ValueError:
-            m = {}
-        keep = {k: m[k] for k in SAMPLE_META if k in m and m[k] not in (None, "")}
-        if m.get("lat") is not None:
-            keep["place"] = True
-        # Yours: marked so, or written by "me" (some sources say only that).
-        mine = is_me in ("1", "true", "True") or (author or "").lower() == "me"
-        out.append({"rowid": rowid, "source": source, "kind": kind, "ts": ts, "ts_end": ts_end, "author": None if mine else author, "is_me": mine,
-                    "thread": thread, "thread_name": thread_name, "title": _snippet(title, 200) or None, "text": _snippet(text, 400) or None,
-                    "url": url, "meta": keep})
+    out = [_sample(r) for r in rows]
     return {"rows": out, "total": total}

@@ -51,7 +51,7 @@ function useMoments(sources: SourceView[], loaded: boolean): { now: Moment | nul
     for (const v of sources) if (v.section === 'done' && v.records > 0) ever.current.add(v.id);
     if (!before) return;
     const was = (id: string) => before.get(id);
-    // Home for the first time: not read again (a daily read, a fresh export of one already in), which passes through In Progress.
+    // Home for the first time: not read again (a daily read, a fresh export of one already in), which passes through On its way.
     const home = sources.filter((v) => v.group !== 'setup' && v.section === 'done' && v.records > 0 && was(v.id) && was(v.id)!.section !== 'done' && !seen.has(v.id));
     const asked = sources.filter((v) => v.requestedAt && v.section !== 'done' && was(v.id) && !was(v.id)!.requestedAt);
     if (!home.length && !asked.length) return;

@@ -19,6 +19,7 @@ import { type Block, blocks, embedOf, embedWords, partialEmbed } from '../shared
 import { PHONE_SOURCES } from '../shared/phone.ts';
 import type { Snapshot } from '../shared/types.ts';
 import { api, type AskRecord } from './api.ts';
+import { markTried } from './tried.ts';
 import { EmbedBlock, EmbedOpenContext } from './embeds.tsx';
 import { Cite, CitedSheet, CiteContext, EventDetails } from './cited.tsx';
 import { type ExploreAt, type ExploreMedia, isCalendarEvent, isError, placeOf, recordKind, recordTitle } from '../shared/explore.ts';
@@ -36,6 +37,12 @@ const EXAMPLES = [
 
 // The conversation you were in, while the app runs: leaving Ask and coming back opens it again.
 let lastOpen: string | null = null;
+// A question to start with (Home's Ask card): a new conversation opens with it in the box, for you to send or change.
+let startWith: string | null = null;
+export function askWith(question: string) {
+  startWith = question;
+  lastOpen = null;
+}
 
 type AskSheet = null | 'provider' | { retention: AskProvider; then?: { q: string; retry?: boolean }; back?: 'provider' };
 
@@ -59,7 +66,11 @@ export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar:
     onExplore();
   }), [onExplore]);
   const [error, setError] = useState<string | null>(null);
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(() => {
+    const q = startWith ?? '';
+    startWith = null;
+    return q;
+  });
   const [deleting, setDeleting] = useState<string | null>(null);
   // What Ask is for, with a demo (intro.tsx): in place of a new conversation, the first time; again from its See How Ask Works.
   const [intro, setIntro] = useState(() => !introSeen(snap, 'ask'));
@@ -158,6 +169,7 @@ export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar:
     setRunning(true);
     if (!opts.retry) setDraft('');
     refreshList();
+    markTried('ask');
     return true;
   };
   const last = conv?.turns.at(-1);

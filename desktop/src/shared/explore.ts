@@ -323,7 +323,7 @@ export interface YearStory {
   trips: { id: string; start: string; end: string; days: number; places: string[]; countries: string[]; sample: number[] }[];
   trip_count: number;
   travel: { km: number; flights: number; countries: string[]; new_countries: string[]; legs: Leg[] };
-  photos: { count: number; months: { month: string; rowid: number; count: number }[] };
+  photos: { count: number; months: { month: string; rowid: number; count: number }[]; best?: number[] }; // best: a few a month, in order, for its tile
   made: { days: number; totals: Record<string, number>; streak: { days: number; start: string | null; end: string | null } };
   rhythm: { peak_hour: number | null; bedtime: number | null; hours?: number[] | null }; // hours: messages in each hour of the day
   steps: { total: number; days: number; average: number; best: { date: string; steps: number } } | null;
@@ -575,4 +575,40 @@ export interface TheyKnow {
   advertiser_list: Advertiser[]; decided: Decided[]; told: Told[]; told_months: Record<string, number>;
   ads: { by_service: Record<string, number>; top: { name: string; count: number; rowid: number }[]; months: Record<string, number>;
     brands?: { name: string; count: number; rowid: number; services: string[] }[] }; // brands: every one, most first
+}
+
+// Core Memories (explore.py core): the moments that stand out in your life (trips, big days, news, firsts, and
+// conversations that ran deep), each with the one feeling it most likely held, by rules. glow: how much it stands out,
+// 0 to 1. A person's key is null when they have no page in Your People. texts: up to 10 from those days, the ones that
+// say most first (a conversation's are in talk instead).
+export const FEELINGS = ['joy', 'love', 'calm', 'nerves', 'sadness', 'anger'] as const;
+export type Feeling = typeof FEELINGS[number];
+export const isFeeling = (x: unknown): x is Feeling => typeof x === 'string' && (FEELINGS as readonly string[]).includes(x);
+export type CoreKind = 'trip' | 'day' | 'news' | 'birthday' | 'first' | 'talk';
+// A conversation, one on one, on one day: what made it stand out (sub), the stretch it's about (from, to: times there,
+// "YYYY-MM-DDTHH:MM"), that day's texts with them against their usual day's, and up to 20 of them in order, the ones
+// that say most and those around them. rowid: the text to open the conversation at.
+export type TalkSub = 'words' | 'serious' | 'night' | 'love';
+export interface CoreTalk {
+  sub: TalkSub; with: string; key: string | null; from: string; to: string; texts: number; usual: number; rowid: number;
+  lines: { from: string; me: boolean; text: string; rowid: number; at: string }[];
+}
+export interface CoreMoment {
+  id: string; kind: CoreKind; start: string; end: string; days: number; title: string; line: string; feeling: Feeling; feeling_why: string;
+  score: number; glow: number; cover: number | null; sample: number[]; photos: number; favorites: number; messages: number;
+  place: string | null; country: string | null; people: { name: string; key: string | null; photos: number; messages: number }[];
+  why: string[]; texts: { from: string; text: string; rowid: number }[]; scenes: string[]; photos_title: string | null; trip: string | null; wished?: number;
+  talk?: CoreTalk;
+}
+export interface CoreMemories {
+  moments: CoreMoment[]; // newest first
+  brightest: string[]; // the ids of the few that stand out most
+  counts: Partial<Record<Feeling, number>>; years: string[]; looked: { days: number; photos: number; messages: number };
+  first: string | null; last: string | null;
+}
+// What the assistant read in each moment when asked (its feeling and a caption), and the ones you recolored yourself,
+// kept on this Mac (main core_feelings.ts). by: the assistant that read them; reading: it's reading them now. hidden:
+// the ones you hid (the assistant doesn't read those).
+export interface CoreFeelings {
+  ai: Record<string, { feeling: Feeling; line: string }>; by: string | null; at: string | null; mine: Record<string, Feeling>; hidden: string[]; reading?: boolean;
 }

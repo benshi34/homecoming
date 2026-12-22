@@ -54,7 +54,7 @@ export interface Probe {
   mailbox_sources: string[];
   // Notification Center: whether it can be read (Full Disk Access), and whether the iPhone's notifications reach this Mac.
   notifications?: { readable: boolean; iphone: boolean };
-  // Your Setup: the browsers here (installed, or with history), the region phone numbers are read in, Mail's accounts.
+  // General: the browsers here (installed, or with history), the region phone numbers are read in, Mail's accounts.
   browsers?: BrowserFound[];
   phone?: PhoneInfo;
   mail_accounts?: string[];
@@ -130,6 +130,8 @@ export interface SourceState {
   saidNeeds?: { note: string; at: string }; // the last "Claude needs you" an automatic look said, not said again for a while
   stepsDone?: number[];
   skipped?: string; // reason
+  queuedAt?: string; // added to your queue (Add, in Add More): In Progress lists it until it's in your library
+  undoSkip?: string; // it had been skipped before it was added (this reason): Undo skips it again
   siteAllowed?: string; // Claude has worked on its site (Claude in the browser asks to allow each site once)
   doneAt?: string; // guided sources marked done by hand
   lastError?: string;
@@ -173,7 +175,7 @@ export interface Settings {
   aiOn?: boolean;
   aiAgreedAt?: string;
 
-  // Your Setup (src/shared/setup.ts): unset means what was found on this Mac.
+  // General (src/shared/setup.ts): unset means what was found on this Mac.
   pageBrowser?: string; // the browser export pages open in (browsers.py id); unset: the Mac's default
   agentBrowser?: string; // the browser Do It for Me works in; unset: the default, if Claude works in it, else the first here
   historyOff?: string[]; // browsers whose history isn't read
@@ -186,7 +188,8 @@ export interface Settings {
   updateChecks?: boolean; // look for a newer Homecoming once a day (main/updates.ts): on unless turned off
 
   explorePins?: string[]; // the tiles pinned to the top of Explore's home, first pinned first
-  introsSeen?: string[]; // the start pages gone past with Continue (renderer/intro.tsx): 'yourself', 'ask'
+  introsSeen?: string[]; // the start pages gone past with Continue (renderer/intro.tsx): 'yourself', 'ask'; and 'core', Core Memories' roll-in, once played
+  tried?: string[]; // Home's things to try that have been done (shared/home.ts TryId), added to as each one is
 }
 
 export interface AppState {
@@ -235,10 +238,10 @@ export interface Onboarding {
   done: boolean;
   step?: string;
   chosen?: string[];
-  skippedAt?: string; // left before the end: the Overview offers to carry on
+  skippedAt?: string; // left before the end: Home offers to carry on
   // Opened again once finished or left, and not left since: a restart (Full Disk Access's Quit & Reopen) comes back to it.
   open?: boolean;
-  // Its second part (the iPhone, accounts and their exports) gone through to the end: the Overview stops offering it.
+  // Its second part (the iPhone, accounts and their exports) gone through to the end: Home stops offering it.
   moreDone?: boolean;
 }
 
@@ -276,7 +279,7 @@ export interface SourceView {
   group: string;
   blurb: string;
   section: Section;
-  needsYou?: boolean; // blocked on you right now (Claude waiting, a sign-in, a failed import...): first in To Do, with a dot, wherever it is
+  needsYou?: boolean; // blocked on you right now (Claude waiting, a sign-in, a failed import...): first in In Progress, with a dot, wherever it is (a setup check: in Setup Checks)
   status: string;
   stage?: 'waiting' | 'reading' | 'read'; // where it is in a run that reads several sources in turn
   waiting?: boolean; // requested, and the service hasn't sent it yet
@@ -292,6 +295,7 @@ export interface SourceView {
   // Not added yet: one the Setup Assistant's second part brings in (the iPhone, an account, a setting that keeps future
   // history), while that part is still ahead. Listed apart, and not counted as to do or in the percentage.
   later?: boolean;
+  queued?: boolean; // you added it (Add): it's in your queue, In Progress, until it's in
   blockedBy?: string;
   steps?: { text: string; detail?: string; done: boolean }[];
   url?: string;
@@ -308,7 +312,7 @@ export interface SourceView {
   // Asked for and not in yet, as far as the app can tell: before its usual wait is up, ready (an email or a
   // notification said so), past its usual wait, late, or its link has probably expired.
   onTheWay?: 'waiting' | 'ready' | 'due' | 'late' | 'expired';
-  deferred?: boolean; // skipped "for now": kept under To Do's optional ones, not put away
+  deferred?: boolean; // skipped "for now": kept under Add More's optional ones, not put away
   inboxes?: Inbox[]; // where its "it's ready" email will come, for Look in Gmail and the like (shared/inbox.ts)
   ignored?: string[]; // files in Downloads the person chose to ignore for this source
   arrived?: boolean; // came home while the window was closed: its banner shows when the window opens again
@@ -337,7 +341,7 @@ export interface Summary {
   records: number;
   sourcesDone: number;
   needsYou: number; // blocked on you (needsYou, not waiting on a setup check, not optional)
-  todo: number; // sources not started that can be (To Do's badge)
+  todo: number; // sources not started that can be (Add More's Ready to add)
   working: number;
 }
 
@@ -376,7 +380,7 @@ export interface Snapshot {
   claude: 'cli' | 'api' | 'codex' | null;
   // Found in your data and not yet in the app: built-in accounts and services already added are left out.
   discovery: Discovery | null;
-  defaultBrowser: string; // where export pages open: "Safari", "Google Chrome" (the one chosen in Your Setup, else the Mac's default)
+  defaultBrowser: string; // where export pages open: "Safari", "Google Chrome" (the one chosen in General, else the Mac's default)
   setup: SetupView;
   log: { time: string; line: string }[];
   ask: AskView;
@@ -408,7 +412,7 @@ export interface LibrarySizes {
   phoneBackup: boolean; // the library links to a decrypted iPhone backup, which isn't exported
 }
 
-// Your Setup, worked out (src/shared/setup.ts): what was found, and what's used.
+// General, worked out (src/shared/setup.ts): what was found, and what's used.
 export interface SetupView {
   browsers: BrowserFound[];
   macBrowser: string; // the Mac's own default, by name

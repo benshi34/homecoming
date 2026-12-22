@@ -1,8 +1,8 @@
-// Settings, each in its one home: Your Setup (who you are and what was found on this Mac), General (how Homecoming
-// works) and AI Settings (what AI does). A home with Arc (the default browser, with history), Firefox's history and
-// Brave's app: turning Arc's history off reads browsing history again without it; export pages open in the browser
-// picked; phone numbers are read in the region picked; who you are is changed right there (Your Setup). Looking in
-// Mail and notifications can be turned off (General). Do It for Me works in Arc until Brave is picked, and each inbox
+// Settings, each in its one home: General (who you are, what was found on this Mac, and how Homecoming works) and AI
+// Settings (what AI does). A home with Arc (the default browser, with history), Firefox's history and Brave's app:
+// turning Arc's history off reads browsing history again without it; export pages open in the browser picked; phone
+// numbers are read in the region picked; who you are is changed right there. Looking in
+// Mail and notifications can be turned off. Do It for Me works in Arc until Brave is picked, and each inbox
 // Claude may look in can be turned off (AI Settings). Claude Code is a stand-in (test/fakes).
 
 import assert from 'node:assert/strict';
@@ -103,11 +103,11 @@ after(async () => {
   sb?.cleanup();
 });
 
-test('Settings is General, Your Setup and AI Settings; Your Setup shows what was found, and nothing of AI\'s', async () => {
+test('Settings is General and AI Settings; General shows who you are and what was found, and nothing of AI\'s', async () => {
   const p = run.page;
-  assert.match(await p.locator('[data-testid=sidebar]').innerText(), /\bSettings\s+General\s+Your Setup\s+(\d+\s+)?AI Settings\b/, 'Your Setup has a badge while who you are has new finds');
-  await p.locator('[data-testid=nav-yoursetup]').click();
-  const page = p.locator('[data-testid=your-setup]');
+  assert.match(await p.locator('[data-testid=sidebar]').innerText(), /\bSettings\s+General\s+(\d+\s+)?AI Settings\b/, 'General has a badge while who you are has new finds');
+  await p.locator('[data-testid=nav-general]').click();
+  const page = p.locator('[data-testid=general]');
   await page.waitFor();
   const s = await snap(p);
   assert.deepEqual(s.setup.browsers.map((b) => b.id).sort(), ['arc', 'brave', 'firefox']);
@@ -115,8 +115,8 @@ test('Settings is General, Your Setup and AI Settings; Your Setup shows what was
   assert.equal(s.setup.agent.ok, true);
   assert.match(await page.locator('[data-testid=setup-browser-brave]').innerText(), /No history on this Mac yet/);
   assert.match(await page.locator('[data-testid=setup-identity]').innerText(), /Ada Lovelace[\s\S]*1 email address/);
-  for (const ai of ['setup-agent-browser-pick', 'setup-inboxes', 'toggle-mail-checks']) assert.equal(await page.locator(`[data-testid=${ai}]`).count(), 0, `${ai}: not here`);
-  await shot(p, 'your-setup');
+  for (const ai of ['setup-agent-browser-pick', 'setup-inboxes']) assert.equal(await page.locator(`[data-testid=${ai}]`).count(), 0, `${ai}: not here`);
+  await shot(p, 'general-you');
   // Claude's browser and inboxes: AI Settings.
   await p.locator('[data-testid=nav-ai]').click();
   const ai = p.locator('[data-testid=ai-page]');
@@ -128,8 +128,8 @@ test('Settings is General, Your Setup and AI Settings; Your Setup shows what was
 
 test('a browser\'s history off, then on again: read without it, then with it', async () => {
   const p = run.page;
-  await p.locator('[data-testid=nav-yoursetup]').click();
-  const page = p.locator('[data-testid=your-setup]');
+  await p.locator('[data-testid=nav-general]').click();
+  const page = p.locator('[data-testid=general]');
   await page.locator('[data-testid=toggle-history-arc]').click();
   await until(p, 'arc off', (x) => JSON.stringify(x.settings.historyOff) === '["arc"]' && x.setup.browsers.find((b) => b.id === 'arc')?.read === false);
   await until(p, 'read without arc', () => fs.existsSync(path.join(sb.corpus, 'manifest.json')) && JSON.stringify(manifest().browser_history?.notes?.not_read) === '["arc"]');
@@ -143,7 +143,7 @@ test('a browser\'s history off, then on again: read without it, then with it', a
 
 test('documents only in the cloud: read once it\'s on (documents again, told so), left alone once it\'s off', async () => {
   const p = run.page;
-  await p.locator('[data-testid=nav-yoursetup]').click();
+  await p.locator('[data-testid=nav-general]').click();
   const row = p.locator('[data-testid=setup-cloud-files]');
   await row.locator('text=Not read: only their names are listed.').waitFor();
   const ran = manifest().documents?.ran_at;
@@ -151,7 +151,7 @@ test('documents only in the cloud: read once it\'s on (documents again, told so)
   await until(p, 'on', (x) => x.settings.cloudFiles === true);
   await row.locator('text=Read: each one is downloaded, read, and its space freed again.').waitFor();
   await until(p, 'documents read again, told to', () => manifest().documents?.notes?.reading_cloud_files === true && manifest().documents?.ran_at !== ran);
-  await shot(p, 'your-setup-files');
+  await shot(p, 'general-files');
   await p.locator('[data-testid=toggle-cloud-files]').click();
   await until(p, 'off', (x) => x.settings.cloudFiles === false);
   await row.locator('text=Not read: only their names are listed.').waitFor();
@@ -173,7 +173,7 @@ test('Do It for Me in another browser, and back (AI Settings)', async () => {
 
 test('export pages open in the browser picked, and in the Mac\'s default again', async () => {
   const p = run.page;
-  await p.locator('[data-testid=nav-yoursetup]').click();
+  await p.locator('[data-testid=nav-general]').click();
   const pick = p.locator('[data-testid=setup-page-browser-pick]');
   const mac = (await snap(p)).defaultBrowser;
   await pick.selectOption('firefox');
@@ -213,12 +213,12 @@ test('Mail and notifications (General), and an inbox Claude may look in (AI Sett
   assert.deepEqual(run.errors, []);
 });
 
-test('who you are is changed right in Your Setup, and isn\'t among Setup Checks', async () => {
+test('who you are is changed right in General, and isn\'t among Setup Checks', async () => {
   const p = run.page;
-  await p.locator('[data-testid=nav-yoursetup]').click();
+  await p.locator('[data-testid=nav-general]').click();
   await p.locator('button[data-action=setup-identity-change]').click();
-  await p.locator('[data-testid=your-setup] [data-testid=setup-identity-form] [data-testid=identity-form]').waitFor({ timeout: 10_000 });
-  await shot(p, 'your-setup-identity');
+  await p.locator('[data-testid=general] [data-testid=setup-identity-form] [data-testid=identity-form]').waitFor({ timeout: 10_000 });
+  await shot(p, 'general-identity');
   await p.locator('button[data-action=setup-identity-close]').click();
   await p.locator('[data-testid=setup-identity-form]').waitFor({ state: 'detached' });
   await p.locator('[data-testid=nav-setup]').click();
@@ -227,8 +227,8 @@ test('who you are is changed right in Your Setup, and isn\'t among Setup Checks'
 
 test('several iPhones backed up: the one read is picked, and what came from one that isn\'t yours comes out', async () => {
   const p = run.page;
-  await p.locator('[data-testid=nav-yoursetup]').click();
-  const page = p.locator('[data-testid=your-setup]');
+  await p.locator('[data-testid=nav-general]').click();
+  const page = p.locator('[data-testid=general]');
   let s = await until(p, 'devices', (x) => x.setup.devices.length === 2);
   assert.equal(s.setup.device, 'U-SAM', 'nothing read yet: the newest iPhone');
   const pick = page.locator('[data-testid=setup-device-pick]');
@@ -255,7 +255,7 @@ test('several iPhones backed up: the one read is picked, and what came from one 
   await page.locator('button[data-action=setup-device-forget-ask]').click();
   await p.locator('[data-testid=celebration]').waitFor({ state: 'detached', timeout: 15_000 }).catch(() => {}); // "is home" passes first
   await page.locator('[data-testid=setup-iphone]').scrollIntoViewIfNeeded();
-  await shot(p, 'your-setup-iphone');
+  await shot(p, 'general-iphone');
   await page.locator('button[data-action=setup-device-forget]').click();
   await until(p, 'sam taken out', (x) => x.setup.deviceRead === null && !fs.existsSync(path.join(sb.corpus, 'normalized/phone_whatsapp.jsonl')));
   const texts = () => fs.readFileSync(path.join(sb.corpus, 'normalized/imessage.jsonl'), 'utf8');

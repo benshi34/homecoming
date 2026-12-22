@@ -1,51 +1,71 @@
-// The main window's sections and the rows in each: what the sidebar badges count, and the line under each list's title.
+// The main window's sections and the rows in each, and what the sidebar badges count.
 
-import { BY_ID } from './catalog.ts';
+import { BY_ID, isAccount } from './catalog.ts';
 import type { SourceView } from './types.ts';
 
-export type Nav = 'overview' | 'ask' | 'yourself' | 'explore' | 'ai' | 'yoursetup' | 'general' | 'todo' | 'working' | 'done' | 'setup' | 'found' | 'hub';
+export type Nav = 'home' | 'ask' | 'yourself' | 'explore' | 'ai' | 'general' | 'progress' | 'more' | 'done' | 'setup';
 
-// Who you are lives in Your Setup (seen and changed there), not among the checks to fix or turn on.
-export const IN_YOUR_SETUP = new Set(['identity']);
+// Who you are lives in General (seen and changed there), not among the checks to fix or turn on.
+export const IN_GENERAL = new Set(['identity']);
 
 const SETUP_ORDER = ['identity', 'fda', 'python_env', 'corpus_location', 'disk_space', 'retention_messages', 'retention_safari', 'retention_claude',
   'retention_codex', 'retention_shell', 'retention_iphone_messages', 'retention_maps', 'retention_google', 'iphone_notifications'];
 
-// A section's rows, in groups. Each source lives in one of To Do (not started), In Progress and Collected (its stage),
-// or isn't collected (All Sources has it). To Do starts with what's blocked on you now, wherever it lives (each says
-// where), and a row that needs you has a dot in any list.
+// A section's rows, in groups. Sources has three tabs: Collected; In Progress, your queue: everything you've added that
+// isn't in yet, in one list, by the step it's on; and Add More, for what you could add (and every other source, by
+// searching its catalog). Add puts a source in the queue. A row that needs you has a dot in any list. Each setup check
+// has one home, Setup Checks: one that holds sources up isn't repeated in In Progress, where a source waiting on it has
+// its fix as the next step.
 export interface ListGroup { title?: string; rows: SourceView[] }
 
-// What a source waits on, as its group's title in To Do.
-const WAITING_ON: Record<string, string> = { fda: 'Waiting on Full Disk Access', python_env: 'Waiting on Python' };
-const NOW = 'Needs you now';
-const LATER = 'Not added yet'; // status.ts later: the Setup Assistant's second part brings these in
-
-// What To Do's orange badge counts, and the Dock and the menu bar: blocked on you, and not waiting on a setup check first.
+// A row that needs you (its dot): blocked on you, and not waiting on a setup check first. The Dock and the menu bar
+// count these, sources and checks.
 export const needsYou = (v: SourceView) => !!v.needsYou && !v.blockedBy && !v.optional;
 
+// In your queue (In Progress): what you've added and isn't in your library yet. An account on your list is (you picked
+// it, in the Setup Assistant or with Add) unless it's still to be decided; a source on this Mac or the iPhone once you've
+// added it or it's started; and anything that needs you, is on its way, or waits on a setup check.
+export const inQueue = (v: SourceView) => v.group !== 'setup' && !IN_GENERAL.has(v.id) && v.section !== 'done' && v.section !== 'unavailable'
+  && (needsYou(v) || v.section === 'working' || !!v.blockedBy || !!v.queued || !!v.requestedAt || (isAccount(v) && !v.later && !v.optional));
+
+// How far a source has come: added, asked for, ready (its export can be downloaded, or is here), read. 1..4 steps done;
+// half a step more while it's being read. One on this Mac or the iPhone has no asking: it's added, then read.
+export const STEPS = ['Added', 'Asked for', 'Ready', 'Read'] as const;
+const READY_ACTIONS = new Set(['open-ready', 'agent-download']); // getting it, as what to do next
+export function stepsDone(v: SourceView, reading = false): number {
+  if (v.section === 'done') return 4;
+  if (reading) return 3.5;
+  if (!isAccount(v)) return v.section === 'working' && !v.waiting && !needsYou(v) ? 3.5 : 1;
+  // Found in Downloads, or said to be ready. One on its way offers to look for it early, which doesn't make it ready.
+  if (v.actions?.some((a) => a.id === 'import-found' || (a.primary && !v.onTheWay && READY_ACTIONS.has(a.id))) || v.onTheWay === 'ready') return 3;
+  if (v.requestedAt || v.waiting || v.section === 'working') return 2;
+  return 1;
+}
+export const stepWord = (n: number) => (n > 3 && n < 4 ? 'Reading' : STEPS[Math.floor(n) - 1]);
+// In Progress's order: the furthest along first; within a step, what needs you first. reading: being read right now.
+export const byStep = (rows: SourceView[], reading: (id: string) => boolean = () => false) => rows
+  .map((v, i) => ({ v, i, n: stepsDone(v, reading(v.id)), you: needsYou(v) ? 0 : 1 }))
+  .sort((a, b) => b.n - a.n || a.you - b.you || a.i - b.i).map((x) => x.v);
+
 export function listFor(nav: Nav, all: SourceView[]): ListGroup[] {
+  // Setup Checks: what's to do (what holds the rest up first, with a dot, and what's being checked), what's yours to
+  // choose (optional, or not come to yet in the Setup Assistant), and what's set (or isn't on this Mac).
   if (nav === 'setup') {
-    const setup = all.filter((s) => s.group === 'setup' && !IN_YOUR_SETUP.has(s.id)).sort((a, b) => SETUP_ORDER.indexOf(a.id) - SETUP_ORDER.indexOf(b.id));
-    const todo = setup.filter((s) => s.section === 'todo');
+    const setup = all.filter((s) => s.group === 'setup' && !IN_GENERAL.has(s.id)).sort((a, b) => SETUP_ORDER.indexOf(a.id) - SETUP_ORDER.indexOf(b.id));
+    const at = (section: SourceView['section'], extra: boolean) => setup.filter((s) => s.section === section && !!(s.optional || s.later) === extra);
+    const todo = at('todo', false);
     return [
-      { rows: todo.filter((s) => !s.optional && !s.later) },
-      { title: 'Optional', rows: todo.filter((s) => s.optional) },
-      { title: LATER, rows: todo.filter((s) => s.later && !s.optional) },
-      { title: 'Checking', rows: setup.filter((s) => s.section === 'working') },
-      { title: 'All set', rows: setup.filter((s) => s.section === 'done') },
-      { title: 'Not available', rows: setup.filter((s) => s.section === 'unavailable') },
+      { title: 'To do', rows: [...todo.filter(needsYou), ...todo.filter((s) => !needsYou(s)), ...setup.filter((s) => s.section === 'working')] },
+      { title: 'Optional', rows: at('todo', true) },
+      { title: 'All set', rows: [...setup.filter((s) => s.section === 'done'), ...setup.filter((s) => s.section === 'unavailable')] },
     ];
   }
-  // To Do: what's blocked on you now, wherever it lives (each row says where), then what hasn't started, what waits on a
-  // setup check (under it: the check itself is up top), what you haven't added yet, and the optional ones.
-  if (nav === 'todo') {
-    const todo = all.filter((s) => s.section === 'todo' && s.group !== 'setup' && !needsYou(s));
-    const blocked = todo.filter((s) => s.blockedBy);
-    const waits = [...new Set(blocked.map((s) => s.blockedBy!))].map((b) => ({ title: WAITING_ON[b] ?? 'Waiting', rows: blocked.filter((s) => s.blockedBy === b) }));
-    return [{ title: NOW, rows: all.filter(needsYou) }, { title: 'Not started', rows: todo.filter((s) => !s.blockedBy && !s.optional && !s.later) }, ...waits,
-      { title: LATER, rows: todo.filter((s) => !s.blockedBy && s.later && !s.optional) },
-      { title: 'Optional', rows: todo.filter((s) => !s.blockedBy && s.optional) }];
+  if (nav === 'progress') return [{ rows: byStep(all.filter((s) => (needsYou(s) && s.group !== 'setup') || inQueue(s))) }];
+  // Add More: what you could add, and the optional ones (add_more.tsx puts them under where they're from). Every other
+  // source there is is in its catalog, searched (hub.tsx).
+  if (nav === 'more') {
+    const could = all.filter((s) => s.section === 'todo' && s.group !== 'setup' && !IN_GENERAL.has(s.id) && !inQueue(s));
+    return [{ title: 'Ready to add', rows: could.filter((s) => !s.optional) }, { title: 'Optional', rows: could.filter((s) => s.optional) }];
   }
   if (nav === 'done') {
     // Sources with records first, most first; then what you did by hand (a setting changed, nothing to count).
@@ -53,53 +73,29 @@ export function listFor(nav: Nav, all: SourceView[]): ListGroup[] {
     const byHand = (s: SourceView) => !!BY_ID[s.id]?.manualDone;
     return [{ rows: done.filter((s) => !byHand(s)).sort((a, b) => b.records - a.records) }, { title: 'Done by you', rows: done.filter(byHand) }];
   }
-  if (nav === 'working') return [{ rows: all.filter((s) => s.section === 'working') }];
   return [];
 }
 
-// What the sidebar counts for a section: everything in it; Setup Checks, its to-dos (the ones that need you are
-// counted in To Do, not twice); Your Setup, who you are when there's something new to look at. To Do: todoBadge.
-export const countFor = (nav: Nav, all: SourceView[]) => (nav === 'setup' ? listFor(nav, all)[0].rows.filter((v) => !needsYou(v)).length
-  : nav === 'yoursetup' ? all.filter((v) => IN_YOUR_SETUP.has(v.id) && v.section === 'todo' && !v.optional && !needsYou(v)).length
-  : nav === 'todo' ? todoBadge(all).n : listFor(nav, all).reduce((n, g) => n + g.rows.length, 0));
-// To Do's badge: what needs you now, in orange; with nothing needing you, how many haven't started, plainly.
-export function todoBadge(all: SourceView[]): { n: number; alert: boolean } {
-  const [now, started] = listFor('todo', all);
-  return now.rows.length ? { n: now.rows.length, alert: true } : { n: started.rows.length, alert: false };
-}
-// The dots on Setup Checks' rows: the ones of its that need you (they're counted in To Do's Needs you now).
+// The sidebar's badges are one kind: how many things in there aren't finished, in orange.
+export interface Badge { n: number; alert: boolean }
+const badge = (n: number): Badge => ({ n, alert: n > 0 });
+// Sources', and In Progress's: every row In Progress has.
+export const todoBadge = (all: SourceView[]): Badge => badge(listFor('progress', all)[0].rows.length);
+// The Sources tabs': In Progress has the queue's; Add More has none (what you could add doesn't call for you).
+export const tabBadge = (tab: Nav, all: SourceView[]): Badge => (tab === 'progress' ? todoBadge(all) : badge(0));
+// Setup Checks': its to-dos (not the ones still being checked).
+export const setupBadge = (all: SourceView[]): Badge => badge(listFor('setup', all)[0].rows.filter((v) => v.section === 'todo').length);
+// General's: who you are, while there's something new to look at.
+export const generalBadge = (all: SourceView[]): Badge => badge(all.filter((v) => IN_GENERAL.has(v.id) && v.section === 'todo' && !v.optional).length);
+// The checks that hold the rest up and aren't done: Setup Checks' dots, counted by the Dock with the sources that need you.
 export const setupNeeds = (all: SourceView[]) => listFor('setup', all)[0].rows.filter(needsYou).length;
 
-// Under the list's title: what the badge counts, then what else is there.
-export function listSummary(nav: Nav, groups: ListGroup[]): string {
-  const total = groups.reduce((n, g) => n + g.rows.length, 0);
-  const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
-  // "7 optional", "2 waiting on Full Disk Access": a name keeps its capitals.
-  const rest = (gs: ListGroup[]) => gs.filter((g) => g.rows.length && g.title !== 'Checking').map((g) => `${g.rows.length} ${g.title![0].toLowerCase()}${g.title!.slice(1)}`);
-  const [first, ...others] = groups;
-  if (nav === 'todo') {
-    const [now, started, ...more] = groups;
-    const parts = [...(now.rows.length ? [n(now.rows.length, 'needs you now', 'need you now')] : []), ...rest([started, ...more])];
-    return parts.length ? parts.join(' · ') : 'Nothing to do';
-  }
-  if (nav !== 'setup') {
-    const flagged = groups.flatMap((g) => g.rows).filter(needsYou).length;
-    return [n(total, 'source', 'sources'), ...(flagged ? [n(flagged, 'needs you', 'need you')] : [])].join(' · ');
-  }
-  const checking = others.some((g) => g.title === 'Checking' && g.rows.length);
-  const dots = first.rows.filter(needsYou).length;
-  const todo = first.rows.length - dots;
-  const head = [...(dots ? [n(dots, 'needs you', 'need you')] : []), ...(todo ? [`${todo} to do`] : [])];
-  return [...(head.length ? head : [checking ? 'Checking this Mac' : 'Nothing to do']), ...rest(others)].join(' · ');
-}
-
-// Where a source lives, for jumping to it: its stage (Setup Checks for a setup check, Your Setup for who you are),
-// whether or not it needs you. One that isn't collected is in All Sources (its page opens over it).
+// Where a source lives, for jumping to it: Collected once it's in your library; In Progress while it's in your queue
+// (added, needing you, on its way, or waiting on a setup check); Add More until then. A setup check lives in Setup
+// Checks, needing you or not; who you are, in General.
 export function navOf(v: SourceView): Nav {
-  if (IN_YOUR_SETUP.has(v.id)) return 'yoursetup';
+  if (IN_GENERAL.has(v.id)) return 'general';
   if (v.group === 'setup') return 'setup';
-  return v.section === 'unavailable' ? 'hub' : v.section;
+  if (v.section === 'done') return 'done';
+  return needsYou(v) || inQueue(v) ? 'progress' : 'more';
 }
-
-// A row's stage, in words: said on each row in To Do's "Needs you now", where rows from every stage meet.
-export const STAGE_WORD: Record<SourceView['section'], string> = { todo: 'To Do', working: 'In Progress', done: 'Collected', unavailable: 'Not collected' };

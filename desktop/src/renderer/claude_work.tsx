@@ -1,6 +1,6 @@
 // What Claude is doing for you, wherever you are: its first look at each site (and what it's waiting for you to do
 // there), each service it's asking for or downloading (a few at once, as AI Settings says, and the rest waiting their
-// turn), how far Ask for Everything has got, and Stop. In full on the Overview; in the Setup Assistant, a strip that
+// turn), how far Ask for Everything has got, and Stop. In full on Home; in the Setup Assistant, a strip that
 // opens to the same.
 
 import { useState } from 'react';

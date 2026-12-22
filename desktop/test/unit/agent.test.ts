@@ -115,7 +115,7 @@ test('one tab: Claude works in the tab it opens, reloads it to look again, and c
   assert.match(visitPrompt([{ name: 'Instagram', url: 'https://instagram.com/' }]), /in one tab of your own \(go from one to the next in it\)/);
 });
 
-test('in the browser picked in Your Setup, looking only in the inboxes allowed there', () => {
+test('in the browser picked in General, looking only in the inboxes allowed there', () => {
   const mine = ['ada@gmail.com', 'ada@work.example'];
   const look = agentPrompt(BY_ID.discord, 'download', undefined, '2026-10-01T00:00:00Z', { mine, inboxes: ['ada@gmail.com'] }, 'Arc');
   assert.match(look, /^You're doing this for the person whose Arc this is\./);

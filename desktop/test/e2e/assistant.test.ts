@@ -1,4 +1,4 @@
-// The Setup Assistant from the first page to the Overview, on a fake Mac: no Full Disk Access at first, then setting
+// The Setup Assistant from the first page to Home, on a fake Mac: no Full Disk Access at first, then setting
 // up ends with this Mac read. Its second part, straight on from there: an encrypted iPhone backup, one account
 // exported (its page opened in your browser, its download picked up from Downloads), and Claude Code deleting
 // transcripts. Every page is screenshotted to test-results/assistant-*.png.
@@ -93,8 +93,8 @@ test('opens on the welcome page with the step timeline', async () => {
   const browse = run.page.locator('[data-testid=demo-browse]');
   await browse.locator('[data-testid=explore-home]').waitFor({ timeout: 10_000 });
   const tiles = browse.locator('.explore-tile');
-  assert.equal(await tiles.count(), 15);
-  assert.equal(await browse.locator('.explore-tile[data-ready=yes]').count(), 15);
+  assert.equal(await tiles.count(), 16);
+  assert.equal(await browse.locator('.explore-tile[data-ready=yes]').count(), 16);
   assert.equal(await browse.locator('.tile-note').count(), 0, 'no tile is building or failed');
   assert.equal(await browse.locator('.explore-tile.locked').count(), 0, 'an example has enough of everything');
   const photo = browse.locator('.t-on-this-day img').first();
@@ -196,15 +196,13 @@ test('setting up ends with this Mac in the library; the iPhone and accounts carr
   assert.deepEqual(labels.map((l) => l.replace(/ \(\d+\)$/, '')), ['iPhone', 'Accounts', 'Notifications', 'Keep History', 'Done'], 'export pages appear after accounts are confirmed');
   assert.equal(await run.page.locator('button[data-action=assistant-exit]').count(), 0);
   assert.equal(await run.page.locator('button[data-action=assistant-back]').count(), 0, 'its first page');
-  // Left for later: the Overview offers to carry on, and does, on the same page.
+  // Left for later: Home's Add Your iPhone carries on, on the same page.
   await run.page.locator('button[data-action=assistant-later]').click();
   await run.page.locator('[data-testid=app][data-mode=main]').waitFor();
-  const card = run.page.locator('[data-testid=add-more]');
-  await card.waitFor();
-  assert.match(await card.innerText(), /Your iPhone and your accounts/);
-  assert.equal(await card.locator('button[data-action=add-more]').innerText(), 'Carry On…');
-  await shot(run.page, 'assistant-08-overview-later');
-  await card.locator('button[data-action=add-more]').click();
+  const item = run.page.locator('[data-testid=try-iphone][data-done=no]');
+  await item.waitFor();
+  await shot(run.page, 'assistant-08-home-later');
+  await item.click();
   await run.page.locator('[data-testid=app][data-mode=assistant]').waitFor();
   assert.equal(await step(), 'iphone');
 });
@@ -370,14 +368,14 @@ test('the summary', async () => {
 });
 
 test('Back slides back and keeps what was entered', async () => {
-  await run.page.locator('button[data-action=assistant-continue]').click(); // Open Overview
+  await run.page.locator('button[data-action=assistant-continue]').click(); // Open Home
   await run.page.locator('[data-testid=app][data-mode=main]').waitFor();
-  await run.page.locator('[data-testid=overview]').waitFor();
+  await run.page.locator('[data-testid=home]').waitFor();
   const o = (await snap(run.page)).onboarding;
   assert.ok(o.done && o.moreDone, 'both parts gone through');
-  // So the Overview doesn't offer the iPhone and accounts again (once the window has the new state).
-  await run.page.locator('[data-testid=add-more]').waitFor({ state: 'detached', timeout: 5_000 });
-  await shot(run.page, 'assistant-16-overview');
+  // So Home has the iPhone ticked off, not to add again.
+  await run.page.locator('[data-testid=try-iphone][data-done=yes]').waitFor({ timeout: 5_000 });
+  await shot(run.page, 'assistant-16-home');
   await run.page.locator('button[aria-label="Setup Assistant"]').click();
   await run.page.locator('[data-testid=app][data-mode=assistant]').waitFor();
   assert.equal(await step(), 'welcome', 'once it was all done, it starts again from the beginning');

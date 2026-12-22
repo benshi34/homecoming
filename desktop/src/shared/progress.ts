@@ -1,4 +1,4 @@
-// How far along the whole collection is (the Overview timeline), and the Setup Assistant's pages. Both are
+// How far along the whole collection is (the Setup Assistant's timeline), and the Setup Assistant's pages. Both are
 // derived from the per-source views, so they move as soon as anything changes. Pure, for the tests.
 
 import { BY_ID, CATALOG, isAccount } from './catalog.ts';

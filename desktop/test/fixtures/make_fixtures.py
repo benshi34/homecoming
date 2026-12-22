@@ -739,6 +739,116 @@ def making_corpus(corpus):
     return str(corpus)
 
 
+def core_corpus(corpus):
+    """A corpus for Core Memories (times UTC; tests run with UMP_TZ=UTC). Two years at home in Princeton, ordinary days
+    every other day (two photos, a text or two with Alan), Grace from April 2024 on (the one you go on to talk to most,
+    so her first text is a moment). The days that stand out: a wedding in September 2024 (many photos, favorites, Photos
+    sees a wedding and made a Memory of it); three days in Tokyo in March 2025; a quiet day at the shore in May (nature in
+    every photo, no texts); news in June ("I got the job!!") that four people congratulated you on one to one; a day in
+    August three people wished you luck; a goodbye in November. A group chat's congratulations in February are for
+    someone else. And conversations: a heavy talk with Alan in July 2024 (his mother passed away), an argument with Grace
+    in April 2025 and the apologies after it, and her first "I love you" in October; Alan's "wtf" banter in October 2024
+    and an argument in the group chat in February 2025 aren't moments. Everyone is made up."""
+    corpus = Path(corpus)
+    norm = corpus / "normalized"
+    norm.mkdir(parents=True, exist_ok=True)
+    (corpus / "identity.json").write_text(json.dumps({"names": ["Ada Lovelace"], "emails": ["ada@example.com"], "usernames": [], "phones": []}))
+    n = iter(range(1, 10 ** 6))
+    sets = collections.defaultdict(list)
+
+    def add(source, **f):
+        sets[source].append({"id": f"{source}-{next(n)}", "source": source, "kind": f.pop("kind", "record"), **f})
+
+    def msg(ts, who, text, me=False):
+        th = {"Grace H": "g1", "Alan Turing": "a1", "Katherine Johnson": "k1", "Dorothy Vaughan": "d1", "Mary Jackson": "m1"}[who]
+        add("imessage", kind="message", ts=ts, author="me" if me else who, is_me=me, thread=th, thread_name=who, text=text, meta={"group": False})
+
+    def photo(ts, scenes, place="Princeton, New Jersey, United States", lat=40.35, lon=-74.66, people=(), **meta):
+        lines = ["Photo"] + ([f"Place: {place}"] if place else []) + ([f"People: {', '.join(people)}"] if people else []) + [f"Scenes: {', '.join(scenes)}"]
+        add("photos", kind="photo", ts=ts, title="IMG.HEIC", is_me=True, text="\n".join(lines),
+            meta={**({"lat": lat, "lon": lon} if place else {}), **meta})
+
+    day = dt.date(2024, 1, 2)
+    while day <= dt.date(2025, 12, 30):
+        d = day.isoformat()
+        photo(f"{d}T15:00:00Z", ["Indoor", "Desk"])
+        photo(f"{d}T15:05:00Z", ["Indoor", "Food"])
+        msg(f"{d}T12:00:00Z", "Alan Turing", "lunch at noon?")
+        msg(f"{d}T12:02:00Z", "Alan Turing", "sure, see you there", me=True)
+        day += dt.timedelta(days=2)
+    # Grace, from April 2024: her first text, then every third day.
+    msg("2024-04-10T18:00:00Z", "Grace H", "hi! it's Grace from the robotics lab")
+    msg("2024-04-10T18:03:00Z", "Grace H", "hi Grace!! so glad you texted", me=True)
+    day = dt.date(2024, 4, 13)
+    while day <= dt.date(2025, 12, 28):
+        msg(f"{day.isoformat()}T20:00:00Z", "Grace H", "how was the lab today")
+        msg(f"{day.isoformat()}T20:04:00Z", "Grace H", "long but good", me=True)
+        day += dt.timedelta(days=3)
+    # The wedding: forty photos, ten of them favorites, Photos sees a wedding, and made a Memory of it.
+    for i in range(40):
+        photo(f"2024-09-14T{16 + i // 10}:{i % 10 * 5:02d}:00Z", ["Wedding", "Bride", "People"], people=["Katherine Johnson"], favorite=i < 10, views=3 if i < 10 else 0)
+    add("photos_memories", kind="memory", ts="2024-09-14T16:00:00Z", ts_end="2024-09-14T22:00:00Z", title="A Big Day")
+    msg("2024-09-14T23:00:00Z", "Katherine Johnson", "thank you for coming!! ❤️")
+    # Three days in Tokyo with Grace.
+    for d in ("2025-03-20", "2025-03-21", "2025-03-22"):
+        for i in range(15):
+            photo(f"{d}T0{i // 5 + 1}:{i % 5 * 10:02d}:00Z", ["Shrine", "City"], place="Shinjuku, Tokyo, Japan", lat=35.69, lon=139.70,
+                  people=["Grace"], timezone="Asia/Tokyo", favorite=i < 3)
+    msg("2025-03-21T10:00:00Z", "Grace H", "Japan is unreal. the shrine at dawn!!")
+    # A quiet day at the shore: the sea in every photo, four favorites, nobody texting.
+    for i in range(20):
+        photo(f"2025-05-11T1{i // 10 + 4}:{i % 10 * 5:02d}:00Z", ["Beach", "Ocean", "Sky"], place=None, favorite=i < 4)
+    # A group chat's congratulations are for someone else.
+    for who in ("Katherine Johnson", "Dorothy Vaughan", "Mary Jackson", "Alan Turing"):
+        add("imessage", kind="message", ts="2025-02-15T19:00:00Z", author=who, is_me=False, thread="grp", thread_name="Lab", text="congrats Tom!!", meta={"group": True})
+    # News, and four friends congratulating you, each in your own chat.
+    msg("2025-06-21T17:00:00Z", "Grace H", "I got the job!!", me=True)
+    msg("2025-06-21T17:05:00Z", "Grace H", "CONGRATS!! so proud of you")
+    msg("2025-06-21T18:00:00Z", "Alan Turing", "Congratulations!!")
+    msg("2025-06-21T18:30:00Z", "Katherine Johnson", "congrats Ada!")
+    msg("2025-06-21T19:00:00Z", "Dorothy Vaughan", "congratulations, well deserved")
+    # A day three people wished you luck.
+    msg("2025-08-13T08:00:00Z", "Alan Turing", "good luck today!")
+    msg("2025-08-13T08:10:00Z", "Grace H", "you've got this")
+    msg("2025-08-13T08:20:00Z", "Dorothy Vaughan", "break a leg")
+    msg("2025-08-13T08:30:00Z", "Grace H", "so nervous I can't eat", me=True)
+    # A heavy talk with Alan: sad words close together.
+    for i, (me, text) in enumerate([(False, "my mom passed away last night"), (True, "Alan I'm so sorry. I'm here"), (False, "honestly I'm not okay"),
+                                    (False, "I'm heartbroken"), (True, "of course you're not. want me to come over?"), (False, "the funeral is on friday"),
+                                    (True, "I'll be there"), (False, "so sad she won't see the wedding")]):
+        msg(f"2024-07-20T19:{i * 3:02d}:00Z", "Alan Turing", text, me=me)
+    # Banter: "wtf" and "what the hell" aren't an argument.
+    for i, text in enumerate(["wtf was that ending", "what the hell", "wtf", "that was ridiculous", "WTF lol"]):
+        msg(f"2024-10-10T21:{i * 2:02d}:00Z", "Alan Turing", text, me=i % 2 == 1)
+    # An argument in the group chat: about anyone.
+    for who, text in (("Katherine Johnson", "why would you book it without asking"), ("Dorothy Vaughan", "you always do this"),
+                      ("Mary Jackson", "that's not fair"), ("Alan Turing", "I'm upset with all of you")):
+        add("imessage", kind="message", ts="2025-02-20T19:00:00Z", author=who, is_me=False, thread="grp", thread_name="Lab", text=text, meta={"group": True})
+    # An argument with Grace (curly apostrophes, as a phone types them), and the apologies an hour later.
+    for i, (me, text) in enumerate([(False, "why would you tell them before me?"), (True, "I didn't think it was a big deal"),
+                                    (False, "you always do this, you never ask me first"), (True, "that’s not fair, I asked you last week"),
+                                    (False, "I’m upset and I need a minute")]):
+        msg(f"2025-04-06T20:{i * 4:02d}:00Z", "Grace H", text, me=me)
+    for i, (me, text) in enumerate([(True, "I'm sorry. you're right"), (False, "I'm sorry too"), (True, "we're good?"), (False, "we're good")]):
+        msg(f"2025-04-06T21:{10 + i * 2:02d}:00Z", "Grace H", text, me=me)
+    # Grace's first "I love you".
+    msg("2025-10-04T22:00:00Z", "Grace H", "tonight was perfect")
+    msg("2025-10-04T22:02:00Z", "Grace H", "it really was", me=True)
+    msg("2025-10-04T22:05:00Z", "Grace H", "I love you")
+    msg("2025-10-04T22:06:00Z", "Grace H", "I love you too", me=True)
+    # A goodbye.
+    msg("2025-11-01T20:00:00Z", "Katherine Johnson", "going to miss you so much")
+    msg("2025-11-01T20:10:00Z", "Mary Jackson", "goodbye!! visit soon")
+    msg("2025-11-01T20:20:00Z", "Dorothy Vaughan", "will miss you")
+    for source, rows in sets.items():
+        with (norm / f"{source}.jsonl").open("w") as fh:
+            for r in rows:
+                fh.write(json.dumps(r) + "\n")
+    env = {**os.environ, "CORPUS_DIR": str(corpus)}
+    subprocess.run([sys.executable, str(REPO / "connectors" / "build_index.py")], check=True, env=env, capture_output=True)
+    return str(corpus)
+
+
 def ads_corpus(corpus):
     """A corpus for Explore's What They Know, written the way connectors/imports.py writes the exports' ads files:
     advertisers on Facebook and Instagram (one on both, one by two routes) and X, what each service decided (an X
@@ -979,6 +1089,8 @@ if __name__ == "__main__":
         print(json.dumps({"corpus": out, "library": str(home_dir / "Pictures" / "Test.photoslibrary")}))
     elif cmd == "making-corpus":
         print(making_corpus(target))
+    elif cmd == "core-corpus":
+        print(core_corpus(target))
     elif cmd == "explore-corpus":
         print(json.dumps({"corpus": explore_corpus(target)}))
     elif cmd == "inserts-corpus":

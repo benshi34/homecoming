@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import electronPath from 'electron';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
+import { navOf } from '../../src/shared/lists.ts';
 import type { Snapshot, SourceView } from '../../src/shared/types.ts';
 
 export const DESKTOP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -57,8 +58,9 @@ export interface Running {
 
 // Tests start in the main window unless they ask for the Setup Assistant (assistant: true), on a library set up in
 // the past: both of its parts gone through, so the accounts count as they did (moreDone). The pages' start pages have
-// been gone past too (intro.tsx), in a state file a test wrote as well, unless it asks to see them (intros: true).
-export const INTROS = ['yourself', 'ask'];
+// been gone past too (intro.tsx), and Core Memories' roll-in played, in a state file a test wrote as well, unless it
+// asks to see them (intros: true).
+export const INTROS = ['yourself', 'ask', 'core'];
 export async function launch(env: Record<string, string>, opts: { assistant?: boolean; intros?: boolean } = {}): Promise<Running> {
   if (env.UMP_USER_DATA) {
     const f = path.join(env.UMP_USER_DATA, 'state.json');
@@ -148,10 +150,19 @@ export async function shot(page: Page, name: string) {
   await page.screenshot({ path: path.join(RESULTS, `${name}.png`) });
 }
 
+// Sources is one page with three tabs (main_window.tsx): Collected; In Progress, for what you've added that isn't
+// in yet, by step; and Add More, for what's suggested and every other source, searched.
+// A source opens as its own page over its tab; a tab's button goes back to the tab.
+export async function openSources(page: Page, tab: 'done' | 'progress' | 'more') {
+  await page.locator('[data-testid=nav-sources]').click();
+  await page.locator(`[data-testid=sources-tab-${tab}]`).click();
+  await page.locator(`[data-testid=sources-tab-${tab}][aria-selected=true]`).waitFor({ timeout: 10_000 });
+}
+
 export async function selectSource(page: Page, id: string) {
-  // Who you are is seen and changed in Your Setup: opened there, its form shows.
+  // Who you are is seen and changed in General: opened there, its form shows.
   if (id === 'identity') {
-    await page.locator('[data-testid=nav-yoursetup]').click();
+    await page.locator('[data-testid=nav-general]').click();
     await page.locator('[data-testid=setup-identity]').waitFor({ timeout: 10_000 });
     const change = page.locator('button[data-action=setup-identity-change]');
     if (await change.count()) await change.click();
@@ -160,16 +171,24 @@ export async function selectSource(page: Page, id: string) {
   }
   const s = await snap(page);
   const v = find(s, id);
-  // Where it lives (shared/lists.ts navOf): one not collected is in All Sources, its page over it.
-  if (v.group !== 'setup' && v.section === 'unavailable') {
-    await page.locator('[data-testid=nav-hub]').click();
+  // Where it lives (shared/lists.ts navOf): one not collected, and not under way, is in Add More's catalog of every source.
+  const nav = navOf(v);
+  if (nav === 'more' && v.section === 'unavailable') {
+    await openSources(page, 'more');
     await page.locator('[data-testid=hub-search]').fill(v.name);
     await page.locator(`[data-testid=hub-${id}]`).first().click();
-    await page.locator(`[data-testid=source-sheet] [data-testid=detail][data-source=${id}]`).waitFor({ timeout: 10_000 });
+    await page.locator(`[data-testid=detail][data-source=${id}]`).waitFor({ timeout: 10_000 });
     return;
   }
-  const nav = v.group === 'setup' ? 'setup' : v.section;
-  await page.locator(`[data-testid=nav-${nav}]`).click();
+  if (nav === 'setup') {
+    await page.locator('[data-testid=nav-setup]').click();
+    await page.locator('[data-testid=detail]').waitFor({ state: 'detached' }); // a check's page left open over the list closes
+    await page.locator('[data-testid=setup-checks]').waitFor();
+    // What's set is folded away under what's left.
+    const set = page.locator('[data-testid=setup-checks] [data-testid=all-set]');
+    if (await set.count() && !(await page.locator(`[data-testid=setup-checks] [data-testid=row-${id}]`).count())) await set.click();
+  }
+  else await openSources(page, nav === 'done' || nav === 'progress' ? nav : 'more');
   await page.locator(`[data-testid=row-${id}]`).first().click();
   await page.locator(`[data-testid=detail][data-source=${id}]`).waitFor({ timeout: 10_000 });
 }

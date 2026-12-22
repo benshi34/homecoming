@@ -23,7 +23,7 @@ export interface YPortrait { rowid: number; id: string; face?: { x: number; y: n
 // For each "which you", the photos of you to show for it, the one shown first: none taken after its day.
 export type YPortraits = Record<string, YPortrait[]>;
 // With no photo of you for any you, why (yourself.py faceless), for the window to say how to get one: no Photos library
-// read, no names in Your Setup, nobody named in your photos, or people named but none with your names (names: the ones
+// read, no names in General, nobody named in your photos, or people named but none with your names (names: the ones
 // Photos has most, to pick yours from). name: the one to give your face in Photos. why null: there are photos of you.
 export type YFaceless =
   | { why: null }
@@ -76,7 +76,7 @@ export interface YConversation {
 // What a reply is doing, said under the thread while it's made.
 export type YStage = 'preparing' | 'partner' | 'writing' | 'looking' | 'reading' | 'revising';
 export const STAGE_TEXT: Record<YStage, string> = {
-  preparing: 'Getting your library ready for lookups…',
+  preparing: 'Getting your library ready…',
   partner: 'Writing their message…',
   writing: 'Writing…',
   looking: 'Looking something up…',

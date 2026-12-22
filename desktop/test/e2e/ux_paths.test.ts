@@ -1,14 +1,15 @@
 // Paths through the app that used to dead-end or quietly undo a choice (the UX audit of October 2026): leaving the
 // Setup Assistant part-way and coming back, the iPhone and accounts left for later and offered again, adding a
 // service that isn't listed, an identity typed but not added, an
-// export already in Downloads, a service added from the Overview, the same service added twice, and sources waiting
-// on Full Disk Access, and one skipped: put away in All Sources, and included again from there.
+// export already in Downloads, a service added from Add More, the same service added twice, and sources waiting
+// on Full Disk Access, and one skipped: put away, and included again from Add More's catalog.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { act, find, launch, readJson, type Running, type Sandbox, sandbox, sandboxEnv, snap, until } from './harness.ts';
+import { act, find, launch, readJson, type Running, type Sandbox, sandbox, sandboxEnv, snap, until, openSources } from './harness.ts';
+import { inQueue, navOf } from '../../src/shared/lists.ts';
 
 let sb: Sandbox;
 let env: Record<string, string>;
@@ -37,7 +38,7 @@ after(async () => {
   sb?.cleanup();
 });
 
-test('leaving the Setup Assistant part-way: the Overview offers to carry on, after a restart too', async () => {
+test('leaving the Setup Assistant part-way: Home offers to carry on, after a restart too', async () => {
   // Left on a page that's always there. Library isn't: it's shown only while its checks are pending or failing, and
   // a saved Library step resumes at the next page once they pass (progress.test.ts), which may be by the restart.
   const p = await start({ done: false, step: 'ai' });
@@ -59,7 +60,7 @@ test('leaving the Setup Assistant part-way: the Overview offers to carry on, aft
   assert.equal(n, of - 1, 'counted by the timeline\'s steps');
 });
 
-test('setting up ends with Start Exploring; the iPhone and accounts wait, uncounted, offered by the Overview and the toolbar', async () => {
+test('setting up ends with Start Exploring; the iPhone and accounts wait, uncounted, offered by Home and the toolbar', async () => {
   const p = await start({ done: false, step: 'done' });
   assert.equal(await step(), 'done');
   await p.locator('button[data-action=assistant-continue]', { hasText: 'Start Exploring' }).click();
@@ -67,16 +68,15 @@ test('setting up ends with Start Exploring; the iPhone and accounts wait, uncoun
   const s = await until(p, 'not added yet', (x) => x.onboarding.done && !!find(x, 'google_takeout').later);
   assert.ok(find(s, 'spotify').later && find(s, 'instagram').later);
   assert.ok(!find(s, 'iphone_backup').later && find(s, 'iphone_backup').blockedBy === 'fda', 'waiting on Full Disk Access (off here) is said as that');
-  // To Do lists them apart, and doesn't count them.
-  await p.locator('[data-testid=nav-todo]').click();
-  await p.locator('[data-testid=app]', { hasText: 'Not added yet' }).waitFor();
+  // Add More offers them, with your accounts, to add when you like; nothing counts them meanwhile.
+  await openSources(p, 'more');
+  await p.locator('[data-group="Your accounts"] [data-testid=row-google_takeout]').waitFor();
+  assert.ok(!['google_takeout', 'spotify', 'instagram'].some((id) => inQueue(find(s, id))), 'not in your queue: In Progress counts none of them');
   assert.equal(s.summary.todo, s.sources.filter((v) => v.group !== 'setup' && v.section === 'todo' && !v.blockedBy && !v.optional && !v.later).length);
-  // The Overview: one way in to them, not Ask for Everything as well.
-  await p.locator('[data-testid=nav-overview]').click();
-  const add = p.locator('[data-testid=add-more] button[data-action=add-more]');
-  assert.equal(await add.innerText(), 'Add Them…', 'not started yet');
-  assert.equal(await p.locator('[data-testid=ask-everything]').count(), 0);
-  assert.doesNotMatch(await p.locator('[data-testid=ov-line]').innerText(), /to start/);
+  // Home: a way in to them (Add Your iPhone in Things to Try, or Add Sources… while nothing's in yet).
+  await p.locator('[data-testid=nav-home]').click();
+  const add = p.locator('[data-testid=home-start] button[data-action=home-add], [data-testid=try-iphone][data-done=no]').first();
+  await add.waitFor();
   // The toolbar's Setup Assistant opens what's left, not setting up again.
   await p.locator('button[data-testid=open-assistant]').click();
   await p.locator('[data-testid=assistant][data-step=iphone]').waitFor();
@@ -85,8 +85,7 @@ test('setting up ends with Start Exploring; the iPhone and accounts wait, uncoun
   await p.locator('[data-testid=app][data-mode=main]').waitFor();
   const o = (await snap(p)).onboarding;
   assert.deepEqual([o.done, o.step, !!o.skippedAt, !!o.moreDone], [true, 'iphone', false, false], 'left for later: not skipped, and offered again');
-  assert.equal(await add.innerText(), 'Carry On…');
-  await add.click();
+  await add.click(); // carries on where it was left
   await p.locator('[data-testid=assistant][data-step=iphone]').waitFor();
 });
 
@@ -97,7 +96,7 @@ test('Full Disk Access not on: going on is allowed, and said plainly', async () 
   await cont.waitFor();
   assert.equal(await cont.innerText(), 'Continue Without It');
   assert.ok(!(await cont.getAttribute('class'))?.includes('primary'), 'the blue button is the one that turns it on');
-  assert.match(await p.locator('[data-testid=assistant] .page').innerText(), /wait in To Do until it's on/);
+  assert.match(await p.locator('[data-testid=assistant] .page').innerText(), /wait in Sources' In Progress until it's on/);
 });
 
 test('Accounts: one that isn\'t listed is added by name, from what you searched for', async () => {
@@ -142,32 +141,39 @@ test('an export page with its download in Downloads already: Import it, right th
   await until(p, 'imported', (x) => find(x, 'discord').section === 'done' && !x.jobs.length, 90_000);
 });
 
-test('main window: a service added from All Sources opens; the same one twice is the one there is', async () => {
+test('main window: a service added from Sources goes into your queue, and you stay; the same one twice is the one there is', async () => {
   const p = await start({ done: true, moreDone: true });
-  await p.locator('[data-testid=nav-hub]').click();
-  await p.locator('button[data-action=hub-add-source]').click();
-  await p.locator('#svc-name').fill('Quillfeather');
+  await openSources(p, 'more');
+  // Searched for and not listed: added by that name, from the search.
+  await p.locator('[data-testid=hub-search]').fill('Quillfeather');
+  await p.locator('button[data-action=hub-add-named]').click();
+  assert.equal(await p.locator('#svc-name').inputValue(), 'Quillfeather');
   await p.locator('[data-testid=add-service] button[data-action=add-service]').click();
   const s = await until(p, 'added', (x) => x.services.some((e) => e.name === 'Quillfeather'));
   const id = s.services.find((e) => e.name === 'Quillfeather')!.id;
-  await p.locator(`[data-testid=detail][data-source=${id}]`).waitFor({ timeout: 10_000 });
-  // Spotify is built in: adding it by name opens that one, and nothing is added.
-  await p.locator('[data-testid=nav-hub]').click();
-  await p.locator('button[data-action=hub-add-source]').click();
+  await until(p, 'in your queue', (x) => !!find(x, id).queued);
+  await p.locator('[data-testid=toasts]', { hasText: 'Quillfeather added to In Progress' }).waitFor({ timeout: 5_000 });
+  assert.equal(await p.locator('[data-testid=detail]').count(), 0, 'no page opens: you stay on Add More');
+  await p.locator('[data-testid=hub-search]').waitFor();
+  // Spotify is built in: adding it by name queues that one, and nothing is added.
+  await p.locator('[data-testid=hub-search]').fill('');
+  await p.locator('button[data-action=hub-add-other]').click();
   await p.locator('#svc-name').fill('Spotify');
   await p.locator('[data-testid=add-service] button[data-action=add-service]').click();
-  await p.locator('[data-testid=detail][data-source=spotify]').waitFor({ timeout: 10_000 });
-  assert.ok(!(await snap(p)).services.some((e) => e.name === 'Spotify'));
+  await p.locator('[data-testid=toasts]', { hasText: 'Spotify is already in the app.' }).waitFor({ timeout: 5_000 });
+  const t = await until(p, 'spotify queued', (x) => !!find(x, 'spotify').queued);
+  assert.ok(!t.services.some((e) => e.name === 'Spotify'));
+  assert.equal(await p.locator('[data-testid=detail]').count(), 0);
 });
 
 test('asking for an export, and its coming home, are celebrated, and never in the way', async () => {
   const p = run!.page;
-  await p.locator('[data-testid=nav-todo]').click();
+  await openSources(p, 'more');
   await act(p, 'x', 'mark-requested');
   const asked = p.locator('[data-testid=celebration][data-kind=asked]');
   await asked.waitFor({ timeout: 5000 });
   assert.match(await asked.innerText(), /X \(Twitter\) requested[\s\S]*on the way/);
-  await p.locator('[data-testid=nav-overview]').click({ timeout: 2000 }); // clicks go through it
+  await p.locator('[data-testid=nav-home]').click({ timeout: 2000 }); // clicks go through it
   await asked.waitFor({ state: 'detached', timeout: 6000 });
   fs.copyFileSync(sb.exports.x, path.join(sb.downloads, path.basename(sb.exports.x)));
   const home = p.locator('[data-testid=celebration][data-kind=home]');
@@ -176,45 +182,72 @@ test('asking for an export, and its coming home, are celebrated, and never in th
   await home.waitFor({ state: 'detached', timeout: 6000 });
 });
 
-test('To Do lists what waits on Full Disk Access, with the way to turn it on, and the check first, as needing you now', async () => {
+test('In Progress: a source that waits on Full Disk Access has the way to turn it on as its next step; the check itself is only in Setup Checks', async () => {
   const p = run!.page;
-  await p.locator('[data-testid=nav-todo]').click();
-  const group = p.locator('[data-group="Waiting on Full Disk Access"]');
-  await group.locator('[data-testid=row-imessage]').click();
+  await openSources(p, 'progress');
+  const row = p.locator('[data-testid=in-progress] [data-testid=row-imessage]');
+  await row.locator('.grow-title').click();
   await p.locator('[data-testid=detail][data-source=imessage] button[data-action=open-fda-settings]').waitFor();
-  assert.equal(await group.locator('[data-testid=needs-dot]').count(), 0, 'not counted as needing you: it waits on one thing');
-  const now = p.locator('[data-group="Needs you now"]');
-  assert.match(await now.locator('[data-testid=row-fda]').innerText(), /Setup Checks · [\s\S]*Unlocks/, 'the check that unlocks it, saying where it lives');
-  assert.equal(await now.locator('[data-testid=row-imessage]').count(), 0);
+  await p.click('[data-testid=sources-back]');
+  await row.locator('[data-testid=check-step] button[data-action=open-fda-settings]').waitFor(); // In Progress shown again (kept meanwhile, out of sight)
+  assert.equal(await row.locator('[data-testid=needs-dot]').count(), 0, 'not counted as needing you: it waits on one thing');
+  assert.equal(await p.locator('[data-testid=in-progress] [data-testid=row-fda]').count(), 0, 'the check is in Setup Checks, not here as well');
+  // Its page in Setup Checks opens over the list, as a source's does; Back, or the sidebar, returns to the list.
+  await p.locator('[data-testid=nav-setup]').click();
+  const checks = p.locator('[data-testid=setup-checks]');
+  assert.match(await checks.locator('[data-group="To do"] [data-testid=row-fda]').innerText(), /Unlocks [\s\S]*Messages/);
+  await checks.locator('[data-testid=row-fda] button[data-action=open-fda-settings]').waitFor();
+  const fda = p.locator('[data-testid=detail][data-source=fda]');
+  for (const back of ['sources-back', 'nav-setup']) {
+    await checks.locator('[data-testid=row-fda] .grow-title').click();
+    await fda.waitFor();
+    await p.locator(`[data-testid=${back}]`).click();
+    await fda.waitFor({ state: 'detached' });
+    assert.ok(await checks.isVisible());
+  }
+  // What's set is folded under what's left, saying how many; it opens, and folds away again. The large title is the
+  // page's; the toolbar's comes in once it's scrolled past.
+  const set = checks.locator('[data-group="All set"]');
+  const rows = (await snap(p)).sources.filter((v) => v.group === 'setup' && (v.section === 'done' || v.section === 'unavailable') && v.id !== 'identity').length;
+  if (rows) {
+    assert.equal(await set.getAttribute('data-open'), 'false');
+    assert.equal(await set.locator('[data-testid^=row-]').count(), 0);
+    assert.match(await set.innerText(), /^\d+ all set/);
+    await set.locator('[data-testid=all-set]').click();
+    await set.locator('[data-testid^=row-]').first().waitFor();
+    await set.locator('[data-testid=all-set-hide]').click();
+    await set.locator('[data-testid=all-set]').waitFor();
+  }
+  assert.equal(await checks.locator('.large-title h2').innerText(), 'Setup Checks');
+  assert.match(await p.locator('[data-testid=setup] .bar-title').getAttribute('class') ?? '', /faded/);
   assert.deepEqual(run!.errors, []);
 });
 
-test('skipped: the list goes on, the toast says where it went; All Sources has it, and this Mac\'s, to include again', async () => {
+test('skipped: back to the list, the toast says where it went; Add More\'s catalog has it, and this Mac\'s, to add again', async () => {
   const p = await start({ done: true, moreDone: true });
-  await p.locator('[data-testid=nav-todo]').click();
+  await openSources(p, find(await snap(p), 'reddit').queued || navOf(find(await snap(p), 'reddit')) === 'progress' ? 'progress' : 'more');
   await p.locator('[data-testid=row-reddit]').click();
   await p.locator('[data-testid=detail][data-source=reddit] button[data-action=skip]').click();
   await p.locator('[data-testid=skip-form] button', { hasText: 'I don\'t use Reddit' }).click();
   await until(p, 'skipped', (x) => find(x, 'reddit').section === 'unavailable');
-  await p.locator('[data-testid=toasts]', { hasText: 'Reddit is skipped. It\'s in All Sources if you want it back.' }).waitFor({ timeout: 5_000 });
-  await p.waitForTimeout(500);
-  assert.equal(await p.locator('[data-testid=hub]').count(), 0, 'not followed into All Sources');
-  assert.equal(await p.locator('[data-testid=row-reddit]').count(), 0, 'and not in To Do');
-  // In All Sources, under its kind, with this Mac's sources (Messages, waiting on Full Disk Access) among the rest.
-  await p.locator('[data-testid=nav-hub]').click();
+  await p.locator('[data-testid=toasts]', { hasText: 'Reddit is skipped. Add More still has it, with every other source, if you want it back.' }).waitFor({ timeout: 5_000 });
+  await p.locator('[data-testid=detail][data-source=reddit]').waitFor({ state: 'detached', timeout: 5_000 });
+  assert.equal(await p.locator('[data-testid=row-reddit]').count(), 0, 'its page closed, and it\'s not among what\'s to add');
+  // In Add More's catalog, with this Mac's sources (Messages, waiting on Full Disk Access) among the rest.
+  await openSources(p, 'more');
   await p.locator('[data-testid=hub-search]').fill('Messages');
   await p.locator('[data-testid=hub-imessage]').waitFor({ timeout: 10_000 });
   await p.locator('[data-testid=hub-search]').fill('Reddit');
-  await p.locator('[data-testid=hub-reddit]').click();
-  const sheet = p.locator('[data-testid=source-sheet]');
-  await sheet.locator('[data-testid=detail][data-source=reddit] button[data-action=unskip]').click();
-  await until(p, 'included again', (x) => find(x, 'reddit').section === 'todo');
-  await p.locator('[data-testid=detail][data-source=reddit]').waitFor({ timeout: 10_000 });
-  await sheet.waitFor({ state: 'detached', timeout: 5_000 });
-  assert.equal(await p.locator('[data-testid=row-reddit]').count(), 1, 'shown where it lives now: To Do');
-  // Back to All Sources: its page doesn't open again by itself.
-  await p.locator('[data-testid=nav-hub]').click();
-  await p.locator('[data-testid=hub]').waitFor();
-  assert.equal(await sheet.count(), 0);
+  // Add: included again, into your queue; its row says so, and In Progress has it.
+  await p.locator('[data-testid=hub-reddit] button[data-action=hub-add]').click();
+  await until(p, 'included again, queued', (x) => find(x, 'reddit').section === 'todo' && !!find(x, 'reddit').queued);
+  await p.locator('[data-testid=hub-reddit] [data-testid=in-queue]').waitFor({ timeout: 10_000 });
+  assert.equal(await p.locator('[data-testid=detail]').count(), 0);
+  await p.locator('[data-testid=hub-search]').fill('');
+  await openSources(p, 'progress');
+  await p.locator('[data-testid=in-progress] [data-testid=row-reddit]').waitFor({ timeout: 10_000 });
+  // Back on Add More later: its page doesn't open again by itself.
+  await openSources(p, 'more');
+  assert.equal(await p.locator('[data-testid=detail]').count(), 0);
   assert.deepEqual(run!.errors, []);
 });

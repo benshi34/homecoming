@@ -12,7 +12,7 @@ import { DESKTOP, launch, type Running, type Sandbox, sandbox, sandboxEnv } from
 let sb: Sandbox;
 let run: Running;
 const PY = process.env.UMP_PYTHON || '/usr/local/bin/python3';
-const HOME = ['year', 'on-this-day', 'people', 'places', 'they-know', 'listening', 'movement', 'curiosity', 'journeys', 'watching', 'rhythms', 'groups', 'firsts', 'made', 'stream'];
+const HOME = ['core', 'year', 'on-this-day', 'people', 'places', 'they-know', 'listening', 'movement', 'curiosity', 'journeys', 'watching', 'rhythms', 'groups', 'firsts', 'made', 'stream'];
 
 async function start() {
   run = await launch(sandboxEnv(sb, { UMP_NO_AUTORUN: '1', UMP_TZ: 'UTC' }));

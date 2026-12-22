@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { act, clickAction, find, launch, readJson, type Running, type Sandbox, sandbox, sandboxEnv, selectSource, shot, snap, until } from './harness.ts';
+import { act, clickAction, find, launch, readJson, type Running, type Sandbox, sandbox, sandboxEnv, selectSource, shot, snap, until, openSources } from './harness.ts';
 
 let sb: Sandbox;
 let run: Running;
@@ -28,11 +28,15 @@ test('leads with Full Disk Access, and shows what it unlocks', async () => {
   assert.equal(find(s, 'imessage').blockedBy, 'fda');
   assert.equal(find(s, 'imessage').section, 'todo', 'waiting on it: to do, not needing you');
   assert.deepEqual([find(s, 'identity').section, !!find(s, 'identity').needsYou], ['todo', false], 'to do: nothing waits on it');
-  await run.page.locator('[data-testid=next]', { hasText: 'Full Disk Access' }).waitFor();
+  await run.page.locator('[data-testid=home-next]', { hasText: 'Full Disk Access' }).waitFor();
   await shot(run.page, 'first-run');
-  await run.page.locator('[data-testid=nav-todo]').click();
-  await run.page.locator('[data-group="Needs you now"] [data-testid=row-fda]').waitFor();
-  assert.match(await run.page.locator('[data-testid=row-fda]').innerText(), /Unlocks Messages/);
+  // One home: Setup Checks, in orange, with what it unlocks; In Progress has its fix on each row that waits on it, not the check again.
+  assert.match(await run.page.locator('[data-testid=nav-setup] .count.alert').innerText(), /^[1-9]/);
+  await openSources(run.page, 'progress');
+  await run.page.locator('[data-testid=in-progress] [data-testid=row-imessage] [data-testid=check-step] button[data-action=open-fda-settings]').waitFor();
+  assert.equal(await run.page.locator('[data-testid=in-progress] [data-testid=row-fda]').count(), 0, 'not listed here as well');
+  await run.page.locator('[data-testid=nav-setup]').click();
+  assert.match(await run.page.locator('[data-testid=setup-checks] [data-group="To do"] [data-testid=row-fda]').innerText(), /Unlocks Messages/);
 });
 
 test('identity comes pre-filled from the Mac, validates, saves, and re-labels what was read', async () => {

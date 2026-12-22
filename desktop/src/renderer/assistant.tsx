@@ -1,21 +1,20 @@
 // The Setup Assistant: one thing per page, like setting up a new Mac. Every page shows live status from the
 // same snapshot as the main window, so a step that finishes in the background turns green in place.
 // Two parts (progress.ts assistantSteps): setting up, which ends once this Mac is being read, and adding the iPhone and
-// your accounts, whenever you like (from its last page, or the Overview).
+// your accounts, whenever you like (from its last page, or Home).
 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { BY_ID } from '../shared/catalog.ts';
 import { type AskProvider, recommendedProvider } from '../shared/ask.ts';
 import { READ_ONLY_NOTE, READ_ONLY_OK } from '../shared/status.ts';
 import { count, waitRange } from '../shared/format.ts';
-import { accountChoices, assistantSteps, commonAccounts, defaultChosen, exportHandled, KEEP_GROUPS, LIBRARY_SOURCES, nextExportStep, type Part, partOf, progress, readyIn, recommended, STEP_GROUPS, type Step, stepIndex } from '../shared/progress.ts';
+import { accountChoices, assistantSteps, commonAccounts, defaultChosen, exportHandled, KEEP_GROUPS, LIBRARY_SOURCES, nextExportStep, type Part, partOf, type Phase, progress, readyIn, recommended, STEP_GROUPS, type Step, stepIndex } from '../shared/progress.ts';
 import type { Nav } from '../shared/lists.ts';
 import type { Action, FoundService, Snapshot, SourceView } from '../shared/types.ts';
 import { api } from './api.ts';
 import { Glyph, GlyphTile, SourceIcon } from './icons.tsx';
 import { AiAgreement, AiSettings } from './ai.tsx';
 import { Hub, type HubFilter } from './hub.tsx';
-import { Timeline } from './main_window.tsx';
 import { agentGate, AgentGateSheet, type Gate } from './agent_gate.tsx';
 import { AccountForm, AddServiceSheet, AgentButton, AgentOptIn, InboxButton, ContentsLines, evidenceLine, IdentityPicker, PasswordForm, PhoneParts, SkipForm, Steps, vt } from './parts.tsx';
 import { AiMark, animate, Banner, Button, Checkmark, Group, GroupRow, ProgressBar, reducedMotion, Sheet, Spinner, StatusGlyph, Toggle } from './ui.tsx';
@@ -256,7 +255,7 @@ function identity(ctx: Ctx): PageSpec {
   const locked = lockedHere(ctx);
   return {
     primary: { label: 'Continue', onClick: locked ? ctx.next : () => (document.getElementById('identity-step') as HTMLFormElement | null)?.requestSubmit() },
-    // Not now is fine: it's asked again at the top of To Do, and collecting doesn't wait for it.
+    // Not now is fine: it's asked again at the top of Add More, and collecting doesn't wait for it.
     secondary: ctx.v('identity').section !== 'done' && !locked ? <Button onClick={ctx.next} testAction="identity-later">Skip for Now</Button> : undefined,
     body: <IdentityPage ctx={ctx} />,
   };
@@ -315,7 +314,7 @@ function access(ctx: Ctx): PageSpec {
           )}
         </div>
         {!granted && view.steps && <Group title="How"><Steps view={view} /></Group>}
-        {missing && <div className="note"><Glyph name="info" size={13} /><span>You can go on without it: {unlocks.length ? unlocks.map((u) => u.name).join(', ') : 'those sources'} wait in To Do until it's on, and Full Disk Access in Setup Checks turns it on any time.</span></div>}
+        {missing && <div className="note"><Glyph name="info" size={13} /><span>You can go on without it: {unlocks.length ? unlocks.map((u) => u.name).join(', ') : 'those sources'} wait in Sources' In Progress until it's on, and Full Disk Access in Setup Checks turns it on any time.</span></div>}
       </>
     ),
   };
@@ -497,7 +496,7 @@ function IphonePage({ ctx }: { ctx: Ctx }) {
       {view.section === 'done' && <PhoneParts view={view} />}
       {view.section === 'working' && view.notes?.map((n) => <div key={n} className="note"><Glyph name="info" size={13} /><span>{n}</span></div>)}
       {view.section === 'working' && <div className="note"><Glyph name="info" size={13} /><span>This keeps going in the background. Continue whenever you like.</span></div>}
-      {/* Later is set aside (it comes back in To Do); no iPhone at all is said once, for its checks too. */}
+      {/* Later is set aside (it comes back in Add More); no iPhone at all is said once, for its checks too. */}
       {act && view.section !== 'done' && <div style={{ display: 'flex', justifyContent: 'center', gap: 14, marginTop: 12 }}>
         <Button kind="plain" onClick={() => void api.action('iphone_backup', 'skip', { reason: 'Not now' }).then(ctx.next)} testAction="iphone-later" disabled={locked} title={lockTitle(locked)}>Back Up Later</Button>
         <Button kind="plain" onClick={() => void api.action('iphone_backup', 'skip', { reason: 'No iPhone' }).then(ctx.next)} testAction="iphone-none" disabled={locked} title={lockTitle(locked)}>I Don't Have an iPhone</Button>
@@ -611,7 +610,7 @@ function exportsList(ctx: Ctx): PageSpec {
   return {
     primary: left.length ? { label: `${claude.length ? 'One by One: ' : 'Start with '}${ctx.v(left[0]).name}`, onClick: () => ctx.jump(`export:${left[0]}`), quiet: claude.length > 0 }
       : { label: 'Continue', onClick: () => ctx.jump(nextExportStep(ctx.steps, ctx.snap.sources)) },
-    // The rest can wait: they stay in To Do, not started, and the setup goes on.
+    // The rest can wait: they stay in Add More, not started, and the setup goes on.
     secondary: left.length ? <Button onClick={after} testAction="exports-later">Do the Rest Later</Button> : undefined,
     body: (
       <>
@@ -893,7 +892,7 @@ function ai(ctx: Ctx): PageSpec {
 }
 
 // The end of setting up: this Mac is in your library, or on its way, which is enough to explore and ask questions of.
-// The iPhone and your accounts can come whenever you like: on from here, or from the Overview.
+// The iPhone and your accounts can come whenever you like: on from here, or from Home.
 function done(ctx: Ctx): PageSpec {
   const mac = ctx.snap.sources.filter((s) => s.group === 'mac' && s.section !== 'unavailable');
   const read = mac.filter((s) => s.section === 'done');
@@ -913,7 +912,7 @@ function done(ctx: Ctx): PageSpec {
       <>
         <Hero icon={<Checkmark size={72} />} title={read.length ? 'Your Mac is in your library' : 'That\'s the setup done'}>{what}</Hero>
         <Group title="Whenever you like" testId="done-later"
-          footer="Add iPhone and Accounts goes through them one at a time. They're in To Do as well, and the Overview offers them until you've been through them.">
+          footer="Add iPhone and Accounts goes through them one at a time. They're in Sources' Add More as well, and Home offers them until you've been through them.">
           <GroupRow icon={<SourceIcon id="iphone_backup" size={26} />} title="Your iPhone" subtitle="Messages, WhatsApp, Health and dozens of apps, from a backup of it on this Mac." />
           <GroupRow icon={<GlyphTile glyph="tray" color="blue" size={26} />} title="Your accounts"
             subtitle="Google, Instagram, Spotify and the rest each send you a copy of your data, an hour to 30 days after you ask." />
@@ -931,23 +930,24 @@ function added(ctx: Ctx): PageSpec {
   const free = ctx.snap.sources.filter((v) => !v.blockedBy && !v.optional);
   const needs = free.filter((v) => v.needsYou);
   const todo = free.filter((v) => !v.needsYou && v.section === 'todo');
-  // Sources not started are in To Do; the checks left, in Setup Checks (and who you are, in Your Setup).
+  // Sources that need you, or not started, are in Sources; the checks left, in Setup Checks (and who you are, in General).
+  const stuck = needs.filter((v) => v.group !== 'setup');
   const notStarted = todo.filter((v) => v.group !== 'setup');
-  const checks = todo.filter((v) => v.group === 'setup' && v.id !== 'identity');
+  const checks = [...needs, ...todo].filter((v) => v.group === 'setup' && v.id !== 'identity');
   // Set aside with Not now: not done either, so it isn't "all set".
   const aside = ctx.snap.sources.filter((v) => v.deferred);
   const left = [...needs, ...todo, ...aside];
   return {
-    primary: { label: 'Open Overview', onClick: () => ctx.onFinish(undefined, { more: true }) },
+    primary: { label: 'Open Home', onClick: () => ctx.onFinish(undefined, { more: true }) },
     wide: false,
     body: (
       <>
         <Hero icon={<Checkmark size={72} />} title={left.length ? 'That\'s everything for now' : 'You\'re all set for now'}>
           {`The app keeps going on its own: it ${and([ctx.snap.settings.autoRefresh ? 'reads this Mac every day' : '', ctx.snap.settings.watchDownloads ? 'imports each export as it lands in Downloads' : '',
             'lets you know when one should be ready'].filter(Boolean))}.`}
-          {needs.length ? ` ${needs.length === 1 ? 'One thing needs' : `${needs.length} things need`} you: they're at the top of To Do.` : ''}
-          {notStarted.length ? ` ${notStarted.length === 1 ? 'One source hasn\'t' : `${notStarted.length} sources haven't`} started yet: ${notStarted.length === 1 ? 'it\'s' : 'they\'re'} in To Do.` : ''}
-          {aside.length ? ` ${aside.length === 1 ? 'One is' : `${aside.length} are`} set aside for now, under Optional in To Do.` : ''}
+          {stuck.length ? ` ${stuck.length === 1 ? 'One source needs you: it\'s' : `${stuck.length} sources need you: they're`} at the top of Sources' In Progress.` : ''}
+          {notStarted.length ? ` ${notStarted.length === 1 ? 'One source hasn\'t' : `${notStarted.length} sources haven't`} started yet: ${notStarted.length === 1 ? 'it\'s' : 'they\'re'} in Sources.` : ''}
+          {aside.length ? ` ${aside.length === 1 ? 'One is' : `${aside.length} are`} set aside for now, under Optional in Add More.` : ''}
           {checks.length ? ` ${checks.length === 1 ? 'One check is' : `${checks.length} checks are`} left in Setup Checks.` : ''}
         </Hero>
         <Group title={`${Math.round(prog.percent * 100)}% collected · ${prog.collected} of ${prog.applicable} sources`}><Timeline phases={prog.phases} /></Group>
@@ -964,4 +964,23 @@ function added(ctx: Ctx): PageSpec {
       </>
     ),
   };
+}
+
+// How far along each part of bringing your data home is: a mark, its name and a bar each.
+function Timeline({ phases }: { phases: Phase[] }) {
+  return (
+    <div className="group-box timeline" data-testid="timeline">
+      {phases.map((p) => (
+        <div key={p.id} className={`tl-item ${p.status}`} data-testid={`phase-${p.id}`} data-status={p.status}>
+          <div className="tl-mark">{p.status === 'done' ? <Checkmark size={20} /> : <div className={`ring-dot ${p.status === 'active' ? 'active' : ''}`} style={p.status === 'skipped' ? { opacity: 0.4 } : undefined} />}</div>
+          <div className="tl-main">
+            <div className="tl-title">{p.title}</div>
+            <div className="tl-detail">{p.detail}</div>
+          </div>
+          {p.total > 0 && <div className="tl-bar"><ProgressBar value={p.done / p.total} small /></div>}
+          <div className="tl-count">{p.total ? `${p.done} of ${p.total}` : '—'}</div>
+        </div>
+      ))}
+    </div>
+  );
 }
