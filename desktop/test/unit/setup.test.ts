@@ -65,7 +65,7 @@ test('Do It for Me follows the AI picked: Claude Code with claude.ai can, Codex 
   assert.match(agentProvider('codex', providerLabel('codex')).why!, /^Do It for Me doesn't work with Codex \(your ChatGPT account\) yet: it's coming soon\./);
   const key = agentProvider('anthropic', providerLabel('anthropic'));
   assert.deepEqual([key.ok, key.fix, key.soon], [false, 'provider', undefined], 'not promised: Claude in Chrome needs a claude.ai account');
-  assert.match(key.why!, /with an API key, Claude Code can't work in your browser/);
+  assert.match(key.why!, /claude.ai account, not an API key/);
   assert.equal(notYetTitle(key), 'Do It for Me needs your claude.ai account');
 });
 

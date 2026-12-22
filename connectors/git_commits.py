@@ -6,7 +6,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from common import HOME, Writer, cloud_only, git_bin
+from common import HOME, Writer, cloud_only, git_bin, left_out
 from identity import ME, is_me_email, is_me_name
 
 AVENUE = ("Local: find .git dirs under ~/Documents, ~/Desktop, iCloud Drive and code folders (~/Developer, ~/Code, "
@@ -36,6 +36,14 @@ def repos():
         for dp, dns, fns in os.walk(root):
             if ".git" in dns or ".git" in fns:
                 yield Path(dp)
+            for d in dns:  # folders not looked into for repositories, each rule a line for each root
+                if d in SKIP:
+                    left_out("skipped_folder_name", root, detail=d, tally=True)
+                elif d.startswith("."):
+                    if d != ".git":
+                        left_out("hidden_folder", root, tally=True)
+                elif len(Path(dp, d).relative_to(root).parts) > 4:
+                    left_out("folder_too_deep", root, detail="more than four folders down", tally=True)
             dns[:] = [d for d in dns if d not in SKIP and not d.startswith(".") and len(Path(dp, d).relative_to(root).parts) <= 4]
 
 
@@ -53,22 +61,35 @@ def main():
     # A worktree or another clone of a repository repeats its history: each commit is kept once, under the first
     # path it's read from, and an earlier run's copies under the other paths go.
     seen = set()
-    with Writer("git_commits", AVENUE, forget=lambda old: str(old.get("id")).rsplit(":", 1)[-1] in seen) as w:
+
+    def forget(old):
+        if str(old.get("id")).rsplit(":", 1)[-1] in seen:
+            if not w.has(old.get("id")):  # an earlier run's copy of a commit, under another clone's or worktree's name
+                w.left_out("same_as_another", old.get("thread") or "an earlier run's copy", detail="kept by an earlier run", tally=True)
+            return True
+        return False
+    with Writer("git_commits", AVENUE, forget=forget) as w:
         if not git:  # no git to read them with (and the stub would ask to install the developer tools)
             w.notes["no_git"] = 1
+            w.left_out("no_git_to_read_with", "every repository")
             return
         for repo in sorted(set(repos())):
             if history_in_icloud_only(repo):  # its commits from an earlier run carry over
                 w.notes["in_icloud_only"] = w.notes.get("in_icloud_only", 0) + 1
+                w.left_out("history_only_in_the_cloud", repo)
                 continue
             fmt = SEP.join(["%H", "%aI", "%an", "%ae", "%s", "%b"]) + "\x1e"
             # In UTF-8 whatever the person's git config asks for (i18n.logOutputEncoding), and a byte that isn't
             # replaced rather than stopping every repository's read.
             try:
-                out = subprocess.run([git, "-C", str(repo), "-c", "i18n.logOutputEncoding=UTF-8", "log", "--all", f"--format={fmt}"],
-                                     capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120).stdout
+                log = subprocess.run([git, "-C", str(repo), "-c", "i18n.logOutputEncoding=UTF-8", "log", "--all", f"--format={fmt}"],
+                                     capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+                out = log.stdout
             except subprocess.TimeoutExpired:
+                w.left_out("took_too_long", repo, detail="git log, two minutes")
                 continue
+            if log.returncode and not out.strip():  # not a repository git can read (a broken one, another user's)
+                w.left_out("could_not_be_read", repo, detail=f"git log failed ({log.returncode})")
             remote = subprocess.run([git, "-C", str(repo), "config", "--get", "remote.origin.url"],
                                     capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip() or None
             for chunk in out.split("\x1e"):
@@ -79,6 +100,7 @@ def main():
                 me = mine(name, email)
                 rid = f"{repo.name}:{h}"
                 if w.has(rid) or h in seen:
+                    w.left_out("same_as_another", repo, detail="a commit already read from another clone or worktree", tally=True)
                     continue
                 seen.add(h)
                 w.add(id=rid, kind="commit", ts=ts, author="me" if me else (name or email), is_me=me, thread=str(repo),

@@ -3,7 +3,7 @@
 The library and the highlights are two databases in the Books app's container, joined by the book's asset id. Books
 syncs them through iCloud, so the Mac's copy has what you read on the iPhone too."""
 
-from common import LIB, Writer, columns, connect, from_apple, snapshot_sqlite, tables
+from common import LIB, Writer, columns, connect, from_apple, left_out, snapshot_sqlite, tables
 
 DOCS = LIB / "Containers/com.apple.iBooksX/Data/Documents"
 AVENUE = ("Local SQLite: ~/Library/Containers/com.apple.iBooksX/Data/Documents/BKLibrary/BKLibrary-*.sqlite "
@@ -18,6 +18,8 @@ AVENUE = ("Local SQLite: ~/Library/Containers/com.apple.iBooksX/Data/Documents/B
 def newest(folder, pattern):
     """The database in folder (Books names it with a schema version), the newest if there are several."""
     found = sorted(folder.glob(pattern), key=lambda p: p.stat().st_mtime)
+    for p in found[:-1]:
+        left_out("older_copy_not_read", p, bytes=p.stat().st_size)
     return found[-1] if found else None
 
 
@@ -44,6 +46,7 @@ def main():
                     "ZLASTOPENDATE", "ZCREATIONDATE", "ZPURCHASEDATE", "ZISSAMPLE", "ZPAGECOUNT", "ZCONTENTTYPE")
             for r in con.execute(select(con, "ZBKLIBRARYASSET", want)):
                 if not r["ZASSETID"]:
+                    w.left_out("row_without_id", "ZBKLIBRARYASSET", tally=True)
                     continue
                 books[r["ZASSETID"]] = r
                 title, by = r["ZTITLE"], f" by {r['ZAUTHOR']}" if r["ZAUTHOR"] else ""
@@ -78,6 +81,7 @@ def main():
                 quote, note = (r["ZANNOTATIONSELECTEDTEXT"] or "").strip(), (r["ZANNOTATIONNOTE"] or "").strip()
                 if not (quote or note):  # a bookmark or the place you're up to: no text
                     w.notes["bookmarks_and_places"] = w.notes.get("bookmarks_and_places", 0) + 1
+                    w.left_out("bookmark_without_words", "ZAEANNOTATION", tally=True)
                     continue
                 book = books.get(r["ZANNOTATIONASSETID"])
                 title = book["ZTITLE"] if book else None

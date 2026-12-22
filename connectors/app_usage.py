@@ -81,6 +81,8 @@ def main():
                 bid, t = r.get(6), r.get(4)
                 if isinstance(bid, str) and isinstance(t, float):
                     events[dev].append((t, r.get(3) == 1, bid))
+                else:  # an entry that doesn't say which app, or when
+                    w.left_out("entry_without_app_or_time", f"App.InFocus:{dev}", tally=True)
         sessions = {}  # id -> (device, day, app, seconds); seeded with earlier runs so day totals survive retention
         if w.path.exists():
             for line in w.path.open(encoding="utf-8", errors="replace"):
@@ -91,6 +93,8 @@ def main():
                 except (ValueError, KeyError, TypeError, AttributeError):  # a line cut short, or one without its time
                     continue
         for dev, evs in events.items():
+            if len(evs) > len(set(evs)):  # the same moment written twice (in two of the stream's files)
+                w.left_out("same_as_another", f"App.InFocus:{dev}", rows=len(evs) - len(set(evs)))
             evs = sorted(set(evs))
             device = devs.get(dev, dev)
             open_app = None
@@ -99,6 +103,12 @@ def main():
                     start, obid = open_app
                     secs = min(t, start + MAX_SESSION) - start
                     open_app = None
+                    if secs < 2:
+                        w.left_out("in_focus_under_two_seconds", f"App.InFocus:{dev}", tally=True)
+                    elif obid.startswith(SYSTEM):  # the lock screen, the Dock, a password prompt: not an app you used
+                        w.left_out("system_screen_not_an_app", f"App.InFocus:{dev}", detail=obid, tally=True)
+                    elif t > start + MAX_SESSION and t != float("inf"):  # kept, as three hours: left open, more likely than used
+                        w.left_out("session_cut_to_three_hours", f"App.InFocus:{dev}", cut=True, detail=obid, tally=True)
                     if secs >= 2 and not obid.startswith(SYSTEM):
                         name = app_name(obid, names)
                         ts = from_apple(start)
@@ -127,16 +137,19 @@ def main():
                 r = segb.decode(buf)
                 title, artist, album, bid = r.get(4), r.get(5), r.get(8), r.get(15)
                 if r.get(3) != 1 or not isinstance(title, str) or not title:
+                    w.left_out("not_playing" if r.get(3) != 1 else "playing_without_a_title", f"Media.NowPlaying:{dev}", tally=True)
                     continue
                 ts = r[2] if isinstance(r.get(2), float) else ts
                 key = (dev, title, artist)
                 if key in last and ts - last[key] < 600:
+                    w.left_out("same_as_another", f"Media.NowPlaying:{dev}", detail="same track still playing", tally=True)
                     continue  # same track still playing
                 last[key] = ts
                 device = devs.get(dev, dev)
                 app = app_name(bid, names) if isinstance(bid, str) else None
                 nid = f"np:{dev}:{ts:.0f}:" + hashlib.sha1(f"{title}|{artist}".encode()).hexdigest()[:8]
                 if w.has(nid):
+                    w.left_out("same_as_another", f"Media.NowPlaying:{dev}", detail="same track at the same second", tally=True)
                     continue
                 w.add(id=nid, kind="media", ts=from_apple(ts), author="me", is_me=True,
                       thread=device, thread_name=device, title=title,

@@ -681,7 +681,7 @@ export function Detail({ snap, view, onActed, onExplore }: { snap: Snapshot; vie
         <SourceIcon id={view.id} group={view.group} size={52} />
         <div style={{ flex: 1, minWidth: 0 }}>
           <h2>{view.name}{view.tag && <span className="tag">{view.tag}</span>}</h2>
-          <p className="blurb">{view.blurb}</p>
+          {view.blurb && <p className="blurb">{view.blurb}</p>}
         </div>
       </div>
 

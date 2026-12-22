@@ -14,7 +14,7 @@ import sqlite3
 from collections import Counter
 from pathlib import Path
 
-from common import CORPUS, LIB, Writer, columns, connect, from_apple, phone, select, snapshot_sqlite, tables
+from common import CORPUS, LIB, Writer, columns, connect, from_apple, left_out, phone, select, snapshot_sqlite, tables
 from contacts import Resolver
 
 AVENUE = ("Local SQLite: ~/Library/Messages/chat.db (synced from iPhone via iCloud Messages), plus "
@@ -211,7 +211,10 @@ def messages(con, names, copy):
 
     for r in con.execute(f"select ROWID, guid, text, handle_id, is_from_me, date, {more} from message order by date"):
         info = summary_info(r["message_summary_info"])
-        text = body(r["text"] or decode_attributed_body(r["attributedBody"]))
+        said = r["text"] or decode_attributed_body(r["attributedBody"])
+        if said is None and r["attributedBody"]:  # a body only in the blob, and the blob isn't one this reads
+            left_out("could_not_be_read", r["guid"], cut=True, detail="the message's words (attributedBody)", bytes=len(r["attributedBody"]))
+        text = body(said)
         atts = attachments.get(r["ROWID"], [])
         home, recovered = msg_chat.get(r["ROWID"]), None
         if home is None and r["ROWID"] in adopted:
@@ -221,6 +224,9 @@ def messages(con, names, copy):
         unsent = (from_apple(r["date_retracted"]) or from_apple(r["date_edited"]) or True
                   if not text and not atts and (unsent_parts or r["date_retracted"]) else None)
         edits = [] if unsent else versions(info)
+        ec = info.get("ec") if isinstance(info.get("ec"), dict) else {}
+        if any(str(p) in {str(x) for x in unsent_parts} for p in ec):  # what an unsent part said before, still in the database
+            left_out("unsent_words_not_kept", r["guid"], cut=True, tally=True, detail=f"{copy} copy")
         text = "[unsent message]" if unsent else text or "\n".join(v[-1][1] for v in edits)  # edited: its last version
         if atts:
             text = (text + "\n" if text else "") + "\n".join(
@@ -232,6 +238,7 @@ def messages(con, names, copy):
         if not text and (r["item_type"] or 0) != 0:
             event = system_event(r, handles, names)
             if not event:
+                left_out("chat_event_without_words", r["guid"], detail=f"{copy} copy")
                 continue
             chat = chats.get(home, {})
             me = bool(r["is_from_me"])
@@ -372,6 +379,9 @@ def main():
 
         def put(rec, how=None):
             w.add(**rec)
+            for a in rec["meta"].get("attachments") or ():  # named in the message; the file itself isn't read
+                w.left_out("attachment_named_not_read", "attachment", cut=True, tally=True, bytes=a.get("bytes") or 0,
+                           detail=(a.get("mime") or "unknown type").split("/")[0])
             how = how or rec["meta"].get("chat_recovered")
             if how:
                 chats[how] += 1
@@ -393,8 +403,13 @@ def main():
                         if rec.get("thread") and not lost:  # the Mac's copy knows the chat the phone's has lost
                             held.pop(rec["id"])
                             put(rec, "mac")
+                            w.left_out("same_as_another", "message, iphone copy", tally=True, detail="the Mac's copy knows its chat: that one is kept")
+                        else:
+                            w.left_out("same_as_another", f"message, {copy} copy", tally=True, detail="the iPhone's copy is kept")
                         continue
                     if w.has(rec["id"]):
+                        w.left_out("same_as_another", f"message, {copy} copy", tally=True,
+                                   detail="the iPhone's copy is kept" if copy == "mac" else "same id twice")
                         continue
                     if copy == "iphone" and lost:
                         held[rec["id"]] = rec
@@ -404,6 +419,7 @@ def main():
             except sqlite3.DatabaseError as e:
                 print(f"[imessage] the {copy} copy can't be read ({e}); the other is read all the same")
                 w.notes.setdefault("unreadable", []).append(copy)
+                w.left_out("could_not_be_read", db, detail=f"{copy} copy, from where it broke: {type(e).__name__}")
             finally:
                 con.close()
             print(f"[imessage] {added:,} messages from the {copy} copy")

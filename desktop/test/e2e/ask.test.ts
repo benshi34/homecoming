@@ -37,7 +37,7 @@ before(async () => {
   photo = rowid("source = 'photos'");
   env = sandboxEnv(sb, {
     UMP_NO_AUTORUN: '1', UMP_ASK_ANTHROPIC_KEY: 'sk-ant-test',
-    UMP_CLAUDE_CMD: path.join(DESKTOP, 'test/fakes/fake_claude.py'), FAKE_CLAUDE_PLAN: path.join(sb.root, 'claude-plan.json'),
+    UMP_CLAUDE_CMD: path.join(DESKTOP, 'test/fakes/fake_claude.py'), FAKE_CLAUDE_PLAN: path.join(sb.root, 'claude-plan.json'), FAKE_CLAUDE_LOG: path.join(sb.root, 'claude.json'),
     UMP_CODEX_CMD: path.join(DESKTOP, 'test/fakes/fake_codex.py'), FAKE_CODEX_PLAN: path.join(sb.root, 'codex-plan.json'),
   });
   run = await launch(env);
@@ -58,7 +58,7 @@ test('Ask starts empty, and says the default (Claude Code) needs its data settin
   await p.locator('[data-testid=nav-ask]').click();
   // AI is agreed to once, here or on the AI page, before anything goes to one, with the agents to pick from under it.
   await p.locator('[data-testid=ai-agreement]').waitFor();
-  assert.equal(await p.locator('[data-testid=ask-ai-gate] [data-testid^=ai-provider-]').count(), 5);
+  assert.equal(await p.locator('[data-testid=ask-ai-gate] [data-testid^=ai-provider-]').count(), 5, 'Claude Code two ways and Codex three');
   await p.locator('[data-testid=ask-ai-gate] [data-testid=ai-provider-claude-code].selected').waitFor();
   await look('ask-ai-agreement');
   await p.locator('button[data-action=ai-on]').click();
@@ -71,7 +71,7 @@ test('Codex on a local model answers with no confirmation, shows its lookups, an
   const p = run.page;
   await p.locator('[data-testid=ask-provider]').click();
   const sheet = p.locator('[data-testid=ask-provider-sheet]');
-  assert.equal(await sheet.locator('h2').innerText(), 'Who does the work', 'the same name as on AI Settings');
+  assert.equal(await sheet.locator('h2').innerText(), 'Your assistant', 'the same name as on AI Settings');
   await p.locator('[data-testid=provider-local]').click();
   // Everything AI does uses it: Do It for Me isn't there with Codex yet, and it says so.
   await p.locator('[data-testid=agent-not-yet]', { hasText: /doesn't work with Codex harness \(a model on this Mac\) yet: it's coming soon/ }).waitFor();
@@ -483,3 +483,4 @@ test('conversations are there after a restart', async () => {
   assert.equal(await p.locator('[data-testid=ask-row]').count(), 2);
   assert.deepEqual(run.errors, []);
 });
+

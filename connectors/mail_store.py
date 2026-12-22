@@ -11,9 +11,9 @@ import json
 import sqlite3
 import zlib
 
-from email_parse import parse
+from email_parse import EMPTIED, parse, unrecorded
 
-LEFT_OUT = "X-Homecoming-Left-Out"  # on a part whose contents were taken out: how many bytes it held
+LEFT_OUT = EMPTIED  # on a part whose contents were taken out: how many bytes it held (parse counts them as cut)
 SMALL = 2048  # a part this small is kept as it is
 
 
@@ -36,7 +36,7 @@ def slim(raw):
         if not cut:
             return raw
         out = msg.as_bytes()
-        return out if len(out) < len(raw) and parse(out) == parse(raw) else raw
+        return out if len(out) < len(raw) and parse(out, record=unrecorded) == parse(raw, record=unrecorded) else raw
     except Exception:  # noqa: BLE001 - a message Python can't take apart is kept whole
         return raw
 
@@ -68,7 +68,7 @@ class Store:
         raw = slim(raw)
         if mid is None:
             try:
-                mid = parse(raw)["id"]
+                mid = parse(raw, record=unrecorded)["id"]
             except Exception:  # noqa: BLE001 - kept all the same; counted unreadable when records are written
                 mid = None
         self.con.execute("insert or replace into messages (key, mid, facts, raw, gone) values (?, ?, ?, ?, 0)",

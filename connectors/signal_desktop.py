@@ -152,9 +152,11 @@ def main():
             con = open_db()
         except SignalError as e:
             w.notes["not_read"] = str(e)
+            w.left_out("could_not_be_read", DB, detail=str(e))
             return
-        except (OSError, sqlite3.Error):
+        except (OSError, sqlite3.Error) as e:
             w.notes["not_read"] = "unreadable"
+            w.left_out("could_not_be_read", DB, detail=type(e).__name__)
             return
         me = None
         for r in con.execute("select json from items where id = 'uuid_id'"):
@@ -180,16 +182,30 @@ def main():
             for a in con.execute("select messageId, fileName, contentType from message_attachments "
                                  "where attachmentType = 'attachment' and editHistoryIndex = -1 order by orderInMessage"):
                 files.setdefault(a["messageId"], []).append(a)
+            # The rest of that table: link previews, quoted messages' thumbnails, stickers, contact cards' pictures, a long
+            # message's overflow (attachmentType), and the attachments of a message's earlier versions (editHistoryIndex).
+            for kind, n in con.execute("select case when attachmentType != 'attachment' then attachmentType else 'of an earlier version' end, "
+                                       "count(*) from message_attachments where not (attachmentType = 'attachment' and editHistoryIndex = -1) "
+                                       "group by 1"):
+                w.left_out("attachment_row_not_kept", "message_attachments", detail=kind or "none", rows=n)
 
         skipped = {}
         for r in con.execute("select id, conversationId, type, body, sent_at, sourceServiceId, json, isViewOnce, isErased "
                              "from messages order by sent_at"):
             if r["type"] not in MESSAGES:
                 skipped[r["type"] or "none"] = skipped.get(r["type"] or "none", 0) + 1
+                w.left_out("not_a_message", "messages", tally=True, detail=r["type"] or "none")
                 continue
             if w.has(r["id"]):
+                w.left_out("same_as_another", "messages", tally=True, detail="same id twice")
                 continue
             j = json.loads(r["json"] or "{}")
+            for a in files.get(r["id"], []):  # named in the message; the file itself (encrypted on disk) isn't read
+                w.left_out("attachment_named_not_read", "message_attachments", cut=True, tally=True,
+                           detail=(a["contentType"] or "unknown type").split("/")[0])
+            if isinstance(j.get("editHistory"), list) and len(j["editHistory"]) > 1:  # an edited message: how many edits is kept, not what it said before
+                w.left_out("earlier_versions_not_kept", r["id"], cut=True,
+                           chars=sum(len(e.get("body") or "") for e in j["editHistory"][1:] if isinstance(e, dict)))
             chat = chats.get(r["conversationId"]) or {"group": False, "name": None, "people": []}
             mine = r["type"] == "outgoing"
             author = "me" if mine else person.get(r["sourceServiceId"]) or (None if chat["group"] else chat["name"]) or "someone"
@@ -226,6 +242,7 @@ def main():
             for c in con.execute("select callId, peerId, ringerId, mode, type, direction, status, timestamp, endedTimestamp from callsHistory"):
                 rid = f"call:{c['callId']}"
                 if w.has(rid):
+                    w.left_out("same_as_another", "callsHistory", tally=True, detail="same call id twice")
                     continue
                 cid = by_group.get(c["peerId"]) or by_person.get(c["peerId"])
                 chat = chats.get(cid) or {"group": c["mode"] == "Group", "name": None, "people": []}

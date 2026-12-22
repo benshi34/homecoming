@@ -156,6 +156,9 @@ def unpacked_dir():
 def entries():
     out = []
     LEFT_OUT.clear()
+    _ASIDE.clear()
+    _UNREAD.clear()
+    _DOCS_READ.clear()
     if not IMPORTS.exists():
         return out
     tars = set()
@@ -167,8 +170,14 @@ def entries():
         for info in z.infolist():
             name = member_name(info)
             if name.endswith("/") or junk_member(name) or not safe_member(name):
+                if not name.endswith("/") and junk_member(name):
+                    aside(reason="system_file", what=origin, tally=True, bytes=info.file_size)
+                elif not name.endswith("/"):
+                    aside(reason="name_points_outside_the_export", what=f"{origin}: {prefix}{name}", bytes=info.file_size)
                 continue
             if z.getinfo(info.filename) is not info:  # the same name twice: the last one, as unzipping leaves it
+                aside(reason="same_as_another", what=origin, tally=True, detail="the same name twice in a zip: the last is read",
+                      bytes=info.file_size)
                 continue
             why = zip_problem(info) or (looks_like_bomb(info) and f"unpacks to {info.file_size / 1e9:,.0f} GB from "
                                         f"{info.compress_size / 1e6:,.1f} MB, which only a zip bomb does")
@@ -209,6 +218,12 @@ def entries():
                             return
                         if m.isfile() and safe_member(m.name) and not junk_member(m.name):
                             members.append(m)
+                        elif m.isfile() and junk_member(m.name):
+                            aside(reason="system_file", what=origin, tally=True, bytes=m.size)
+                        elif m.isfile():
+                            aside(reason="name_points_outside_the_export", what=f"{origin}: {m.name}", bytes=m.size)
+                        elif not m.isdir():  # a link or a device: never unpacked
+                            aside(reason="link_not_followed", what=f"{origin}: {m.name}")
                     unpacked_dir().mkdir(parents=True, exist_ok=True)
                     need = sum(m.size for m in members)
                     if shutil.disk_usage(unpacked_dir()).free < need + (1 << 30):
@@ -239,6 +254,10 @@ def entries():
         # A link in an export folder could pull in any file on this Mac (~/.ssh/...): only real files count.
         # (rglob doesn't descend into linked folders.)
         if p.is_symlink() or not p.is_file() or p.name.startswith("."):
+            if p.is_symlink():
+                aside(reason="link_not_followed", what=p.relative_to(IMPORTS))
+            elif p.is_file():  # a hidden file (.DS_Store, a file a browser is still writing)
+                aside(reason="hidden_file", what=p.relative_to(IMPORTS).parts[0], tally=True, bytes=p.stat().st_size)
             continue
         rel = p.relative_to(IMPORTS)
         if any(PARTIAL.search(x) for x in rel.parts[:2]):  # copied in while a browser was still downloading it
@@ -270,6 +289,18 @@ def entries():
 def left_out(origin, path, size, why):
     """An archive's file (path) or the whole archive (no path) that entries() leaves out, and why, for the message and the ledger."""
     LEFT_OUT.append({"origin": origin, "path": path, "bytes": size, "why": why})
+    reason = "packed_in_a_way_that_cant_be_read"
+    if why == "still downloading":
+        reason = "still_downloading"
+    elif why == "locked with a password":
+        reason = "locked_with_a_password"
+    elif "bomb" in why:
+        reason = "looks_like_a_zip_bomb"
+    elif why.startswith("a zip inside zips"):
+        reason = "zip_inside_too_many_zips"
+    elif why.startswith("needs "):
+        reason = "no_room_to_unpack"
+    aside(reason, f"{origin}: {path}" if path else origin, bytes=size, detail=why)
 
 
 def cut_short(what, x):
@@ -277,6 +308,46 @@ def cut_short(what, x):
     The rest of the export is read; this part once it's downloaded again."""
     print(f"[imports] {what} can't be opened ({type(x).__name__}: {str(x)[:120]}), a download cut short? "
           f"Left out until it's downloaded again")
+    aside(reason="could_not_be_opened", what=what, detail=type(x).__name__)
+
+
+# What's left out where no Writer is in hand (an archive entries() can't open, a file no parser reads, a photo that
+# can't be copied): kept here as it's found, and written to corpus/left_out/imports.jsonl by unclaimed_ledger.
+_ASIDE = []
+_UNREAD = {}  # (export, path) -> the error's name, for each file a reader failed on this run
+_DOCS_READ = set()  # (export, path) of the files other_documents read (it doesn't add them to `used`)
+
+
+def aside(reason, what, **how):
+    """Record something left out of no one source (LeftOut.add's arguments): it goes to "imports"."""
+    _ASIDE.append((reason, str(what), how))
+
+
+def lost(w, reason, what, **how):
+    """w.left_out(reason, what, ...): something a reader leaves out of w's source, or cuts short (cut=True). (A stand-in
+    for a Writer, as the tests have, may keep no such record.)"""
+    record = getattr(w, "left_out", None)
+    if record:
+        record(reason, what, **how)
+
+
+def clip(w, text, limit, what, **how):
+    """text[:limit], recording how many characters that cut off w's record `what`, when it cut any."""
+    if isinstance(text, str) and len(text) > limit:
+        lost(w, reason="text_cut", what=what, cut=True, chars=len(text) - limit, **how)
+    return text[:limit]
+
+
+def current(w):
+    """w, made the Writer being written now: what a helper in another file records without a Writer in hand
+    (common.left_out: a mailbox's lines before its first message, a PDF's pages not read) goes to the one opened last,
+    and with many open at once here that needn't be the one the file being read is for."""
+    return common.make_current(w)
+
+
+def entry_name(e):
+    """An entry by its export and its path in it, for the record of what was left out."""
+    return e.path if not e.origin or e.path == e.origin or e.path.startswith(e.origin + "/") else f"{e.origin}: {e.path}"
 
 
 def iso(d):
@@ -471,6 +542,9 @@ def chatgpt(data, w):
                     if yours else content.get("model_set_context")
                 if isinstance(text, str) and text.strip():
                     key = ("instructions:" if yours else "memory:") + rid(text)
+                    if key in hidden:
+                        lost(w, reason="same_as_another", what="conversations.json", tally=True,
+                             detail="custom instructions or memory, at the start of every chat: kept once")
                     if key not in hidden or (ts or "~") < (hidden[key]["ts"] or "~"):
                         hidden[key] = dict(id=key, kind="note", ts=ts, author="me" if yours else "chatgpt", is_me=yours,
                                            title="ChatGPT custom instructions" if yours else "What ChatGPT remembered", text=text,
@@ -478,10 +552,17 @@ def chatgpt(data, w):
                 continue
             if meta.get("is_visually_hidden_from_conversation") or ct in CHATGPT_THINKING or role not in ("user", "assistant", "tool") or \
                     role == "tool" and ct not in CHATGPT_TOOL_SHOWN:
+                lost(w, reason="turn_not_shown_in_the_chat", what="conversations.json", tally=True,
+                     detail="hidden from the conversation" if meta.get("is_visually_hidden_from_conversation") else "the model's thinking"
+                     if ct in CHATGPT_THINKING else f"a tool's {ct or 'turn'}" if role == "tool" else f"a {role or 'nameless'} turn")
                 continue
             text = chatgpt_text(content, meta)
             key = m.get("id") or k
             if not text.strip() or w.has(key):
+                if text.strip():
+                    lost(w, reason="same_as_another", what="conversations.json", tally=True)
+                else:
+                    lost(w, reason="turn_without_words", what="conversations.json", tally=True, detail=str(ct))
                 continue
             w.add(id=key, kind="ai_turn", ts=ts, author="me" if role == "user" else "chatgpt", is_me=role == "user",
                   thread=c.get("id") or c.get("conversation_id"), thread_name=c.get("title"), text=text,
@@ -490,6 +571,8 @@ def chatgpt(data, w):
     for key, rec in hidden.items():
         if not w.has(key):
             w.add(**rec)
+        else:
+            lost(w, reason="same_as_another", what="conversations.json", tally=True)
 
 
 # claude.ai writes this in a message's text where a block its export doesn't show was (an artifact, a tool's use).
@@ -530,7 +613,7 @@ def claude_chats(data, w):
                 continue
             # A pasted text or a file's text comes with its message (extracted_content), up to ATTACHMENT_CAP;
             # images and other files have only a name.
-            parts, names = [claude_text(m)], []
+            parts, names, cut = [claude_text(m)], [], 0
             for a in listish(m.get("attachments")) + listish(m.get("files")):
                 if not isinstance(a, dict):
                     continue
@@ -540,9 +623,22 @@ def claude_chats(data, w):
                 names.append(name or "pasted text")
                 parts.append(f"[attachment: {name or 'pasted text'}]" + (f"\n{body[:ATTACHMENT_CAP]}" if body else "")
                              + (" […]" if len(body) > ATTACHMENT_CAP else ""))
+                cut += max(0, len(body) - ATTACHMENT_CAP)
             text = "\n".join(parts)
             if not text.strip() or not m.get("uuid") or w.has(m.get("uuid")):
+                if not text.strip():
+                    lost(w, reason="turn_without_words", what="conversations.json", tally=True)
+                elif not m.get("uuid"):
+                    lost(w, reason="row_without_id", what="conversations.json", tally=True)
+                else:
+                    lost(w, reason="same_as_another", what="conversations.json", tally=True)
                 continue
+            if cut:
+                lost(w, reason="text_cut", what=m.get("uuid"), cut=True, chars=cut, detail="a pasted text or a file's text")
+            for b in listish(m.get("content")):  # what claude_text leaves out: Claude's thinking, what a tool returned
+                if isinstance(b, dict) and b.get("type") not in ("text", "tool_use"):
+                    lost(w, reason="thinking_or_tool_result_not_kept", what="conversations.json", cut=True, tally=True,
+                         detail=str(b.get("type")))
             me = m.get("sender") == "human"
             w.add(id=m.get("uuid"), kind="ai_turn", ts=m.get("created_at"), author="me" if me else "claude", is_me=me,
                   thread=c.get("uuid"), thread_name=c.get("name"), text=text,
@@ -563,9 +659,12 @@ def claude_memories(data, projects, w):
         for key, pid, text, ts, title in items:
             key = f"{acct.get('account_uuid') or 'account'}:{key}"
             if not isinstance(text, str) or not text.strip() or w.has(key):
+                if isinstance(text, str) and text.strip():
+                    lost(w, reason="same_as_another", what="memories.json", tally=True)
                 continue
             w.add(id=key, kind="note", ts=ts, author="claude.ai", is_me=False, thread=pid or "memory",
-                  thread_name=(projects.get(pid) or "A project") if pid else "Claude's memory", title=title[:300], text=text[:200_000],
+                  thread_name=(projects.get(pid) or "A project") if pid else "Claude's memory",
+                  title=clip(w, title, 300, key, detail="its title"), text=clip(w, text, 200_000, key),
                   meta={"tool": "claude.ai", "memory": True, "project": projects.get(pid)})
 
 
@@ -578,20 +677,25 @@ def claude_projects(data, w):
         starter = bool(p.get("is_starter_project"))
         key = f"project:{pid}"
         if not pid or w.has(key):
+            if pid:
+                lost(w, reason="same_as_another", what="projects.json", tally=True)
+            else:
+                lost(w, reason="row_without_id", what="projects.json", tally=True)
             continue
         lines = [name, p.get("description") or "", f"Instructions: {p['prompt_template']}" if p.get("prompt_template") else "",
                  "Documents: " + ", ".join(d.get("filename") or "untitled" for d in docs) if docs else ""]
         w.add(id=key, kind="note", ts=p.get("created_at"), author="claude.ai" if starter else "me", is_me=not starter,
-              thread=pid, thread_name=name, title=name[:300], text="\n".join(x for x in lines if x)[:200_000],
+              thread=pid, thread_name=name, title=name[:300], text=clip(w, "\n".join(x for x in lines if x), 200_000, key),
               meta={"tool": "claude.ai", "project": True, "modified": p.get("updated_at"), "documents": len(docs) or None,
                     "private": p.get("is_private"), "starter": starter or None})
         for i, d in enumerate(docs):
             dkey = f"project:{pid}:{d.get('uuid') or i}"
             if w.has(dkey):
+                lost(w, reason="same_as_another", what="projects.json", tally=True)
                 continue
             w.add(id=dkey, kind="document", ts=d.get("created_at"), author="claude.ai" if starter else "me", is_me=not starter,
-                  thread=pid, thread_name=name, title=(d.get("filename") or "untitled")[:300],
-                  text=(d.get("content") or "")[:200_000] or d.get("filename"), meta={"tool": "claude.ai", "project": name})
+                  thread=pid, thread_name=name, title=clip(w, d.get("filename") or "untitled", 300, dkey, detail="its title"),
+                  text=clip(w, d.get("content") or "", 200_000, dkey) or d.get("filename"), meta={"tool": "claude.ai", "project": name})
 
 
 # ---------------------------------------------------------------- Google Takeout
@@ -847,7 +951,7 @@ def listish(x):
 AD_DETAIL = re.compile(r"Google Ads|Google.{0,3}(Anzeigen|annunci|advertenties)|(anuncios|annonces|anúncios|annunci)\s+(de |do |di )?Google", re.I)
 
 
-def my_activity(items, w):
+def my_activity(items, w, what="My Activity"):
     """My Activity, and YouTube's watch and search history, which are the same shape: one record per item. In another
     language a title says what you did its own way ("Has visto …"), so the link says it: a search's query, a video."""
     for it in listish(items):
@@ -873,6 +977,7 @@ def my_activity(items, w):
             YT_TITLES.setdefault(vid.group(1), text)
         key = rid(it.get("header"), title, it.get("time"))
         if w.has(key):
+            lost(w, reason="same_as_another", what=what, tally=True)
             continue
         header = it.get("header") if isinstance(it.get("header"), str) else None
         meta = {"product": header}
@@ -884,7 +989,7 @@ def my_activity(items, w):
                   url=url, meta={**meta, "shown_as": kind})
             continue
         w.add(id=key, kind=kind, ts=parse_time(it.get("time")), author="me", is_me=True, thread=header,
-              thread_name=header, title=text[:300], text="\n".join(x for x in (text, subs, resp[:20000]) if x),
+              thread_name=header, title=text[:300], text="\n".join(x for x in (text, subs, clip(w, resp, 20000, f"{what}: {key}", detail="an answer")) if x),
               url=url, meta=meta)
 
 
@@ -1068,6 +1173,7 @@ def unreadable(e, x, used):
     """A file a reader failed on (one that's damaged, or in a shape not seen before): said so (once), and left unread, so
     the catch-alls can keep it and the ledger lists it. One file stops nothing else."""
     used.discard(e.path)
+    _UNREAD[(e.origin, e.path)] = type(x).__name__
     if is_mbox(e.path) or is_message(e):
         _mail_read.pop(mbox_source(e)[1], None)  # read again next time, not remembered as read
     if (e.origin, e.path) not in _unread_said:
@@ -1199,18 +1305,25 @@ def google(es, W, used):
                     continue
                 if source in as_before:
                     continue
-                w = W(source)
+                w = current(W(source))
                 with e.open() as f:
                     for raw in iter_mbox(f) if is_mbox(p) else [message_bytes(e, f.read())]:
+                        cuts = []  # what reading this mail cut from it: recorded once the mail is kept (it may be a copy)
                         try:
                             # A Takeout's labels decide what's spam, deleted or sent; any other mailbox's folder does.
                             rec = email_record(raw, route="export", provider="gmail" if takeout else None,
-                                               folder=None if takeout else folder, sorted_by_mail=sorted_by_mail)
-                        except Exception:  # noqa: BLE001 - one message that can't be read: counted, the rest are
+                                               folder=None if takeout else folder, sorted_by_mail=sorted_by_mail,
+                                               left_out=lambda *a, **k: cuts.append((a, k)))
+                        except Exception as x:  # noqa: BLE001 - one message that can't be read: counted, the rest are
                             w.notes["unreadable"] = w.notes.get("unreadable", 0) + 1
+                            lost(w, reason="could_not_be_read", what=entry_name(e), tally=True, detail=f"a message: {type(x).__name__}",
+                                 bytes=len(raw))
                             continue
                         if w.has(rec["id"]):
+                            lost(w, reason="same_as_another", what=entry_name(e), tally=True, detail="a message", bytes=len(raw))
                             continue
+                        for a, k in cuts:
+                            lost(w, *a, **k)
                         w.add(kind="email", **rec)
             elif e.origin.lower().endswith(".olm") and OLM_ATTACHMENT.search(p):
                 used.add(p)  # an Outlook message's attachment: named with its message
@@ -1219,8 +1332,9 @@ def google(es, W, used):
                 try:
                     items = e.json()
                 except ValueError:
+                    aside(reason="could_not_be_read", what=entry_name(e), detail="not JSON", bytes=e.size)
                     continue
-                my_activity(items, W("google_activity"))
+                my_activity(items, W("google_activity"), entry_name(e))
             elif p.lower().endswith(".ics"):
                 used.add(p)
                 calendar(e, W("google_calendar"))
@@ -1236,10 +1350,15 @@ def google(es, W, used):
                         # Only a name: two cards are two people unless their company and address are one too.
                         seen, one = named_only.setdefault((source, key), []), rid(name, d.get("ORG"), d.get("ADR"))
                         if one in seen:
+                            lost(w, reason="same_as_another", what=entry_name(e), tally=True, detail="a card with only a name, twice")
                             continue
                         seen.append(one)
                         key = one if len(seen) > 1 else key
                     if not name or w.has(key):
+                        if name:
+                            lost(w, reason="same_as_another", what=entry_name(e), tally=True)
+                        else:
+                            lost(w, reason="contact_without_a_name", what=entry_name(e), tally=True)
                         continue
                     lines = [name] + [vcard_line(k, v) for k in ("TEL", "EMAIL", "ORG", "TITLE", "BDAY", "ADR", "URL", "NOTE")
                                       for v in d.get(k, []) if v.strip()]
@@ -1266,19 +1385,24 @@ def google(es, W, used):
                 try:
                     d = e.json()
                 except ValueError:
+                    aside(reason="could_not_be_read", what=entry_name(e), detail="not JSON", bytes=e.size)
                     continue
                 if not isinstance(d, dict):
+                    aside(reason="could_not_be_read", what=entry_name(e), detail="not a note", bytes=e.size)
                     continue
                 # A note is the time it was made (a second Takeout has it again, perhaps edited since: the latest edit is
                 # kept); its file name is only its title, which another note, or another account's, can have too.
                 key = f"keep:{d['createdTimestampUsec']}" if d.get("createdTimestampUsec") else f"keep:{rid(e.origin, p)}"
                 edited = lambda n: int(n["userEditedTimestampUsec"]) if str(n.get("userEditedTimestampUsec") or "").isdigit() else 0  # noqa: E731
+                if key in keep:
+                    aside(reason="same_as_another", what="Google Keep", tally=True, detail="a note in two exports: the one edited last is kept")
                 if key not in keep or edited(d) > edited(keep[key]):
                     keep[key] = d
             elif TAKEOUT_KEEP.search(p) and p.endswith(".html"):
                 # Keep writes each note twice, .json and .html: the JSON is read. Before 2018 there was only the page.
                 if keep_twin(e) in keep_json:
                     used.add(p)
+                    aside(reason="same_as_another", what="Google Keep", tally=True, detail="a note's .html copy: its .json is read", bytes=e.size)
                 elif (d := keep_page(e))["title"] or d["textContent"]:
                     used.add(p)
                     keep.setdefault(f"keep:{rid(e.origin, p)}", d)
@@ -1287,8 +1411,10 @@ def google(es, W, used):
                 try:
                     d = e.json()
                 except ValueError:
+                    aside(reason="could_not_be_read", what=entry_name(e), detail="not JSON", bytes=e.size)
                     continue
-                if not isinstance(d, dict) or "photoTakenTime" not in d:
+                if not isinstance(d, dict) or "photoTakenTime" not in d:  # an album's details, comments, print orders
+                    aside(reason="photos_file_not_about_a_photo", what=e.name, tally=True, bytes=e.size)
                     continue
                 # A photo is its link (or its name and time): the same one is in "Photos from 2024" and in each of its
                 # albums, and in every Takeout since. One record, with every album it's in, and the photo itself.
@@ -1306,10 +1432,10 @@ def google(es, W, used):
                 # Named in another language (or some other way): what's in it says what it is.
                 if what == "activity":
                     used.add(p)
-                    my_activity(e.json(), W("google_activity"))
+                    my_activity(e.json(), W("google_activity"), entry_name(e))
                 elif what == "activity_page" and (items := activity_page(e)):
                     used.add(p)
-                    my_activity(items, W("google_activity"))
+                    my_activity(items, W("google_activity"), entry_name(e))
                 elif what == "chrome" and chrome_history(e.json(), W("chrome_synced")):
                     used.add(p)
                 elif what == "bookmarks":
@@ -1398,7 +1524,7 @@ def calendar(e, w):
     p = e.path
     body = re.sub(r"\r?\n[ \t]", "", e.text())
     for block in re.findall(r"BEGIN:VEVENT\r?\n(.*?)END:VEVENT", body, re.S):
-        block = re.sub(r"BEGIN:VALARM.*?END:VALARM\r?\n?", "", block, flags=re.S)
+        block, alarms = re.subn(r"BEGIN:VALARM.*?END:VALARM\r?\n?", "", block, flags=re.S)
         props, people, zones = {}, [], {}
         for line in block.splitlines():
             m = ICS_LINE.match(line)
@@ -1417,7 +1543,10 @@ def calendar(e, w):
         uid = props.get("UID") or rid(p, props.get("SUMMARY"), props.get("DTSTART"))
         key = f"{uid}:{props.get('RECURRENCE-ID') or props.get('DTSTART')}"
         if w.has(key):
+            lost(w, reason="same_as_another", what=p, tally=True)
             continue
+        if alarms:
+            lost(w, reason="event_alarm_not_kept", what=p, cut=True, tally=True)
         lines = [props.get("SUMMARY", ""), f"Location: {props['LOCATION']}" if props.get("LOCATION") else "",
                  "Attendees: " + ", ".join(people) if people else "", props.get("DESCRIPTION", "")]
         w.add(id=key, kind="event", ts=start, ts_end=ics_time(props.get("DTEND", ""), zones.get("DTEND")), title=props.get("SUMMARY"),
@@ -1437,6 +1566,7 @@ def chrome_history(d, w):
             continue
         key = rid(it.get("url"), it.get("time_usec"))
         if w.has(key):
+            lost(w, reason="same_as_another", what="Chrome history", tally=True)
             continue
         tag, q = classify(it.get("url") or "")
         kind = "search" if tag in ("search", "youtube_search") and q else "visit"
@@ -1472,6 +1602,10 @@ def maps_places(e, d, w):
         coords = (f.get("geometry") if isinstance(f.get("geometry"), dict) else {}).get("coordinates") or [None, None]
         key = rid(p, name, pr.get("date"), coords)
         if not name or w.has(key):
+            if name:
+                lost(w, reason="same_as_another", what=p, tally=True)
+            else:
+                lost(w, reason="place_without_a_name", what=p, tally=True)
             continue
         lon, lat = (coords + [None, None])[:2] if isinstance(coords, list) else (None, None)
         if not (lon or lat):  # 0, 0: Maps has no place for it
@@ -1523,6 +1657,7 @@ def location_history(d, w):
             place, where = top.get("placeId") or top.get("placeID"), latlng(top.get("placeLocation"))
             key = rid(s.get("startTime"), place)
             if w.has(key):
+                lost(w, reason="same_as_another", what="Location history", tally=True, detail="a visit")
                 continue
             w.add(id=key, kind="place_visit", ts=parse_time(s.get("startTime")), ts_end=parse_time(s.get("endTime")),
                   author="me", is_me=True, title=top.get("semanticType"),
@@ -1540,8 +1675,11 @@ def location_history(d, w):
                 w.add(id=key, kind="place", author="me", is_me=True, title=str(f.get("label") or "A place you go often").capitalize(),
                       text=" ".join(x for x in (str(f.get("label") or "A place you go often").capitalize(), "at", where) if x),
                       meta={"place_id": f.get("placeId"), "latlng": where, "frequent": True})
+            else:
+                lost(w, reason="same_as_another", what="Location history", tally=True, detail="a place you go often")
     if raw:
         w.notes["raw_points_not_kept"] = w.notes.get("raw_points_not_kept", 0) + raw
+        lost(w, reason="raw_location_points_not_kept", what="Location history", cut=True, tally=True, rows=raw)
     for obj in objs if isinstance(objs, list) else []:
         if not isinstance(obj, dict):
             continue
@@ -1559,6 +1697,7 @@ def location_history(d, w):
             start = dur.get("startTimestamp") or from_unix(dur.get("startTimestampMs"), "ms")
             key = rid(start, loc.get("placeId"))
             if w.has(key):
+                lost(w, reason="same_as_another", what="Location history", tally=True, detail="a visit")
                 continue
             name = loc.get("name") or loc.get("address") or "place"
             w.add(id=key, kind="place_visit", ts=parse_time(start), ts_end=parse_time(dur.get("endTimestamp")) or from_unix(dur.get("endTimestampMs"), "ms"),
@@ -1571,6 +1710,10 @@ def location_history(d, w):
 def trip(w, start, end, activity, meters, frm, to):
     key = rid("trip", start, end, frm)
     if w.has(key) or not (start or end):
+        if start or end:
+            lost(w, reason="same_as_another", what="Location history", tally=True, detail="a trip")
+        else:
+            lost(w, reason="row_without_time", what="Location history", tally=True, detail="a trip")
         return
     how = str(activity or "travel").replace("_", " ").lower()
     w.add(id=key, kind="trip", ts=parse_time(start), ts_end=parse_time(end), author="me", is_me=True, title=how.capitalize(),
@@ -1666,6 +1809,10 @@ def chrome_bookmarks(e, w):
         ts = from_unix(int(added)) if str(added or "").isdigit() and int(added) > 0 else None
         key = rid(e.path, folder, url, added)
         if not url or w.has(key):
+            if url:
+                lost(w, reason="same_as_another", what=e.path, tally=True)
+            else:
+                lost(w, reason="bookmark_without_a_link", what=e.path, tally=True)
             continue
         modified = attrs.get("last_modified")
         w.add(id=key, kind="bookmark", ts=ts, author="me", is_me=True, thread=folder, thread_name=folder,
@@ -1683,9 +1830,12 @@ def google_tasks(d, w):
         name = lst.get("title") or "Tasks"
         for t in lst.get("items") or []:
             if not isinstance(t, dict) or not (t.get("title") or t.get("notes")):
+                if isinstance(t, dict):
+                    lost(w, reason="row_with_nothing_in_it", what="Tasks", tally=True, detail="a task with no title or notes")
                 continue
             key = t.get("id") or rid(name, t.get("title"), t.get("created"))
             if w.has(key):
+                lost(w, reason="same_as_another", what="Tasks", tally=True)
                 continue
             sched = [s for s in t.get("scheduled_time") or [] if isinstance(s, dict) and s.get("start")]
             due = t.get("due") or next((s["start"] for s in sched if s.get("current")), None) or (sched[0]["start"] if sched else None)
@@ -1712,6 +1862,10 @@ def google_saved(e, w):
         note, comment, tags = (r.get("Note") or "").strip(), (r.get("Comment") or "").strip(), (r.get("Tags") or "").strip()
         key = rid(e.path, title, url, note)
         if not (title or url) or w.has(key):
+            if title or url:
+                lost(w, reason="same_as_another", what=e.path, tally=True)
+            else:
+                lost(w, reason="row_with_nothing_in_it", what=e.path, tally=True)
             continue
         w.add(id=key, kind="saved", author="me", is_me=True, thread=lst, thread_name=lst, title=(title or url)[:300],
               text="\n".join(x for x in (title, note, comment, f"Tags: {tags}" if tags else "", url) if x), url=url or None,
@@ -1816,6 +1970,10 @@ def youtube(es, W, used):
             tags = [yt_text(v) for k, v in r.items() if k and k.startswith("Tag ") and yt_text(v)]
             key = f"upload:{vid}"
             if not vid or w.has(key):
+                if vid:
+                    lost(w, reason="same_as_another", what=e.path, tally=True)
+                else:
+                    lost(w, reason="row_without_id", what=e.path, tally=True)
                 continue
             uploads[vid] = title
             ms = r.get("Approx Duration (ms)")
@@ -1837,6 +1995,12 @@ def youtube(es, W, used):
             text = yt_text(r.get("Live Chat Text" if chat else "Comment Text"))
             key = f"{'chat' if chat else 'comment'}:{cid}"
             if not cid or not text or w.has(key):
+                if not cid:
+                    lost(w, reason="row_without_id", what=e.path, tally=True)
+                elif not text:
+                    lost(w, reason="row_with_nothing_in_it", what=e.path, tally=True, detail="a comment with no text")
+                else:
+                    lost(w, reason="same_as_another", what=e.path, tally=True)
                 continue
             price = (r.get("Price") or "").strip()
             url = (f"https://www.youtube.com/post/{post}" if post else f"{yt_url(vid)}&lc={cid}" if vid and not chat else yt_url(vid))
@@ -1851,6 +2015,10 @@ def youtube(es, W, used):
             name, cid = (r.get("Channel Title") or "").strip(), r.get("Channel Id") or r.get("Channel ID")
             key = f"subscription:{cid or name}"
             if not (name or cid) or w.has(key):
+                if name or cid:
+                    lost(w, reason="same_as_another", what=e.path, tally=True)
+                else:
+                    lost(w, reason="row_with_nothing_in_it", what=e.path, tally=True)
                 continue
             w.add(id=key, kind="subscription", author="me", is_me=True, title=(name or cid)[:300],
                   text=f"Subscribed to {name or cid} on YouTube", url=r.get("Channel Url") or None, meta={"file": "subscriptions.csv"})
@@ -1862,6 +2030,7 @@ def youtube(es, W, used):
             lists[takeout_of(e), name] = pid
             key = f"playlist:{pid or name}"
             if w.has(key):
+                lost(w, reason="same_as_another", what=e.path, tally=True)
                 continue
             w.add(id=key, kind="playlist", ts=parse_time(r.get("Playlist Create Timestamp")), author="me", is_me=True,
                   thread=pid or name, thread_name=name, title=name[:300], text=f"YouTube playlist “{name}”",
@@ -1889,6 +2058,10 @@ def youtube(es, W, used):
             vid = (r.get("Video ID") or r.get("Video Id") or "").strip()
             key = f"playlist:{pid or name}:{vid}:{i}"
             if not vid or w.has(key):
+                if vid:
+                    lost(w, reason="same_as_another", what=e.path, tally=True)
+                else:
+                    lost(w, reason="row_without_id", what=e.path, tally=True)
                 continue
             title = title_of(vid)
             w.add(id=key, kind="saved", ts=parse_time(r.get("Playlist Video Creation Timestamp") or r.get("Time Added")), author="me",
@@ -1976,6 +2149,10 @@ def discord(es, W, used):
             text = ("" if body is None else str(body)) + (f"\n[attachment: {m['Attachments']}]" if m.get("Attachments") else "")
             key = f"{cid}:{m.get('ID')}"
             if not text.strip() or w.has(key):
+                if text.strip():
+                    lost(w, reason="same_as_another", what="Discord messages", tally=True)
+                else:
+                    lost(w, reason="row_with_nothing_in_it", what="Discord messages", tally=True, detail="a message with no text")
                 continue
             w.add(id=key, kind="message", ts=discord_time(m.get("Timestamp")), author="me", is_me=True, thread=cid,
                   thread_name=name, participants=others or None, text=text,
@@ -2034,6 +2211,8 @@ def advertiser(w, origin, service, name, how, file):
     if name and not w.has(key):
         w.add(id=key, kind="advertiser", author=name, is_me=False, title=name[:300],
               text=f"{service}: {name} {ADVERTISER_HOW[how]}.", meta={"file": file, "how": how, "service": service})
+    elif name:
+        lost(w, reason="same_as_another", what=origin, tally=True, detail="an advertiser")
 
 
 def inference(w, origin, service, value, what, file, text=None, ts=None, extra=None):
@@ -2043,6 +2222,8 @@ def inference(w, origin, service, value, what, file, text=None, ts=None, extra=N
         w.add(id=key, kind="inference", ts=ts, author=service, is_me=False, title=value[:300],
               text=text or f"{service} decided this about you ({what}): {value}",
               meta={"file": file, "what": what, "service": service, **(extra or {})})
+    elif value:
+        lost(w, reason="same_as_another", what=origin, tally=True, detail=str(what)[:60])
 
 
 def meta_ads(e, d, w, site):
@@ -2067,6 +2248,7 @@ def meta_ads(e, d, w, site):
             events = []
             for x in it.get("label_values") or []:
                 if x.get("label") != "Events":
+                    lost(w, reason="detail_not_kept", what=stem, cut=True, tally=True, detail=str(x.get("label"))[:60])
                     continue
                 for ev in x.get("vec") or []:
                     f = {y.get("label"): y.get("value") if y.get("value") is not None else y.get("timestamp_value") for y in ev.get("dict") or []}
@@ -2074,6 +2256,10 @@ def meta_ads(e, d, w, site):
             events.sort(key=lambda x: x["ts"] or "")
             key = rid(e.path, company)
             if not company or w.has(key):
+                if company:
+                    lost(w, reason="same_as_another", what=e.path, tally=True)
+                else:
+                    lost(w, reason="row_with_nothing_in_it", what=e.path, tally=True, detail="a company with no name")
                 continue
             types = collections.Counter(x["type"] for x in events if x["type"])
             n = len(events)
@@ -2095,10 +2281,12 @@ def meta_ads(e, d, w, site):
             ts = meta_time(next((t for t in times if t), None))
             key = rid(e.path, ts, owner, d2.get("URL"))
             if w.has(key):
+                lost(w, reason="same_as_another", what=e.path, tally=True)
                 continue
             caption = (d2.get("Caption") or "").strip()
+            shown = clip(w, caption, 2000, f"{e.path}: {key}", detail="an ad's caption")
             w.add(id=key, kind="ad", ts=ts, author=owner or service, is_me=False, title=(owner or "An ad")[:300],
-                  text=f"{service} showed you an ad{f' from {owner}' if owner else ''}" + (f": {caption[:2000]}" if caption else "."),
+                  text=f"{service} showed you an ad{f' from {owner}' if owner else ''}" + (f": {shown}" if caption else "."),
                   url=d2.get("Ad library public URL") or d2.get("URL"), meta={"file": stem, "service": service})
 
 
@@ -2275,6 +2463,7 @@ def meta(es, W, used):
             if n:  # the same sender, moment and text again in this file: another message (two photos sent at once)
                 key = rid(thread, ts_ms, sender, text[:50], n)
             if w.has(key):
+                lost(w, reason="same_as_another", what=entry_name(e), tally=True)
                 continue  # the same chat in another export
             me = bool(sender) and (sender == owner or is_me_name(sender))
             files = keep_media(e, uris, ts)
@@ -2302,7 +2491,8 @@ def meta(es, W, used):
         done.add((e.origin, e.path))
         try:
             meta_ads(e, d, W(f"{site_of(e)}_activity"), site_of(e))
-        except ValueError:
+        except ValueError as x:
+            aside(reason="could_not_be_read", what=entry_name(e), cut=True, detail=f"the rest of it: {type(x).__name__}")
             continue
 
     for e in es:
@@ -2323,18 +2513,20 @@ def meta(es, W, used):
         for it in meta_items(d):
             pairs, uris, times = meta_item(it)
             if not pairs and not uris:
+                lost(w, reason="row_with_nothing_in_it", what=e.path, tally=True)
                 continue
             t = next((x for x in times if x), None)
             ts = meta_time(t)
             text = f"{site.title()} {label.replace('_', ' ')}\n" + "\n".join(f"{k}: {v}" for k, v in pairs)
             key = rid(e.path, t, text[:500])
             if w.has(key):
+                lost(w, reason="same_as_another", what=e.path, tally=True)
                 continue
             them = kind == "follow" and ("followers" in label or "received" in label)  # they follow / requested me
             head = next((v for lab in ("Caption", "Comment", "Search", "Interest", "Name", "Title", "Value")
                          for k, v in pairs if k == lab), None)
             w.add(id=key, kind=kind, ts=ts, author=(pairs[0][1] if them and pairs else "me"), is_me=not them,
-                  title=(head or label.replace("_", " "))[:300], text=text[:20000],
+                  title=(head or label.replace("_", " "))[:300], text=clip(w, text, 20000, f"{e.path}: {key}"),
                   url=next((v for _, v in pairs if v.startswith("http")), None),
                   meta={"file": label, "files": keep_media(e, uris, ts) or None,
                         **({"what": "see less" if "see_less" in label else "interest", "service": site.title()} if kind == "inference" else {})})
@@ -2450,6 +2642,7 @@ def x_archive(es, W, used):
         w = W("x")
         key = f"note:{n['id']}"
         if w.has(key):
+            lost(w, reason="same_as_another", what="note-tweet.js", tally=True)
             continue
         w.add(id=key, kind="post", ts=n["ts"], author="me", is_me=True, text=n["text"],
               meta={k: v for k, v in (("long", True), ("deleted", n["deleted"])) if v})
@@ -2460,6 +2653,10 @@ def x_posts(e, items, w, notes, versions, files_for):
     for t in items:
         pid = t.get("id_str") or t.get("id")
         if pid is None or w.has(pid):
+            if pid is None:
+                lost(w, reason="row_without_id", what=p, tally=True)
+            else:
+                lost(w, reason="same_as_another", what=p, tally=True)
             continue
         pid = str(pid)
         ts = parse_time(t.get("created_at"), *X_TIME)
@@ -2491,6 +2688,10 @@ def x_tweets_csv(e, W, used):
     w = W("x")
     for r in rows:
         if not r.get("tweet_id") or w.has(r["tweet_id"]):
+            if r.get("tweet_id"):
+                lost(w, reason="same_as_another", what=e.path, tally=True)
+            else:
+                lost(w, reason="row_without_id", what=e.path, tally=True)
             continue
         text, links = r.get("text") or "", [u for u in (r.get("expanded_urls") or "").split(",") if u]
         short = re.findall(r"https?://t\.co/\w+", text)
@@ -2537,6 +2738,12 @@ def x_messages(e, w, me_id, files_for, who=None):
         for m in msgs:
             mc = m.get("messageCreate")
             if not isinstance(mc, dict) or not mc.get("id") or w.has(mc.get("id")):
+                if not isinstance(mc, dict):  # someone joining or leaving, the group's new name
+                    lost(w, reason="chat_event_not_a_message", what=e.path, tally=True, detail=", ".join(sorted(map(str, m)))[:80])
+                elif not mc.get("id"):
+                    lost(w, reason="row_without_id", what=e.path, tally=True)
+                else:
+                    lost(w, reason="same_as_another", what=e.path, tally=True)
                 continue
             me = me_id is not None and str(mc.get("senderId")) == me_id
             ts = parse_time(mc.get("createdAt"))
@@ -2558,6 +2765,10 @@ def x_likes(e, w):
         l = item.get("like") if isinstance(item, dict) and isinstance(item.get("like"), dict) else {}
         key = f"like:{l.get('tweetId')}"
         if not l.get("tweetId") or w.has(key):
+            if l.get("tweetId"):
+                lost(w, reason="same_as_another", what=e.path, tally=True)
+            else:
+                lost(w, reason="row_without_id", what=e.path, tally=True)
             continue
         w.add(id=key, kind="reaction", author="me", is_me=True, text=l.get("fullText") or "[liked post]", url=l.get("expandedUrl"),
               meta={"reaction": "liked"})
@@ -2569,10 +2780,12 @@ def x_follows(e, w):
     for item in listish(ytd(e)):
         f = item.get("follower" if them else "following") if isinstance(item, dict) else None
         if not isinstance(f, dict) or not f.get("accountId"):
+            lost(w, reason="row_without_id", what=e.path, tally=True)
             continue
         acct = str(f["accountId"])
         key = f"{'follower' if them else 'following'}:{acct}"
         if w.has(key):
+            lost(w, reason="same_as_another", what=e.path, tally=True)
             continue
         w.add(id=key, kind="follow", author=acct if them else "me", is_me=not them, title=acct,
               text=f"The X account {acct} follows you" if them else f"You follow the X account {acct}", url=f.get("userLink"),
@@ -2594,6 +2807,8 @@ def x_notes(es, used):
             if ts and isinstance(text, str) and text:
                 out[ts[:19]].append({"id": n.get("noteTweetId"), "text": text, "ts": ts, "used": False,
                                      "deleted": parse_time(n.get("deletedAt")) or (True if m.group(1) else None)})
+            elif isinstance(text, str) and text:  # with no time, it can't be matched to its post
+                aside(reason="row_without_time", what=entry_name(e), tally=True, detail="a long post")
     return out
 
 
@@ -2622,6 +2837,10 @@ def x_grok(e, w):
     for g in items:
         key = f"grok:{g.get('chatId')}:{g.get('createdAt')}:{'me' if me(g) else 'grok'}"
         if not g.get("message") or w.has(key):
+            if g.get("message"):
+                lost(w, reason="same_as_another", what=e.path, tally=True)
+            else:
+                lost(w, reason="turn_without_words", what=e.path, tally=True)
             continue
         name = first.get(g.get("chatId")) or "Grok"
         w.add(id=key, kind="ai_turn", ts=parse_time(g.get("createdAt")), author="me" if me(g) else "grok", is_me=me(g),
@@ -2678,6 +2897,7 @@ def x_ads_seen(e, w):
             ts = parse_time(imp.get("impressionTime"))
             key = rid(e.path, ts, who, imp.get("displayLocation"))
             if w.has(key):
+                lost(w, reason="same_as_another", what=e.path, tally=True)
                 continue
             text = f"X showed you an ad{f' from {who}' if who else ''}" + (f", because of {'; '.join(why)}" if why else "") + "."
             tweet = (imp.get("promotedTweetInfo") or {}).get("tweetText")
@@ -2698,6 +2918,7 @@ def x_conversions(e, w):
                 kind_ = c.get("attributedConversionType") or c.get("eventType") or "visit"
                 key = rid(e.path, ts, who, kind_)
                 if w.has(key):
+                    lost(w, reason="same_as_another", what=e.path, tally=True)
                     continue
                 url = c.get("conversionUrl") or None
                 w.add(id=key, kind="off_platform", ts=ts, author=who, is_me=False, title=who[:300],
@@ -2742,6 +2963,8 @@ def linkedin_targeting(e, w):
     """What LinkedIn lets advertisers reach you by (Ad_Targeting.csv): one row, each column a list ("Member
     Interests", "Buyer Groups", "High Value Audience Segments", ...) of values separated by ";"."""
     rows = list(csv.reader(io.StringIO(after_notes(e.text().lstrip("\ufeff")))))
+    if len(rows) > 2:
+        lost(w, reason="list_cut", what=e.path, cut=True, rows=len(rows) - 2, detail="only its first row is read")
     for row in rows[1:2]:
         for col, cell in zip(rows[0], row):
             col = col.strip()
@@ -2774,6 +2997,7 @@ def linkedin_rows(e, n, w):
             author, me = "me", True
         key = rid("li", n, *(v for _, v in pairs))
         if w.has(key):
+            lost(w, reason="same_as_another", what=e.path, tally=True)
             continue
         if n == "inferences_about_you.csv":  # "Inferred gender: Female", "Career inferences: Human resources professional"
             typ, value = d.get("Type of inference") or "", d.get("Inference") or ""
@@ -2807,6 +3031,10 @@ def csv_exports(es, W, used):
                     w.add(id=key, kind="message", ts=parse_time(r.get("DATE")), author="me" if me else r.get("FROM"),
                           is_me=me, thread=r.get("CONVERSATION ID"), thread_name=r.get("CONVERSATION TITLE") or r.get("TO"),
                           title=r.get("SUBJECT") or None, text=html_to_text(r.get("CONTENT")))
+                elif r.get("CONTENT"):
+                    lost(w, reason="same_as_another", what=e.path, tally=True)
+                else:
+                    lost(w, reason="row_with_nothing_in_it", what=e.path, tally=True, detail="a message with no text")
         elif n == "connections.csv" and "First Name" in cols:
             used.add(e.path)
             w = W("linkedin")
@@ -2817,6 +3045,10 @@ def csv_exports(es, W, used):
                     w.add(id=key, kind="contact", ts=parse_time(r.get("Connected On"), *LINKEDIN_DAY), title=name,
                           text="\n".join(x for x in (name, r.get("Position"), r.get("Company"), r.get("Email Address")) if x),
                           url=r.get("URL"), meta={"source": "linkedin connection"})
+                elif name:
+                    lost(w, reason="same_as_another", what=e.path, tally=True)
+                else:
+                    lost(w, reason="contact_without_a_name", what=e.path, tally=True)
         elif n == "shares.csv" and "ShareCommentary" in cols:
             used.add(e.path)
             for r in rows:
@@ -2824,6 +3056,8 @@ def csv_exports(es, W, used):
                 if not W("linkedin").has(key):
                     W("linkedin").add(id=key, kind="post", ts=parse_time(r.get("Date")), author="me", is_me=True,
                                       text=r.get("ShareCommentary") or "[share]", url=r.get("SharedUrl") or r.get("ShareLink"))
+                else:
+                    lost(W("linkedin"), reason="same_as_another", what=e.path, tally=True)
         elif n == "comments.csv" and {"Message", "Link"} <= cols:
             used.add(e.path)
             for r in rows:
@@ -2831,6 +3065,10 @@ def csv_exports(es, W, used):
                 if r.get("Message") and not W("linkedin").has(key):
                     W("linkedin").add(id=key, kind="post", ts=parse_time(r.get("Date")), author="me", is_me=True,
                                       text=r.get("Message"), url=r.get("Link"), meta={"type": "comment"})
+                elif r.get("Message"):
+                    lost(W("linkedin"), reason="same_as_another", what=e.path, tally=True)
+                else:
+                    lost(W("linkedin"), reason="row_with_nothing_in_it", what=e.path, tally=True, detail="a comment with no text")
         elif n in LINKEDIN_FILES and "linkedin" in f"{e.origin}/{e.path}".lower():  # generic names like skills.csv
             used.add(e.path)
             guarded(e, used, linkedin_rows, n, W("linkedin"))
@@ -2840,6 +3078,8 @@ def csv_exports(es, W, used):
         elif n in REDDIT_HEADERS and any(x.origin == e.origin and x.name.lower() == REDDIT_HEADERS[n]
                                          and posixpath.dirname(x.path) == posixpath.dirname(e.path) for x in es):
             used.add(e.path)  # the rows of the file beside it, without what they say: read there
+            aside(reason="same_as_another", what=entry_name(e), detail="a file's rows without what they say: read from the file beside it",
+                  bytes=e.size)
         elif {"message_id", "username", "message", "channel_url"} <= cols:
             used.add(e.path)
             reddit_chats(rows, W("reddit"))
@@ -2878,6 +3118,7 @@ def reddit_writing(e, n, cols, rows, w):
         body = r.get("body") or ""
         key = r.get("id") or rid(e.path, r.get("date"), body[:40])
         if w.has(key):
+            lost(w, reason="same_as_another", what=e.path, tally=True)
             continue
         ts = parse_time(r.get("date") or r.get("created"))
         if "from" in cols:
@@ -2914,11 +3155,17 @@ def reddit_rows(n, rows, w):
             if sub and not w.has(key):
                 w.add(id=key, kind="subscription", author="me", is_me=True, thread=sub, thread_name=f"r/{sub}", title=f"r/{sub}",
                       text=f"Subscribed to r/{sub}", url=f"https://www.reddit.com/r/{sub}/", meta={"file": n})
+            elif sub:
+                lost(w, reason="same_as_another", what=n, tally=True)
             continue
         link = r.get("permalink") or ""
         sub, words = reddit_link(link)
         key = f"{n}:{r.get('id') or link}"
         if not (r.get("id") or link) or w.has(key):
+            if r.get("id") or link:
+                lost(w, reason="same_as_another", what=n, tally=True)
+            else:
+                lost(w, reason="row_without_id", what=n, tally=True)
             continue
         vote = (r.get("direction") or "").strip().lower()
         did = {"up": "upvoted", "down": "downvoted"}.get(vote, "took back a vote on") if kind == "vote" else "saved"
@@ -2945,6 +3192,10 @@ def reddit_chats(rows, w):
         ch, sender = r.get("channel_url"), r.get("username")
         key = r.get("message_id") or rid(ch, r.get("created_at"), sender, (r.get("message") or "")[:40])
         if not (r.get("message") or "").strip() or w.has(key):
+            if (r.get("message") or "").strip():
+                lost(w, reason="same_as_another", what="chat_history.csv", tally=True)
+            else:
+                lost(w, reason="row_with_nothing_in_it", what="chat_history.csv", tally=True, detail="a message with no text")
             continue
         me = mine(sender)
         others = sorted(p for p in people[ch] if not mine(p))
@@ -3002,6 +3253,8 @@ def spotify_searches(e, w):
         ts = parse_time(re.sub(r"\[.*\]$", "", str(it.get("searchTime") or ""))) if q else None
         key = rid("search", ts, q)
         if not q or w.has(key):
+            if q:
+                lost(w, reason="same_as_another", what=e.name, tally=True)
             continue
         w.add(id=key, kind="search", ts=ts, author="me", is_me=True, title=q[:300], text=q,
               meta={k: v for k, v in (("product", "Spotify"), ("platform", it.get("platform")),
@@ -3029,6 +3282,14 @@ def spotify_plays(e, w, after=None):
         if ts and (last is None or ts > last):
             last = ts
         if ms < 10_000 or not track or w.has(key) or (after and ts and ts <= after):
+            if ms < 10_000:
+                lost(w, reason="played_under_ten_seconds", what=e.name, tally=True)
+            elif not track:
+                lost(w, reason="row_with_nothing_in_it", what=e.name, tally=True, detail="a play with no name")
+            elif w.has(key):
+                lost(w, reason="same_as_another", what=e.name, tally=True)
+            else:
+                lost(w, reason="same_as_another", what=e.name, tally=True, detail="in the extended history too: read from it")
             continue
         album = it.get("master_metadata_album_album_name")
         # Where it was played (country), why it stopped, shuffle and private sessions: Extended history only. Its IP
@@ -3070,6 +3331,10 @@ def spotify_playlists(e, w):
             uri = t.get("trackUri") or ep.get("episodeUri") or book.get("audiobookUri") or local.get("uri")
             key = f"{pid}:{j}"
             if not title or w.has(key):
+                if title:
+                    lost(w, reason="same_as_another", what=e.name, tally=True)
+                else:
+                    lost(w, reason="row_with_nothing_in_it", what=e.name, tally=True, detail="a playlist's item with no name")
                 continue
             what = "song" if t else "episode" if ep else "audiobook" if book else "file"
             w.add(id=key, kind="saved", ts=parse_time(it.get("addedDate")), author="me", is_me=True, thread=pid, thread_name=name,
@@ -3097,6 +3362,10 @@ def spotify_library(e, w):
             by = it.get("artist") or it.get("publisher") or it.get("show")
             key = rid(k, it.get("uri"), name, by)
             if not name or w.has(key):
+                if name:
+                    lost(w, reason="same_as_another", what=e.name, tally=True)
+                else:
+                    lost(w, reason="row_with_nothing_in_it", what=e.name, tally=True, detail=f"one of {k} with no name")
                 continue
             w.add(id=key, kind=kind, author="me", is_me=True, title=str(name)[:300],
                   text=f"{verb} on Spotify: " + " — ".join(str(x) for x in (name, by, it.get("album") if it.get("track") else None) if x),
@@ -3335,6 +3604,7 @@ def whatsapp(es, W, used):
             media = [f for f in (folder.get(n.strip()) for n in names) if f and f is not e]
             used.update(f.path for f in media)  # its own, not other_files'
             if w.has(key):
+                lost(w, reason="same_as_another", what=thread, tally=True)
                 continue  # in an export of this chat read already
             dest = MEDIA / "whatsapp_export" / re.sub(r"[/:\\]", "-", thread)
             files = [x for x in (save_media(f, dest / f.name, local_utc(when)) for f in media) if x]
@@ -3496,9 +3766,14 @@ def slack_day(e, w, users, convs, names):
             continue
         sub, ts, uid = (m.get(k) if isinstance(m.get(k), str) else None for k in ("subtype", "ts", "user"))
         if m.get("type", "message") != "message" or sub in SLACK_SKIP:
+            if m.get("type", "message") != "message":
+                lost(w, reason="not_a_message", what=folder, tally=True, detail=str(m.get("type"))[:40])
+            else:
+                lost(w, reason="joined_or_left_not_kept", what=folder, tally=True)
             continue
         key = f"{folder}:{ts}" if ts else f"{folder}:{rid(e.path, uid, m.get('text'))}"
         if w.has(key):
+            lost(w, reason="same_as_another", what=folder, tally=True)
             continue
         profile = m.get("user_profile") if isinstance(m.get("user_profile"), dict) else {}
         bot = m.get("bot_profile") if isinstance(m.get("bot_profile"), dict) else {}
@@ -3509,6 +3784,8 @@ def slack_day(e, w, users, convs, names):
         notes = ["\n".join(slack_markup(x, users, names) for x in (a.get("pretext"), a.get("title"), a.get("text") or a.get("fallback")) if x)
                  for a in listish(m.get("attachments"))
                  if isinstance(a, dict) and (is_bot or not text or a.get("is_share") or a.get("is_msg_unfurl"))]
+        if len(notes) < sum(isinstance(a, dict) for a in listish(m.get("attachments"))):  # the rest: previews of a link in the text
+            lost(w, reason="link_preview_not_kept", what=folder, cut=True, tally=True)
         files = [f for f in listish(m.get("files")) or ([m["file"]] if isinstance(m.get("file"), dict) else []) if isinstance(f, dict)]
         shown = [f.get("title") or f.get("name") for f in files]
         text = "\n".join(x for x in (text, *notes, *(f"[file: {n}]" if n else "[a file Slack no longer keeps]" for n in shown)) if x)
@@ -3557,6 +3834,7 @@ def slack_text(es, W, used):
             times[mark] += 1
             key = f"{'dms' if dm else 'channels'}/{stem}:{rid(*mark)}" + (f"#{times[mark]}" if times[mark] > 1 else "")
             if w.has(key):
+                lost(w, reason="same_as_another", what=e.path, tally=True)
                 continue
             me = is_me_name(who)
             w.add(id=key, kind="message", ts=parse_time(when + "+00:00"), author="me" if me else who, is_me=me, thread=stem,
@@ -3605,6 +3883,7 @@ def save_media(e, dest, ts):
     land outside corpus/media/ (a crafted export's ../ or absolute uri) or the file in the zip is damaged (said so)."""
     if not dest.resolve().is_relative_to(MEDIA.resolve()):
         print(f"[imports] skipped a file whose name points outside corpus/media: {str(dest)[-80:]}")
+        aside(reason="name_points_outside_the_export", what=str(dest)[-300:], detail="it would be copied outside corpus/media")
         return None
     if MEDIA not in _reclone:
         _reclone[MEDIA] = not common.MANIFEST.with_name(".media-cloned").exists()
@@ -3620,6 +3899,7 @@ def save_media(e, dest, ts):
         except DAMAGED as x:  # no half a file left; the message, photo or page it's in is kept without it
             dest.unlink(missing_ok=True)
             print(f"[imports] couldn't copy {e.origin}: {e.path} ({type(x).__name__}: {str(x)[:120]})")
+            aside(reason="could_not_be_copied", what=entry_name(e), detail=type(x).__name__, bytes=e.size)
             return None
     if ts:
         t = datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
@@ -3687,6 +3967,7 @@ def google_chat(es, W, used):
                     paths.append(saved)
             key = msg.get("message_id") or rid(group, msg.get("created_date"), msg.get("text"))
             if w.has(key):
+                lost(w, reason="same_as_another", what=group, tally=True)
                 continue
             w.add(id=key, kind="message", ts=ts, author=who.get("name") or who.get("email"),
                   is_me=is_me_email(who.get("email")) or is_me_name(who.get("name")), thread=group,
@@ -3816,11 +4097,12 @@ def notion_export(es, W, used):
             if f and PurePosixPath(f.name).suffix.lower() not in DOC_EXT:  # the page's (a PDF's text is read as a document too)
                 used.add(f.path)
         if seen:
+            lost(W("notion_export"), reason="same_as_another", what=e.origin, tally=True, detail="a page exported twice")
             continue
         other = cached[pid][2] if pid in cached else None  # a page someone else in the workspace made
         W("notion_export").add(id=pid, kind="note", ts=ts, author=other or "me", is_me=not other,
                                thread=rel(e.path).split("/")[0], thread_name=crumbs(e.path) or None, title=title[:300],
-                               text=body[:200_000],
+                               text=clip(W("notion_export"), body, 200_000, e.path),
                                meta={"path": rel(e.path), "ts_from": ts_from, "modified": modified, "files": files or None})
     used.update(e.path for e in mine if rel(e.path) == "index.html")  # the HTML export's list of its pages
     tables = {}
@@ -3830,6 +4112,10 @@ def notion_export(es, W, used):
             tables[m.group(1)] = e  # Notion writes the current view and _all; keep _all
     for pid, e in tables.items():
         used.update(x.path for x in mine if x.path.endswith(".csv") and pid in x.path)
+        for x in mine:
+            if x is not e and x.path.endswith(".csv") and pid in x.path:
+                aside(reason="same_as_another", what=entry_name(x), bytes=x.size,
+                      detail="another copy of a table: the one with every row (_all) is read")
         try:
             text = e.text().lstrip("\ufeff")
         except DAMAGED as x:
@@ -3838,7 +4124,9 @@ def notion_export(es, W, used):
         if not W("notion_export").has(f"{pid}:table"):
             W("notion_export").add(id=f"{pid}:table", kind="database", author="me", is_me=True, thread=rel(e.path).split("/")[0],
                                    thread_name=crumbs(e.path) or None, title=NOTION_ID.sub("", PurePosixPath(e.path).name),
-                                   text=text[:200_000], meta={"path": rel(e.path)})
+                                   text=clip(W("notion_export"), text, 200_000, e.path), meta={"path": rel(e.path)})
+        else:
+            lost(W("notion_export"), reason="same_as_another", what=e.origin, tally=True, detail="a table exported twice")
 
 
 # Fitbit's series by the reading: a minute's steps, distance, calories or floors, heart rate every few seconds, blood
@@ -4122,6 +4410,9 @@ def fitbit_routes(es, used, mapped):
         source = key if key in mapped else f"{key}_other"
         AV.setdefault(source, other_avenue(key))
         files = groups.setdefault((source, e.path[:m.end(1)]), {})
+        if m["start"] in files:  # the smaller copy isn't read
+            aside(reason="same_as_another", what=source, tally=True, detail="a Fitbit file in two exports: the larger is read",
+                  bytes=min(e.size or 0, files[m["start"]].size or 0))
         if m["start"] not in files or (e.size or 0) > (files[m["start"]].size or 0):
             files[m["start"]] = e
     used.update(mine)
@@ -4172,8 +4463,10 @@ def fitbit_routes(es, used, mapped):
                     t = datetime.fromisoformat(row[0].strip().replace("Z", "+00:00")).astimezone(timezone.utc)
                     lat, lon = float(cell(la)), float(cell(lo))
                 except (TypeError, ValueError, IndexError):
+                    aside(reason="point_that_cant_be_read", what=f"{source}: gps_location", tally=True)
                     continue
                 if not (-90 <= lat <= 90 and -180 <= lon <= 180) or abs(lat) < 0.01 and abs(lon) < 0.01:  # nowhere, or 0,0
+                    aside(reason="point_at_nowhere", what=f"{source}: gps_location", tally=True)
                     continue
                 try:
                     alt = float(cell(al))
@@ -4183,6 +4476,7 @@ def fitbit_routes(es, used, mapped):
                 r = on.get(dev)
                 w = workout(t, r and r["workout"])
                 if r and t <= r["points"][-1][0]:  # the same point again (a file's edge), or one out of order
+                    aside(reason="same_as_another", what=f"{source}: gps_location", tally=True, detail="a point again, or out of order")
                     continue
                 if r and ((t - r["points"][-1][0]).total_seconds() > FITBIT_GAP and not (w and w is r["workout"]) or
                           w and r["workout"] and w is not r["workout"]):  # a gap, outside one workout; or the next workout
@@ -4220,33 +4514,45 @@ def fitbit_days(es, W, used):
         source = key if key in mapped else f"{key}_other"
         AV.setdefault(source, other_avenue(key))
         files = groups.setdefault((kind, source), {})
+        if m["start"] in files:  # the smaller copy isn't read
+            aside(reason="same_as_another", what=source, tally=True, detail="a Fitbit file in two exports: the larger is read",
+                  bytes=min(e.size or 0, files[m["start"]].size or 0))
         if m["start"] not in files or (e.size or 0) > (files[m["start"]].size or 0):  # the same batch in two exports: once
             files[m["start"]] = e
         roots.setdefault(source, set()).add(e.path[:m.end(1)])
     used.update(mine)
     zones = {source: fitbit_zone(es, r) for source, r in roots.items()}
     days = {}  # (source, series) -> {day: (the kind of file it's read from, {device: [parts, groups]})}
+    skipped = collections.Counter()  # (source, series, why, detail) -> how many readings or days: recorded once the writers are open
+    why = lambda source, series, reason, detail=None: (source, series, reason, detail)  # noqa: E731
     for (kind, source), files in sorted(groups.items()):  # in FITBIT_FILES' order: the first kind with a day has it
         _, series, clock, cols, by = FITBIT_FILES[kind]
         zone, have, seen = zones[source] if clock == "utc" else False, days.setdefault((source, series), {}), set()
+        no_value, again = why(source, series, reason="reading_without_a_value"), why(source, series, reason="same_as_another")
+        no_day, summed = why(source, series, reason="row_without_time"), why(source, series, reason="readings_kept_as_a_days_figures")
         for start in sorted(files):
             e = files[start]
-            before, seen, on, got = seen, set(), {}, {}
+            before, seen, on, got, count = seen, set(), {}, {}, collections.Counter()
             try:
                 for t, dev, grp, vals in fitbit_readings(e, cols, by):
                     if cols and (vals[0] is None or series == "heart_rate" and vals[0] <= 0):
+                        count[no_value] += 1
                         continue
                     key = hash((t, dev, grp))  # (a number, not the strings: a month's readings are half a million)
                     if key in seen:
+                        count[again] += 1
                         continue
                     seen.add(key)
                     if key in before:  # a batch repeats the readings at its edge that the one before it has
+                        count[again] += 1
                         continue
                     minute = t[:14] if t[2:3] == "/" else t[:16]  # a minute's readings are on one day: worked out once
                     if minute not in on:
                         on[minute] = fitbit_day(t, zone)
                     if on[minute] is None:
+                        count[no_day] += 1
                         continue
+                    count[summed] += 1
                     parts, sums = got.setdefault(on[minute], {}).setdefault(dev, [{}, {}])
                     for (_, part, times), v in zip(cols, vals):
                         if v is not None:
@@ -4258,17 +4564,23 @@ def fitbit_days(es, W, used):
                 unreadable(e, x, used)
                 seen = before
                 continue
+            skipped.update(count)
             for day, devs in got.items():
                 if have.setdefault(day, (kind, {}))[0] == kind:  # else an earlier kind of file has this day
                     for dev, (parts, sums) in devs.items():
                         fitbit_merge(have[day][1].setdefault(dev, [{}, {}]), parts, sums)
+                else:
+                    skipped[why(source, series, reason="same_as_another", detail="a day in two kinds of file: read from the first")] += 1
     for source, rec, dropped in fitbit_routes(es, used, mapped):
         w = W(source)
         FITBIT_WRITTEN.add(source)
         if not w.has(rec["id"]):
             w.add(**rec)
+        else:
+            lost(w, reason="same_as_another", what="gps_location", tally=True, detail="a route")
         if dropped:
             w.notes["raw_points_not_kept"] = w.notes.get("raw_points_not_kept", 0) + dropped
+            lost(w, reason="raw_location_points_not_kept", what="gps_location", cut=True, tally=True, rows=dropped)
     for (source, series), have in sorted(days.items()):
         if not have:
             continue
@@ -4280,6 +4592,12 @@ def fitbit_days(es, W, used):
             w.add(id=f"fitbit:{series}:{day}", kind="activity", ts=f"{day}T00:00:00", author="me", is_me=True,
                   title=FITBIT_KINDS[series][0], text=text,
                   meta={"series": series, "day": day, **meta, **({"zone": zone.key} if zone else {})})
+    for (source, series, reason, detail), n in skipped.items():
+        how = dict(tally=True, detail=detail, rows=n, cut=reason == "readings_kept_as_a_days_figures")
+        if source in FITBIT_WRITTEN:
+            lost(W(source), reason, f"fitbit {series}", **how)
+        else:  # none of its days came to a record: no Writer was opened for it
+            aside(reason, f"{source}: fitbit {series}", **how)
 
 
 # Takeout's index of what's in it (archive_browser.html; Archiv_Übersicht.html in German): the one page at its top.
@@ -4299,9 +4617,11 @@ def other_documents(es, W, used):
             continue
         # One document is its place in the export and what it holds: the same Drive file in every Takeout since (or in
         # two zips of one) is kept once; a changed one, or another account's under the same name, is one of its own.
-        w = W("imported_documents")
+        w = current(W("imported_documents"))
         key = f"{e.path}#{hashlib.sha1(data).hexdigest()[:12]}"
+        _DOCS_READ.add((e.origin, e.path))
         if w.has(key):
+            lost(w, reason="same_as_another", what=e.origin, tally=True, detail="the same file in another export", bytes=e.size)
             continue
         try:
             if ext == ".pdf":
@@ -4325,10 +4645,15 @@ def other_documents(es, W, used):
                 text = "\n\n".join("".join(c.get("source", [])) for c in json.loads(data).get("cells", []))
             else:
                 text = data.decode("utf-8", "replace")
-        except Exception:
+        except Exception as x:
             text = ""
+            lost(w, reason="could_not_be_read_name_kept", what=entry_name(e), cut=True, detail=f"{ext} {type(x).__name__}", bytes=e.size)
+        else:
+            if not text.strip():  # a scan, pictures only
+                lost(w, reason="no_text_found_name_kept", what=entry_name(e), cut=True, detail=ext, bytes=e.size)
         title = re.sub(r"\s[0-9a-f]{32}$", "", PurePosixPath(e.name).stem)  # Notion appends page ids
-        w.add(id=key, kind="document", author="me", title=title, text=re.sub(r"[ \t]+", " ", text).strip()[:200_000] or title,
+        w.add(id=key, kind="document", author="me", title=title,
+              text=clip(w, re.sub(r"[ \t]+", " ", text).strip(), 200_000, entry_name(e), detail=ext) or title,
               thread=e.origin, thread_name=str(PurePosixPath(e.path).parent), meta={"origin": e.origin, "path": e.path, "ext": ext})
 
 
@@ -4357,15 +4682,18 @@ def other_avenue(key):
     return f"Files in the {key} export that no specific parser reads, one record per item. {DROP}"
 
 
-def flat(x, prefix="", out=None):
-    """Nested JSON -> [(dotted key, value)] for readable text."""
+def flat(x, prefix="", out=None, cut=None):
+    """Nested JSON -> [(dotted key, value)] for readable text. A list in it is read up to its 50th item: cut, a list when
+    given, is told of the rest as (the list's key, how many)."""
     out = [] if out is None else out
     if isinstance(x, dict):
         for k, v in x.items():
-            flat(v, f"{prefix}{k}.", out)
+            flat(v, f"{prefix}{k}.", out, cut)
     elif isinstance(x, list):
+        if cut is not None and len(x) > 50:
+            cut.append((prefix[:-1], len(x) - 50))
         for v in x[:50]:
-            flat(v, prefix, out)
+            flat(v, prefix, out, cut)
     elif x not in (None, ""):
         out.append((prefix[:-1], str(x)))
     return out
@@ -4418,15 +4746,17 @@ def other_data(es, W, used):
                 items = ytd(e)
             else:
                 items = e.json()
-        except Exception:
+        except Exception as x:
+            _UNREAD[(e.origin, e.path)] = type(x).__name__  # unclaimed_ledger records it, with the other files nothing read
             continue
+        cuts, drops = [], []  # lists inside an item past their 50th; whole lists left out, as (why, which, how many)
         # One record per item of each list in the file, wherever it sits, and one for whatever else the file says.
         # Lists of logins or device ids stay out like the files named so. Groups are (title, id prefix, items as
         # lists of (key, value) pairs); a plain list keeps the ids it always had (path#n), and so does a file
         # whose only list sits at the top or that has none (one record, path#0).
         stem = PurePosixPath(e.path).stem
         if isinstance(items, list):
-            groups = [(stem.replace("_", " "), "", [flat(it) for it in items])]
+            groups = [(stem.replace("_", " "), "", [flat(it, cut=cuts) for it in items])]
         elif isinstance(items, dict):
             lists = list(item_lists(items))
             # Discord's newer files describe their own columns (metadata > columns): that's no one's data. Lists a
@@ -4435,34 +4765,58 @@ def other_data(es, W, used):
                     and not re.search(LEFTOVER_SECURITY, "/".join(p), re.I)
                     and not re.search(r"(^|/)(columns|schema)$", "/".join(p), re.I)
                     and not any(re.search(LEFTOVER_IDS, str(k), re.I) for k in l[0])]
+            for p, l in lists:
+                if ".".join(p) in MAPPED.get(e.path, ()):
+                    continue
+                if re.search(LEFTOVER_SECURITY, "/".join(p), re.I):
+                    reason = "login_or_security_details"
+                elif re.search(r"(^|/)(columns|schema)$", "/".join(p), re.I):
+                    reason = "describes_its_own_columns"
+                elif any(re.search(LEFTOVER_IDS, str(k), re.I) for k in l[0]):
+                    reason = "device_or_ad_ids"
+                else:
+                    continue
+                drops.append((reason, f"{entry_name(e)} > {'/'.join(p)}", len(l)))
             plain = len(lists) == 1 and len(lists[0][0]) == 1
-            groups = [(" / ".join(p[-2:]), "" if plain else "/".join(p) + "#", [flat(it) for it in l]) for p, l in keep]
+            groups = [(" / ".join(p[-2:]), "" if plain else "/".join(p) + "#", [flat(it, cut=cuts) for it in l]) for p, l in keep]
             taken = tuple(".".join(p) + "." for p, _ in lists) + tuple(m + "." for m in MAPPED.get(e.path, ()))
-            rest = [(k, v) for k, v in flat(items) if not (k + ".").startswith(taken)]
+            more = []
+            rest = [(k, v) for k, v in flat(items, cut=more) if not (k + ".").startswith(taken)]
+            cuts += [(k, n) for k, n in more if not (k + ".").startswith(taken)]
             if rest:
                 groups.append((stem.replace("_", " "), "rest#" if lists else "", [rest]))
         else:
-            groups = [(stem.replace("_", " "), "", [flat(items)])]
+            groups = [(stem.replace("_", " "), "", [flat(items, cut=cuts)])]
         if not groups:  # a mapping read all of it
             used.add(e.path)
+            for reason, which, n in drops:
+                aside(reason, which, rows=n)
             continue
         source = f"{leftover_source(e)}_other"
         LEFTOVER_WRITTEN.add(source)
         AV.setdefault(source, other_avenue(leftover_source(e)))
         used.add(e.path)
         w = W(source)
+        for reason, which, n in drops:
+            lost(w, reason, which, rows=n)
+        for _, n in cuts:
+            lost(w, reason="list_cut", what=e.path, cut=True, tally=True, rows=n, detail="a list inside an item: its first 50 are kept")
         for title, prefix, group in groups:
             for n, pairs in enumerate(group):
+                fields = len(pairs)
                 pairs = [(k, v) for k, v in pairs if not re.search(LEFTOVER_FIELDS, k.rsplit(".", 1)[-1], re.I)]
+                if len(pairs) < fields:
+                    lost(w, reason="login_or_device_field_not_kept", what=e.path, cut=True, tally=True)
                 if not pairs:
                     continue
                 ts = next((t for k, v in pairs if re.search(r"(date|time|created|timestamp)", k, re.I)
                            for t in [leftover_time(v)] if t), None)
                 key = f"{e.path}#{prefix}{n}"
                 if w.has(key):
+                    lost(w, reason="same_as_another", what=e.path, tally=True)
                     continue
                 w.add(id=key, kind="record", ts=ts, author="me", title=title,
-                      text=f"{title}: " + "; ".join(f"{k}: {v}" for k, v in pairs)[:20000], meta={"file": e.path})
+                      text=f"{title}: " + clip(w, "; ".join(f"{k}: {v}" for k, v in pairs), 20000, key), meta={"file": e.path})
 
 
 def other_files(es, W, used):
@@ -4570,6 +4924,51 @@ def unclaimed_ledger(es, used):
         _reclone[MEDIA] = False
     print(f"[imports] {sum(g['files'] for g in groups.values()):,} export files no parser read "
           f"({sum(g['bytes'] for g in groups.values()) / 1e6:,.0f} MB), listed in manifest.json _imports_unclaimed")
+    record_left_out(es, used)
+
+
+def unread_reason(e):
+    """Why no parser read an export's file, as (a reason code, a detail): the rules of the catch-alls (other_documents,
+    other_data, other_files), which are the last to turn a file down."""
+    ext = PurePosixPath(e.name).suffix.lower()
+    data = ext in (".json", ".csv", ".js")
+    reason, detail = "no_reader_for_this_kind_of_file", ext or "(no extension)"
+    if (e.origin, e.path) in _UNREAD:
+        reason = "could_not_be_read"
+        detail = f"{ext} {_UNREAD[(e.origin, e.path)]}"
+    elif not e.size:
+        reason = "empty_file"
+    elif ext in DOC_EXT and e.size > 60 * 2**20 or data and e.size > 50 * 2**20:
+        reason = "file_too_big"
+    elif ext in DOC_EXT and "Takeout/Keep/" in e.path:
+        reason = "empty_file"
+        detail = "a Keep note's page with no title or words"
+    elif re.search(LEFTOVER_NO_INFO, e.path) or ext in DOC_EXT and TAKEOUT_INDEX.search(e.path):
+        reason = "app_or_viewer_file"
+    elif data and re.search(LEFTOVER_SECURITY, e.path, re.I) and not FIT.search(e.path):
+        reason = "login_or_security_details"
+    elif data and re.search(LEFTOVER_OTHERS, e.path, re.I):
+        reason = "not_yours"
+        detail = "people a service suggested, another server's emoji"
+    return reason, detail
+
+
+def record_left_out(es, used):
+    """corpus/left_out/imports.jsonl: what the exports in corpus/imports/ hold that reached no source. What was set
+    aside as the run went (aside: archives and files entries() couldn't hand to the parsers, copies of a file read
+    elsewhere, photos that couldn't be copied), and every file no parser read, each with why (the ledger's
+    _imports_unclaimed, file by file). What a parser leaves out of a file it does read is in its own source's record."""
+    with common.LeftOut("imports") as left:
+        for reason, what, how in _ASIDE:
+            left.add(reason, what, **how)
+        read = size = 0
+        for e in es:
+            if e.path in used or (e.origin, e.path) in _DOCS_READ:
+                read, size = read + 1, size + (e.size or 0)
+                continue
+            reason, detail = unread_reason(e)
+            left.add(reason, entry_name(e), detail=detail, bytes=e.size or 0)
+        left.kept = {"files": read, "bytes": size}
 
 
 if __name__ == "__main__":

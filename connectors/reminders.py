@@ -26,10 +26,12 @@ def main():
                 con = connect(snapshot_sqlite(path, f"reminders/{path.name}"))
                 if "ZREMCDREMINDER" not in tables(con):  # Data-local before anything was put on this Mac, a store being made
                     w.notes["stores_without_reminders"] = w.notes.get("stores_without_reminders", 0) + 1
+                    w.left_out("empty_file", path.name)
                     continue
                 read(con, path, w)
-            except sqlite3.DatabaseError:
+            except sqlite3.DatabaseError as e:
                 w.notes.setdefault("unreadable", []).append(path.name)
+                w.left_out("could_not_be_read", path.name, detail=type(e).__name__)
 
 
 def read(con, path, w):
@@ -41,8 +43,13 @@ def read(con, path, w):
     want = ("Z_PK", "ZIDENTIFIER", "ZTITLE", "ZNOTES", "ZCOMPLETED", "ZCOMPLETIONDATE", "ZCREATIONDATE", "ZDUEDATE", "ZFLAGGED",
             "ZPRIORITY", "ZLIST", "ZPARENTREMINDER", "ZLASTMODIFIEDDATE")
     where = " where ZMARKEDFORDELETION is not 1" if "ZMARKEDFORDELETION" in cols else ""
+    if where:  # reminders you deleted, still in the store until it's tidied
+        deleted = con.execute("select count(*) from ZREMCDREMINDER where ZMARKEDFORDELETION = 1").fetchone()[0]
+        if deleted:
+            w.left_out("deleted_reminder", f"{path.name} reminders", tally=True, rows=deleted)
     for r in con.execute(select(con, "ZREMCDREMINDER", want) + where):
         if not (r["ZTITLE"] or r["ZNOTES"]):
+            w.left_out("reminder_without_words", f"{path.name} reminders", tally=True)
             continue
         if isinstance(r["ZIDENTIFIER"], bytes):
             w.skip(str(r["ZIDENTIFIER"]))  # an earlier run's id for it: the bytes as Python printed them

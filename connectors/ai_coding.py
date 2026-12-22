@@ -9,7 +9,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-from common import HOME, LIB, Writer, from_unix, snapshot_sqlite
+from common import HOME, LIB, Writer, from_unix, left_out, snapshot_sqlite
 
 AVENUE = ("Local JSONL. Claude Code: ~/.claude/projects/<cwd-slug>/<session>.jsonl (CLI and the desktop "
           "app's Code tab share this). Codex: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl, thread names in "
@@ -33,7 +33,9 @@ def _lines(f):
     isn't a record, is passed over."""
     try:
         text = f.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    except OSError as e:
+        if not isinstance(e, FileNotFoundError):
+            left_out("could_not_be_read", f, detail=type(e).__name__)
         return []
     out = []
     for line in text.splitlines():
@@ -41,9 +43,12 @@ def _lines(f):
             try:
                 r = json.loads(line)
             except ValueError:
+                left_out("line_not_whole", f, tally=True, chars=len(line))
                 continue
             if isinstance(r, dict):
                 out.append(r)
+            else:
+                left_out("line_not_a_record", f, tally=True, chars=len(line))
     return out
 
 
@@ -53,19 +58,46 @@ def _text(content):
     return "\n".join(b.get("text", "") for b in content or [] if b.get("type") in ("text", "input_text", "output_text"))
 
 
+# The parts of a message that aren't its words, and so aren't kept (the message is, where it has words).
+NOT_WORDS = {"thinking": "thinking_not_kept", "redacted_thinking": "thinking_not_kept", "tool_use": "tool_call_not_kept",
+             "tool_result": "tool_output_not_kept", "image": "image_not_kept"}
+
+
+def _not_words(content, what):
+    """Record the parts of a message that _text passes over: thinking, tool calls and what they gave back, images."""
+    for b in content if isinstance(content, list) else []:
+        kind = b.get("type") if isinstance(b, dict) else None
+        if kind not in ("text", "input_text", "output_text"):
+            lost = len(b.get("thinking") or "") if kind == "thinking" else 0
+            left_out(NOT_WORDS.get(kind, "part_not_kept"), what, cut=True, tally=True, chars=lost,
+                     detail=None if kind in NOT_WORDS else str(kind))
+
+
+def _noise(text):
+    """The prefix that marks a "user" message as one the tool wrote (a command's output, a reminder), if it has one."""
+    return next((x for x in NOISE_PREFIXES if text.lstrip().startswith(x)), None)
+
+
 def claude_code(w):
     for f in sorted((HOME / ".claude/projects").glob("*/*.jsonl")):
         # Do It for Me's own sessions (Homecoming's agent, run in a homecoming-agent-* folder): the app's prompts, not yours.
         if AGENT_FOLDER in f.parent.name:
             w.notes["homecoming_agent_sessions"] = w.notes.get("homecoming_agent_sessions", 0) + 1
+            w.left_out("the_apps_own_agent_session", f)
             continue
         lines = _lines(f)
         title = next((r.get("customTitle") or r.get("title") for r in reversed(lines) if r.get("type") == "custom-title"), None)
         tool_names = {}
+        where = f.parent.name  # the project's folder: one line a rule for each, not one a message
         for r in lines:
             if r.get("type") not in ("user", "assistant") or r.get("isMeta") or r.get("isSidechain"):
+                if r.get("type") not in ("user", "assistant"):  # the tool's own bookkeeping: summaries, snapshots, titles
+                    w.left_out("not_a_message", where, detail=str(r.get("type")), tally=True)
+                else:
+                    w.left_out("written_by_the_tool_not_you" if r.get("isMeta") else "subagent_conversation", where, tally=True)
                 continue
             if not r.get("uuid") or w.has(r.get("uuid")):
+                w.left_out("same_as_another" if r.get("uuid") else "message_without_an_id", where, tally=True)
                 continue  # resumed sessions repeat earlier messages
             msg = r.get("message") or {}
             content = msg.get("content")
@@ -76,6 +108,7 @@ def claude_code(w):
                     if b.get("type") == "tool_use":
                         tool_names[b.get("id")] = b.get("name")
                 text = _text(content)
+                _not_words(content, where)
                 if text.strip():
                     w.add(id=r["uuid"], kind="ai_turn", author="claude-code", is_me=False, text=text,
                           **{**base, "meta": {**base["meta"], "model": msg.get("model")}})
@@ -88,11 +121,15 @@ def claude_code(w):
                         tool = tool_names.get(b.get("tool_use_id"), "tool")
                         rid = f"{r['uuid']}:{b.get('tool_use_id')}"
                         if w.has(rid):
+                            w.left_out("same_as_another", where, tally=True)
                             continue  # a forked or resumed session repeats the turn in another transcript
                         w.add(id=rid, kind="ai_turn", author="me", is_me=True,
                               text=f"[rejected {tool} call] {reason}".strip(),
                               **{**base, "meta": {**base["meta"], "decision": "rejected_tool", "tool_name": tool}})
             text = _text(content)
+            _not_words(content, where)
+            if text.strip() and _noise(text):
+                w.left_out("written_by_the_tool_not_you", where, detail=_noise(text), tally=True, chars=len(text))
             if text.strip() and not text.lstrip().startswith(NOISE_PREFIXES):
                 w.add(id=r["uuid"], kind="ai_turn", author="me", is_me=True, text=text, **base)
 
@@ -109,8 +146,14 @@ def _codex_file(f):
                 sid, cwd, forked, start = p.get("id"), p.get("cwd"), p.get("forked_from_id"), r.get("timestamp")
             continue
         if r.get("type") != "response_item" or p.get("type") != "message" or p.get("role") not in ("user", "assistant"):
+            # the tool's bookkeeping, its reasoning, its tool calls and their output, the instructions it was given
+            left_out("not_a_message", "codex sessions", tally=True,
+                     detail=f"{r.get('type')}: {p.get('role') if p.get('type') == 'message' else p.get('type')}")
             continue
         text = _text(p.get("content"))
+        _not_words(p.get("content"), "codex sessions")
+        if text.strip() and _noise(text):
+            left_out("written_by_the_tool_not_you", "codex sessions", detail=_noise(text), tally=True, chars=len(text))
         if text.strip() and not text.lstrip().startswith(NOISE_PREFIXES):
             msgs.append((p["role"], text, r.get("timestamp")))
     return sid or f.stem, cwd, forked, start, msgs
@@ -153,7 +196,11 @@ def codex(w):
             skip = _copied(msgs, said.get(forked, []), start) if forked and forked != sid else 0
             mine = said.setdefault(sid, [])
             rest = msgs[skip:]
-            for role, text, ts in rest[_copied(rest, mine, start):]:
+            again = _copied(rest, mine, start)
+            if skip or again:  # a fork's copy of its parent's conversation, a resumed session's of its own
+                w.left_out("same_as_another", f, rows=skip + again,
+                           detail="copied from the session it was forked from" if skip else "said earlier in the same session")
+            for role, text, ts in rest[again:]:
                 mine.append((role, text, ts))
                 me = role == "user"
                 w.add(id=f"codex:{sid}:{len(mine)}", kind="ai_turn", ts=ts, author="me" if me else "codex",
@@ -177,7 +224,8 @@ def cursor(w):
     try:
         con = sqlite3.connect(snapshot_sqlite(CURSOR_DB, "ai_coding/cursor-state.vscdb"))
         rows = dict(con.execute("select key, value from cursorDiskKV where key like 'composerData:%' or key like 'bubbleId:%'"))
-    except sqlite3.Error:
+    except sqlite3.Error as e:
+        w.left_out("could_not_be_read", CURSOR_DB, detail=type(e).__name__)
         return
     for key, raw in rows.items():
         if not key.startswith("composerData:") or not raw:
@@ -185,6 +233,7 @@ def cursor(w):
         try:
             c = json.loads(raw)
         except ValueError:
+            w.left_out("could_not_be_read", f"cursor:{key.split(':', 1)[1]}", detail="not JSON")
             continue
         cid = c.get("composerId") or key.split(":", 1)[1]
         name, created = c.get("name"), _ms(c.get("createdAt"))
@@ -198,6 +247,8 @@ def cursor(w):
                     bubbles.append(None)
         for n, b in enumerate(bubbles):
             if not isinstance(b, dict) or b.get("type") not in (1, 2) or not (b.get("text") or "").strip():
+                w.left_out("could_not_be_read" if not isinstance(b, dict) else "not_a_message" if b.get("type") not in (1, 2)
+                           else "message_without_words", "cursor conversations", tally=True)
                 continue
             me = b["type"] == 1
             w.add(id=f"cursor:{cid}:{b.get('bubbleId') or n}", kind="ai_turn", ts=_ms(b.get("createdAt")) or created,
@@ -243,6 +294,8 @@ def _response_text(parts):
                 out.append(v)
             elif isinstance(p.get("content"), dict) and isinstance(p["content"].get("value"), str):
                 out.append(p["content"]["value"])
+            else:  # a tool call, a file it looked at, a progress note: not the answer's words
+                left_out("part_not_kept", "editor chat answers", cut=True, tally=True, detail=str(p.get("kind")))
     return "".join(out)
 
 
@@ -253,7 +306,8 @@ def vscode_chat(w):
             try:
                 text = f.read_text(errors="replace")
                 s = _replay([json.loads(l) for l in text.splitlines() if l.strip()]) if f.suffix == ".jsonl" else json.loads(text)
-            except (ValueError, OSError, KeyError, IndexError, TypeError):
+            except (ValueError, OSError, KeyError, IndexError, TypeError) as e:
+                w.left_out("could_not_be_read", f, detail=type(e).__name__)
                 continue
             sid = s.get("sessionId") or f.stem
             title = s.get("customTitle")
@@ -278,7 +332,12 @@ def agent_session(rec):
 
 
 def main():
-    with Writer("ai_coding", AVENUE, forget=agent_session) as w:
+    def forget(rec):
+        if agent_session(rec):  # kept by an earlier run, before these were left out
+            w.left_out("the_apps_own_agent_session", "kept by an earlier run", tally=True)
+            return True
+        return False
+    with Writer("ai_coding", AVENUE, forget=forget) as w:
         claude_code(w)
         codex(w)
         cursor(w)

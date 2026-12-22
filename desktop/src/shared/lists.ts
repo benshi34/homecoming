@@ -3,7 +3,7 @@
 import { BY_ID } from './catalog.ts';
 import type { SourceView } from './types.ts';
 
-export type Nav = 'overview' | 'ask' | 'explore' | 'ai' | 'yoursetup' | 'general' | 'todo' | 'working' | 'done' | 'setup' | 'found' | 'hub';
+export type Nav = 'overview' | 'ask' | 'yourself' | 'explore' | 'ai' | 'yoursetup' | 'general' | 'todo' | 'working' | 'done' | 'setup' | 'found' | 'hub';
 
 // Who you are lives in Your Setup (seen and changed there), not among the checks to fix or turn on.
 export const IN_YOUR_SETUP = new Set(['identity']);

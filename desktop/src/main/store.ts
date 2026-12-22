@@ -80,6 +80,7 @@ function normalizeAsk(raw: unknown): AskSettings {
     .filter(([k, v]) => k in PROVIDER && typeof v === 'string'));
   return {
     provider: typeof r.provider === 'string' && r.provider in PROVIDER ? r.provider : DEFAULT_ASK.provider,
+    ...(r.providerChosen === true ? { providerChosen: true } : {}),
     models: strings(r.models),
     localServer: typeof r.localServer === 'string' && r.localServer in LOCAL_SERVERS ? r.localServer : DEFAULT_ASK.localServer,
     localUrl: typeof r.localUrl === 'string' && r.localUrl ? r.localUrl : DEFAULT_ASK.localUrl,

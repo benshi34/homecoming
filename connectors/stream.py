@@ -36,9 +36,10 @@ from zoneinfo import ZoneInfo
 CORPUS = Path(os.environ.get("CORPUS_DIR") or Path(__file__).resolve().parent.parent / "corpus")
 DB = CORPUS / "corpus.db"
 OUT = CORPUS / "stream"
-VERSION = 5  # bump when events change shape or rules change, so every month is rebuilt (2: whole days on their own date;
+VERSION = 6  # bump when events change shape or rules change, so every month is rebuilt (2: whole days on their own date;
 # 3: what services showed or decided about you left out everywhere, YouTube's comments and playlists, bookmarks;
-# 4: date-only calendar events and Discord DM fallback names; 5: records from 1900 on, a clock's first second left out)
+# 4: date-only calendar events and Discord DM fallback names; 5: records from 1900 on, a clock's first second left out;
+# 6: what each month leaves out is recorded, corpus/left_out/stream.jsonl)
 
 # ---------------------------------------------------------------- time
 
@@ -292,13 +293,33 @@ def chat_partner(r, mine):
     return r.thread_name
 
 
+# Why a record with one of DROP_TIERS isn't an event, as the left-out report names it.
+TIER_REASONS = {"device": "device_bookkeeping", "spam": "spam", "deleted": "deleted", "superseded": "earlier_version"}
+
+
+def not_an_event(r, ctx):
+    """Why a record is left out of the stream whatever it says (a reason code for the left-out report), or None."""
+    s, k, m = r.source, r.kind, r.meta
+    if s in DROP_SOURCES:
+        return "device_bookkeeping"
+    if (s, k) in DROP:
+        return "summary_or_state_not_an_event"
+    if k in DROP_KINDS:
+        return "shown_or_decided_by_a_service"
+    if m.get("tier") in DROP_TIERS:
+        return TIER_REASONS[m["tier"]]
+    if DROP_FILES.match(str(m.get("file") or "")):
+        return "export_bookkeeping_file"
+    if s == "phone_amdsqlitedb" and ctx.get("screen_time_iphone"):
+        return "same_as_another"  # the iPhone's app log; Screen Time has the same sessions
+    return None
+
+
 def classify(r, mine, ctx):
     """The Item a record becomes, or None to leave it out."""
     s, k, m, f = r.source, r.kind, r.meta, r.fields
-    if s in DROP_SOURCES or (s, k) in DROP or k in DROP_KINDS or m.get("tier") in DROP_TIERS or DROP_FILES.match(str(m.get("file") or "")):
+    if not_an_event(r, ctx):
         return None
-    if s == "phone_amdsqlitedb" and ctx.get("screen_time_iphone"):
-        return None  # the iPhone's app log; Screen Time has the same sessions
     app = app_name(s)
 
     # Conversations: a run of messages in one chat, until a pause of 45 minutes.
@@ -835,22 +856,28 @@ def connect():
 COLS = "rowid, source, id, kind, ts, ts_end, author, is_me, thread, thread_name, participants, title, text, url, meta"
 
 
-def month(name, con=None, progress=None):
+def month(name, con=None, progress=None, left=None):
     """Every event in a local month ('2026-09'), in order. Also how many records were read, and how many left out."""
     lo, hi = month_range(name)
-    return {"month": name, **between(lo, hi, con, progress)}
+    return {"month": name, **between(lo, hi, con, progress, left)}
 
 
-def between(lo, hi, con=None, progress=None):
+def between(lo, hi, con=None, progress=None, left=None):
     """Every event from one local time to another (a month; a day, for Ask), in order, with how many records were
-    read and how many left out."""
+    read and how many left out. left(reason, detail=, rows=): told of each record left out, and why (build's record
+    of it)."""
     con = con or connect()
     # A day either side in UTC, for records in their own time zones; then only what falls in the span locally.
     rows = con.execute(f"select {COLS} from records where ts >= ? and ts < ? order by ts",
                        ((lo - timedelta(days=1)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),
                         (hi + timedelta(days=1)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"))).fetchall()
     mine = me_names()
-    recs = [r for r in map(Rec, rows) if r.t and lo <= r.t < hi]
+    read = [Rec(row) for row in rows]
+    recs = [r for r in read if r.t and lo <= r.t < hi]
+    if left:  # a time that can't be read as one: in no month (counted in the month its first characters name)
+        for row, r in zip(rows, read):
+            if not r.t and str(row[4])[:7] == lo.strftime("%Y-%m"):
+                left("time_could_not_be_read", detail=r.source)
     ctx = {"screen_time_iphone": any(r.source == "app_usage" and "iphone" in str(r.meta.get("device") or "").lower() for r in recs)}
     items, left_out = [], 0
     for i, r in enumerate(recs):
@@ -864,9 +891,15 @@ def between(lo, hi, con=None, progress=None):
             items.append(it)
         else:
             left_out += 1
+            if left:  # (no reason of not_an_event's: an ad Google showed you, the one other thing classify leaves out)
+                left(not_an_event(r, ctx) or "shown_or_decided_by_a_service", detail=f"{r.source} {r.kind}")
     events = [event(run) for run in runs(merge_duplicates(items))]
     # Glances at an app (under 2 minutes in a run) are left out; Google's "used an app" records have no length.
-    events = [e for e in events if not (e["kind"] == "app" and e.get("seconds") is not None and 0 < e["seconds"] < 120)]
+    glance = lambda e: e["kind"] == "app" and e.get("seconds") is not None and 0 < e["seconds"] < 120  # noqa: E731
+    if left:
+        for e in filter(glance, events):
+            left("app_glance_under_two_minutes", detail=e["app"], rows=e["count"])
+    events = [e for e in events if not glance(e)]
     # In the order things happened, whatever zone each is written in (photos keep their own).
     events.sort(key=lambda e: (e.pop("_at"), e["kind"]))
     return {"records": len(recs), "left_out": left_out, "events": events}
@@ -880,11 +913,31 @@ def months(con=None):
     """Months with records, newest first, up to this one (a record dated later is a bad date, or a plan), and how
     many records each has (by UTC month, a close guide)."""
     con = con or connect()
-    rows = con.execute("select substr(ts, 1, 7), count(*) from records where ts >= '1900' and ts < '2100' "
-                       "and ts not like '1900-01-01T00:00:00%' and ts not like '1970-01-01T00:00:00%' and ts not like '2001-01-01T00:00:00%' and ts not in ('1900-01-01', '1970-01-01', '2001-01-01') "
-                       "group by 1 order by 1 desc").fetchall()
+    rows = con.execute(f"select substr(ts, 1, 7), count(*) from records where {REAL_DATE} group by 1 order by 1 desc").fetchall()
     now = this_month()
-    return [{"month": m, "records": n} for m, n in rows if re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", m or "") and m <= now]
+    return [{"month": m, "records": n} for m, n in rows if A_MONTH.fullmatch(m or "") and m <= now]
+
+
+# A record's time is one a month can be made of: from 1900 to 2100, and not the first second of a clock (1900, 1970,
+# 2001: what a time that was never set reads as).
+REAL_DATE = ("ts >= '1900' and ts < '2100' "
+             "and ts not like '1900-01-01T00:00:00%' and ts not like '1970-01-01T00:00:00%' and ts not like '2001-01-01T00:00:00%' and ts not in ('1900-01-01', '1970-01-01', '2001-01-01')")
+A_MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
+
+
+def never_in_a_month(con, left):
+    """Record (left: a common.LeftOut) the records no month of the stream is made of, counted by source: the ones with
+    no time (contacts, most settings), with a time that was never set or is no date, or dated after this month."""
+    for source, n in con.execute("select source, count(*) from records where ts is null or ts = '' group by 1"):
+        left.add("row_without_time", source, rows=n)
+    for source, n in con.execute(f"select source, count(*) from records where ts is not null and ts != '' and not ({REAL_DATE}) group by 1"):
+        left.add("placeholder_or_impossible_date", source, rows=n)
+    now = this_month()
+    for m, n in con.execute(f"select substr(ts, 1, 7), count(*) from records where {REAL_DATE} group by 1"):
+        if not A_MONTH.fullmatch(m or ""):
+            left.add("time_could_not_be_read", "records", rows=n)
+        elif m > now:  # a bad date, or a plan
+            left.add("dated_after_this_month", m, rows=n)
 
 
 def record_hash(*fields):
@@ -906,7 +959,16 @@ def signature(con, name):
 
 
 def build(everything=False, log=print):
-    """corpus/stream/YYYY-MM.jsonl for every month whose records changed since it was last written."""
+    """corpus/stream/YYYY-MM.jsonl for every month whose records changed since it was last written. What the stream
+    leaves out of each month, and the records in no month, are recorded for the left-out report (corpus/left_out/stream.jsonl)."""
+    import common  # here, not at the top: reading a month (Explore, Ask) needs none of it
+    if common.CORPUS != CORPUS:  # (this module pointed at another library than common's: nothing is recorded)
+        return _build(everything, log, None)
+    with common.LeftOut("stream") as left:
+        return _build(everything, log, left)
+
+
+def _build(everything, log, left):
     con = connect()
     OUT.mkdir(parents=True, exist_ok=True)
     index_file = OUT / "months.json"
@@ -927,8 +989,12 @@ def build(everything=False, log=print):
     for name in sorted(local):
         sig = signature(con, name)
         if not everything and index.get(name, {}).get("signature") == sig and (OUT / f"{name}.jsonl").exists():
+            if left:
+                left.still(name)  # as it was: what it left out when it was written still is
             continue
-        r = month(name, con)
+        # One line for each reason and kind of record in the month, counted (the records stay in corpus.db: they're
+        # left out of the stream only).
+        r = month(name, con, left=(lambda reason, _m=name, **how: left.add(reason, _m, tally=True, **how)) if left else None)
         if not r["events"]:
             (OUT / f"{name}.jsonl").unlink(missing_ok=True)
             index.pop(name, None)
@@ -946,6 +1012,10 @@ def build(everything=False, log=print):
     tmp = index_file.with_suffix(".tmp")
     tmp.write_text(json.dumps(dict(sorted(index.items())), indent=1))
     tmp.replace(index_file)
+    if left:
+        never_in_a_month(con, left)
+        left.kept = {"events": sum(v.get("events", 0) for v in index.values()),
+                     "records": sum(v.get("records", 0) - v.get("left_out", 0) for v in index.values())}
     log(f"stream: {built} month{'s' if built != 1 else ''} written, {len(index)} in corpus/stream/")
     return index
 

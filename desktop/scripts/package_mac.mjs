@@ -6,6 +6,7 @@
 //                          day it was built, which About Homecoming shows), py/ and data/
 //   Resources/connectors/  the connectors, with the vendored iLEAPP and its packages (vendor/ileapp-packages, installed
 //                          here from its wheels)
+//   Resources/harness/, Resources/training/  the few harness files Text Yourself's reply is made with (below)
 //   Resources/python/      its own Python 3.14, with cryptography and pypdf installed, compiled ahead of time
 // Two things are downloaded here, and each must match its pinned SHA-256: the standalone Python build
 // (astral-sh/python-build-standalone) and pypdf's wheel. Electron is the one npm ci installed, zipped for the packager.
@@ -205,6 +206,16 @@ step('The connectors');
 const connectors = path.join(STAGE, 'connectors');
 copyTree(path.join(REPO, 'connectors'), connectors, (rel) => rel === 'tests' || rel.startsWith('tests/'));
 
+// Text Yourself's reply is the harness's own (desktop/py/yourself.py): the few files of it that run without the training
+// stack, at the places they have in the repository (Resources/harness, Resources/training).
+step('The reply loop');
+const harness = path.join(STAGE, 'harness');
+const training = path.join(STAGE, 'training');
+fs.mkdirSync(harness);
+fs.mkdirSync(training);
+for (const f of ['codex_loop.py', 'index.py', 'profiles.py', 'revise.py', 'sqlview.py', 'style_bank.py']) fs.copyFileSync(path.join(REPO, 'harness', f), path.join(harness, f));
+for (const f of ['build_sft.py', 'sft_families.py']) fs.copyFileSync(path.join(REPO, 'training', f), path.join(training, f));
+
 step(`Python (${path.basename(decodeURIComponent(PYTHON.url))})`);
 run('tar', ['-xzf', fetchPinned(PYTHON), '-C', STAGE]); // makes STAGE/python
 const python = path.join(STAGE, 'python');
@@ -230,7 +241,7 @@ run(py, ['-c', 'import sys; sys.path.insert(0, "."); from pathlib import Path; f
   + 'print("iLEAPP ok:", len(list(PluginLoader([Path("scripts/artifacts"), Path(sys.argv[1])]).plugins)), "modules")', path.join(connectors, 'ileapp_modules')],
 { cwd: path.join(connectors, 'vendor', 'iLEAPP'), env: { ...process.env, PYTHONPATH: ileappPackages, PYTHONDONTWRITEBYTECODE: '1', PYTHONNOUSERSITE: '1' } });
 // Compiled ahead of time, checked by hash, so the app never writes .pyc files into itself.
-for (const d of [path.join(python, 'lib'), connectors, path.join(appDir, 'py')]) {
+for (const d of [path.join(python, 'lib'), connectors, harness, training, path.join(appDir, 'py')]) {
   try {
     execFileSync(py, ['-m', 'compileall', '-q', '-j', '0', '--invalidation-mode', 'unchecked-hash', d], { stdio: ['ignore', 'inherit', 'inherit'] }); // -q: only errors
   } catch {
@@ -261,7 +272,7 @@ const appPath = path.join(OUT, `${PKG.productName}.app`);
 fs.renameSync(path.join(built, `${PKG.productName}.app`), appPath);
 // Added here rather than as the packager's extraResource, which turns Python's relative links (bin/python3 ->
 // python3.14) into absolute ones pointing at this staging folder. ditto keeps them as they are.
-for (const d of [connectors, python]) run('ditto', [d, path.join(appPath, 'Contents', 'Resources', path.basename(d))]);
+for (const d of [connectors, harness, training, python]) run('ditto', [d, path.join(appPath, 'Contents', 'Resources', path.basename(d))]);
 // Electron's fuses, switches built into its framework, set before signing. Off: running as plain Node
 // (ELECTRON_RUN_AS_NODE), NODE_OPTIONS and the --inspect flags. Any of them would let another program run its own code
 // in this app, with its Full Disk Access.

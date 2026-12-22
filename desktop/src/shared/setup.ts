@@ -44,10 +44,10 @@ export function agentProvider(provider: string, label: string): AgentReady {
   if (provider === 'claude-code') return { ok: true };
   if (provider === 'anthropic') {
     return { ok: false, fix: 'provider',
-      why: 'Do It for Me needs Claude Code signed in with your claude.ai account: with an API key, Claude Code can\'t work in your browser. Pick your claude.ai account in AI Settings to use it; each export\'s page has the steps to do it yourself.' };
+      why: 'Do It for Me needs Claude Code signed in with your claude.ai account, not an API key. Switch in AI Settings, or follow each export\'s steps yourself.' };
   }
   return { ok: false, fix: 'provider', soon: true,
-    why: `Do It for Me doesn't work with ${label} yet: it's coming soon. For now it works with Claude Code signed in with your claude.ai account (AI Settings), and each export's page has the steps to do it yourself.` };
+    why: `Do It for Me doesn't work with ${label} yet: it's coming soon. For now it needs Claude Code signed in with your claude.ai account. Switch in AI Settings, or follow each export's steps yourself.` };
 }
 
 // Whether Do It for Me can run here, and if not, what's missing in a sentence: Claude Code, a browser the extension

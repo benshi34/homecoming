@@ -164,7 +164,8 @@ test('Do It for Me in another browser, and back (AI Settings)', async () => {
   await pick.selectOption('brave');
   let s = await until(p, 'brave', (x) => x.setup.agentBrowser?.id === 'brave');
   assert.equal(s.settings.agentBrowser, 'brave');
-  await p.locator('[data-testid=setup-inboxes]', { hasText: 'in Brave, for the one email' }).waitFor();
+  // the page shows it picked
+  await p.waitForFunction(() => (document.querySelector('[data-testid=setup-agent-browser-pick]') as HTMLSelectElement | null)?.value === 'brave');
   await pick.selectOption('arc');
   s = await until(p, 'arc', (x) => x.setup.agentBrowser?.id === 'arc');
   assert.equal(s.settings.agentBrowser, 'arc');

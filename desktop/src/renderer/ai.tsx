@@ -4,14 +4,14 @@
 // page after. Everything AI does carries the AI mark.
 
 import { type ReactNode, useEffect, useState } from 'react';
-import { type AskProvider, PROVIDER, RETENTION, retentionOk } from '../shared/ask.ts';
+import { type AskProvider, companyOf, PROVIDER, RETENTION, retentionOk, YOUR_MODEL } from '../shared/ask.ts';
 import { AT_ONCE, agentsAtOnce } from '../shared/at_once.ts';
 import type { Snapshot } from '../shared/types.ts';
 import { api } from './api.ts';
-import { AgentChoices, RetentionSheet } from './ask.tsx';
+import { AgentChoices, AgentPicker, ChoiceStatus, RetentionSheet } from './ask.tsx';
 import { Glyph, GlyphTile } from './icons.tsx';
 import { notifyWords } from './notifications.tsx';
-import { AiMark, Button, Group, GroupRow, Toggle } from './ui.tsx';
+import { AiMark, Button, Group, GroupRow, InfoButton, Toggle } from './ui.tsx';
 import { Picker } from './your_setup.tsx';
 import { CLAUDE_BROWSER_NAMES } from '../shared/setup.ts';
 
@@ -27,10 +27,11 @@ export function AiAgreement({ snap, onDecided, actions = true }: { snap: Snapsho
     <div className="ai-agree group-box" data-testid="ai-agreement">
       <div className="ai-agree-head"><AiMark size={22} /><b>Use AI in Homecoming?</b></div>
       <ul>
-        <li><b>Ask</b> answers questions about your data. The agent you pick sees only what it looks up to answer you, with passwords and keys blanked.</li>
-        <li><b>Do It for Me</b> requests and downloads your exports in your {snap.setup?.agentBrowser?.name ?? 'Chrome'}, on each service's own sites, and asks you when it needs you.</li>
-        <li><b>Make sense of a download</b> the app doesn't know: the agent sees a sample of how the files are laid out, not what's in them, unless you choose to send one example value per field.</li>
-        <li>Your library stays on this Mac. Nothing goes to an AI until you turn this on, and you can turn it off here any time.</li>
+        <li><b>Ask</b> answers questions about your data.</li>
+        <li><b>Text Yourself</b> writes replies as you.</li>
+        <li><b>Do It for Me</b> requests your exports in your {snap.setup?.agentBrowser?.name ?? 'Chrome'}.</li>
+        <li><b>New downloads</b>: it works out files the app doesn't know.</li>
+        <li>Your library stays on this Mac. Nothing goes to an AI until you turn this on, and then only what it looks up.</li>
       </ul>
       {actions && (
         <div className="sheet-actions">
@@ -44,7 +45,9 @@ export function AiAgreement({ snap, onDecided, actions = true }: { snap: Snapsho
 
 // only: just the choice of agent (the Setup Assistant and Ask, before AI is turned on). page: the AI Settings page, which
 // also has Do It for Me's own settings (the Setup Assistant's AI step leaves them for later).
-export function AiSettings({ snap, only, page, onGeneral }: { snap: Snapshot; only?: 'agents'; page?: boolean; onGeneral?: () => void }) {
+export function AiSettings({ snap, only, page, onGeneral, compact, onProviderChange }: {
+  snap: Snapshot; only?: 'agents'; page?: boolean; onGeneral?: () => void; compact?: boolean; onProviderChange?: (p: AskProvider) => void;
+}) {
   const s = snap.settings;
   const a = snap.ask.settings;
   // turnOn: Do It for Me's switch, turned on before Anthropic's data settings were checked: it's on once they are.
@@ -62,7 +65,7 @@ export function AiSettings({ snap, only, page, onGeneral }: { snap: Snapshot; on
   const p = PROVIDER[a.provider];
   const claudeCode = snap.agentInstalled ?? snap.ask.installed['claude-code']; // the demo's stand-in counts
   const r = RETENTION[a.provider];
-  const company = p.harness === 'codex' ? 'OpenAI' : 'Anthropic';
+  const company = companyOf(a.provider);
   const check = () => {
     setChecking(true);
     void api.aiChrome().then((x) => {
@@ -83,6 +86,23 @@ export function AiSettings({ snap, only, page, onGeneral }: { snap: Snapshot; on
   const off = <span className="tag">Off</span>;
   // Ask and making sense of a download only ever run when you ask: no switch, just who answers.
   const who = on ? <span className="tag">{p.name}</span> : off;
+  const doItRow = (
+    <GroupRow icon={<GlyphTile glyph="sparkle" color="purple" />} title="Do It for Me" chevron={false} subtitle={doIt} testId="ai-do-it-row"
+      trailing={on && claudeCode && ready.ok ? (
+        <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Button size="small" onClick={check} disabled={checking} testAction="ai-check-chrome">{checking ? 'Checking…' : `Check ${B}`}</Button>
+          <Toggle checked={!!s.agentExports || turningOn} label="Do It for Me" testId="toggle-agent"
+            onChange={(v) => {
+              if (v && !snap.demo && !retentionOk(a, 'claude-code')) {
+                setTurningOn(true);
+                setSheet({ retention: 'claude-code', turnOn: true });
+              } else void api.settings({ agentExports: v });
+            }} />
+        </span>
+      ) : notYet && on ? <span className="tag">{ready.soon ? 'Coming soon' : 'Not with an API key'}</span>
+        : on && claudeCode && s.agentExports ? <span className="tag" title={ready.why}>Paused</span> : off} />
+  );
+  const retention = (x: AskProvider) => setSheet({ retention: x });
   return (
     <div className="ai-settings" data-testid="ai-settings">
       {only ? null : decided ? (
@@ -93,8 +113,16 @@ export function AiSettings({ snap, only, page, onGeneral }: { snap: Snapshot; on
         </Group>
       ) : <AiAgreement snap={snap} />}
 
-      <Group title="Who does the work" footer="Everything AI does uses it: Ask, making sense of downloads, and Do It for Me (for now only with Claude Code and your claude.ai account).">
-        <AgentChoices snap={snap} testPrefix="ai-provider" />
+      {page && !only ? (
+        <div className={`ai-cards ${on ? '' : 'off'}`}>
+          <AssistantCard snap={snap} onRetention={retention} />
+          <YourModelCard snap={snap} onRetention={retention} />
+        </div>
+      ) : <>
+      <Group title={compact ? 'Your AI' : 'Your assistant'} footer={compact
+        ? `Suggested from what is set up on this Mac. You can change it any time in AI Settings.${a.provider !== 'claude-code' ? ' Automatic export requests currently need Claude Code with a claude.ai account.' : ''}`
+        : 'Ask, making sense of downloads, and Do It for Me use it (Do It for Me for now only with Claude Code and your claude.ai account).'}>
+        <AgentChoices snap={snap} testPrefix="ai-provider" compact={compact} onChoose={onProviderChange} />
         {r && (
           <GroupRow title="Data settings" onClick={() => setSheet({ retention: a.provider })} testId="ai-retention"
             subtitle={retentionOk(a, a.provider) ? r.done : `Check that ${company} won't keep what it's sent`}
@@ -105,26 +133,14 @@ export function AiSettings({ snap, only, page, onGeneral }: { snap: Snapshot; on
       {!only && <Group title="What uses it" footer="Ask and making sense of a download send nothing until you ask. Do It for Me works on its own, so it has a switch.">
         <GroupRow icon={<GlyphTile glyph="bubble" color="blue" />} title="Ask" chevron={false}
           subtitle={`Answers questions about your data when you ask, and cites the records it used. ${p.name} sees only what it looks up.`} trailing={who} />
-        <GroupRow icon={<GlyphTile glyph="sparkle" color="purple" />} title="Do It for Me" chevron={false} subtitle={doIt}
-          trailing={on && claudeCode && ready.ok ? (
-            <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Button size="small" onClick={check} disabled={checking} testAction="ai-check-chrome">{checking ? 'Checking…' : `Check ${B}`}</Button>
-              <Toggle checked={!!s.agentExports || turningOn} label="Do It for Me" testId="toggle-agent"
-                onChange={(v) => {
-                  if (v && !snap.demo && !retentionOk(a, 'claude-code')) {
-                    setTurningOn(true);
-                    setSheet({ retention: 'claude-code', turnOn: true });
-                  } else void api.settings({ agentExports: v });
-                }} />
-            </span>
-          ) : notYet && on ? <span className="tag">{ready.soon ? 'Coming soon' : 'Not with an API key'}</span>
-            : on && claudeCode && s.agentExports ? <span className="tag" title={ready.why}>Paused</span> : off} />
-        {!page && <DownloadsRow snap={snap} />}
+        {doItRow}
+        <DownloadsRow snap={snap} />
         <GroupRow icon={<GlyphTile glyph="layers" color="teal" />} title="Make sense of new downloads" chevron={false}
           subtitle="For a download in a format the app doesn't know, when you ask: the agent writes a mapping from a sample of its layout." trailing={who} />
       </Group>}
+      </>}
 
-      {page && !only && <DoItForMe snap={snap} onGeneral={onGeneral} />}
+      {page && !only && <DoItForMe snap={snap} onGeneral={onGeneral} head={doItRow} />}
 
       {sheet && RETENTION[sheet.retention] && (
         <RetentionSheet provider={sheet.retention} confirmed={retentionOk(a, sheet.retention)} onClose={() => { setSheet(null); setTurningOn(false); }}
@@ -132,6 +148,76 @@ export function AiSettings({ snap, only, page, onGeneral }: { snap: Snapshot; on
             .then(() => (sheet.turnOn ? api.settings({ agentExports: true }) : undefined)).then(() => setSheet(null))} />
       )}
     </div>
+  );
+}
+
+// AI Settings' two cards: the AI that works for you, and the model of you. Each: what it is, what it runs on and how
+// that's set up, what uses it, and its data settings.
+function AssistantCard({ snap, onRetention }: { snap: Snapshot; onRetention: (p: AskProvider) => void }) {
+  return (
+    <section className="ai-card" data-testid="ai-assistant">
+      <div className="ai-card-head">
+        <GlyphTile glyph="briefcase" color="blue" size={34} />
+        <div><h3>Your assistant</h3><p>Works for you</p></div>
+      </div>
+      <div className="ai-card-field">
+        <span className="ai-card-label">Runs on</span>
+        <AgentPicker snap={snap} />
+      </div>
+      <UsedBy names={['Ask', 'Do It for Me', 'New downloads']} />
+      <DataLine snap={snap} provider={snap.ask.settings.provider} onOpen={onRetention} testId="ai-retention" />
+    </section>
+  );
+}
+
+function YourModelCard({ snap, onRetention }: { snap: Snapshot; onRetention: (p: AskProvider) => void }) {
+  const x = PROVIDER[YOUR_MODEL];
+  return (
+    <section className="ai-card" data-testid="ai-your-model">
+      <div className="ai-card-head">
+        <span className="ai-card-you" aria-hidden>You</span>
+        <div>
+          <h3>Your model
+            <InfoButton label="About your model" testId="ai-your-model-info" popTestId="ai-your-model-pop" within=".ai-card-head">
+              <p>It looks things up in your library, only up to the day of the you you're texting, and writes each reply in your words, from how you text.</p>
+              <p>Nothing is trained on you: it's {x.name}, given your library each time.</p>
+            </InfoButton>
+          </h3>
+          <p>A model of you</p>
+        </div>
+      </div>
+      <p className="ai-card-lead">Predicts what you'd say, as you on any day.</p>
+      <div className="ai-card-field">
+        <span className="ai-card-label">Runs on</span>
+        <div className="ai-fixed" title={`For now, your model always runs on ${x.name} with your ChatGPT account.`} data-testid="ai-your-model-runs-on">
+          {x.name} · {x.short}<Glyph name="lock" size={12} />
+        </div>
+        <div className="ai-card-status" data-testid="ai-your-model-status"><ChoiceStatus snap={snap} p={YOUR_MODEL} /></div>
+      </div>
+      <UsedBy names={['Text Yourself']} />
+      <DataLine snap={snap} provider={YOUR_MODEL} onOpen={onRetention} testId="ai-your-model-retention" />
+    </section>
+  );
+}
+
+function UsedBy({ names }: { names: string[] }) {
+  return (
+    <div className="ai-card-used">
+      <span className="ai-card-label">Used by</span>
+      <div className="ai-chips">{names.map((n) => <span key={n} className="ai-chip">{n}</span>)}</div>
+    </div>
+  );
+}
+
+// Whether what the provider keeps of what it's sent was checked: a line that opens it. None for a model on this Mac.
+function DataLine({ snap, provider, onOpen, testId }: { snap: Snapshot; provider: AskProvider; onOpen: (p: AskProvider) => void; testId: string }) {
+  const r = RETENTION[provider];
+  if (!r) return <div className="ai-card-data" data-testid={testId}><Glyph name="lock" size={12} />Nothing leaves this Mac</div>;
+  const ok = retentionOk(snap.ask.settings, provider);
+  return (
+    <button type="button" className={`ai-card-data link ${ok ? '' : 'warn-text'}`} onClick={() => onOpen(provider)} data-testid={testId}>
+      <Glyph name={ok ? 'checkCircle' : 'warning'} size={12} />{ok ? 'Data settings checked' : `Check what ${companyOf(provider)} keeps…`}
+    </button>
   );
 }
 
@@ -144,7 +230,7 @@ function DownloadsRow({ snap }: { snap: Snapshot }) {
   const can = s.aiOn === true && (snap.agentInstalled ?? snap.ask.installed['claude-code']) && snap.setup.agent.ok && !!s.agentExports;
   return (
     <GroupRow icon={<GlyphTile glyph="tray" color="indigo" />} title="Download exports when they're ready" chevron={false} testId="ai-downloads"
-      subtitle="When a service says your data is ready, or Claude finds it on a check, Claude downloads it and the app reads it."
+      subtitle="When a service says your data is ready, Claude downloads it."
       trailing={can ? <Toggle checked={s.agentDownloads !== false} onChange={(v) => void api.settings({ agentDownloads: v })} label="Download when ready" testId="toggle-agent-downloads" />
         : <span className="tag" title={paused(snap) ? snap.setup.agent.why : undefined}>{paused(snap) ? 'Paused' : 'Off'}</span>} />
   );
@@ -153,7 +239,8 @@ function DownloadsRow({ snap }: { snap: Snapshot }) {
 // Do It for Me's own settings: the browser it works in, how many sites it works on at once, downloading when ready,
 // looking for exports every few hours, and the inboxes it may look in for the email saying one's ready. Notifications
 // (how it tells you it needs you) are in General: said here when macOS isn't showing them.
-function DoItForMe({ snap, onGeneral }: { snap: Snapshot; onGeneral?: () => void }) {
+// head: its switch, the group's first row.
+function DoItForMe({ snap, onGeneral, head }: { snap: Snapshot; onGeneral?: () => void; head: ReactNode }) {
   const s = snap.settings;
   const su = snap.setup;
   const claude = su.browsers.filter((b) => b.claude);
@@ -173,14 +260,15 @@ function DoItForMe({ snap, onGeneral }: { snap: Snapshot; onGeneral?: () => void
   }
   return (
     <>
-      <Group title="Do It for Me" testId="ai-do-it" footer={on ? undefined : 'Turn on Do It for Me above to use these.'}>
+      <Group title="Do It for Me" testId="ai-do-it" footer={on ? undefined : 'Turn on Do It for Me to use these.'}>
+        {head}
         <GroupRow icon={<GlyphTile glyph="compass" color="purple" />} title="Works in" chevron={false} testId="setup-agent-browser"
-          subtitle={claude.length ? 'The browser Claude requests and downloads your exports in, through the Claude in Chrome extension.'
+          subtitle={claude.length ? undefined
             : `Needs ${CLAUDE_BROWSER_NAMES}: the Claude in Chrome extension works only in those.`}
           trailing={claude.length ? <Picker value={su.agentBrowser?.id ?? ''} onChange={(v) => void api.settings({ agentBrowser: v })} label="Do It for Me works in" testId="setup-agent-browser-pick"
             options={claude.map((b) => ({ value: b.id, label: b.name }))} /> : <span className="tag">None here</span>} />
         <GroupRow icon={<GlyphTile glyph="gauge" color="blue" />} title="Sites at once" chevron={false} testId="settings-at-once"
-          subtitle={`How many sites Claude works on at the same time, each in a tab group of its own in ${browser}. More is faster, but uses more of your Claude usage at a time.`}
+          subtitle="Each in its own tab group. More is faster but uses more of your Claude usage."
           trailing={<Picker value={String(agentsAtOnce(s))} onChange={(v) => void api.settings({ agentsAtOnce: Number(v) })} label="Sites Claude works on at once" testId="setup-at-once-pick"
             options={Array.from({ length: AT_ONCE.max - AT_ONCE.min + 1 }, (_, i) => AT_ONCE.min + i).map((n) => ({ value: String(n), label: n === 1 ? 'One at a time' : `${n} at once` }))} />} />
         <DownloadsRow snap={snap} />
@@ -195,7 +283,7 @@ function DoItForMe({ snap, onGeneral }: { snap: Snapshot; onGeneral?: () => void
         )}
       </Group>
       <Group title="Inboxes Claude may look in" testId="setup-inboxes"
-        footer={su.inboxes.length ? `With Do It for Me on, Claude looks only in the ones turned on here, in ${browser}, for the one email saying an export is ready, and opens only that. Your addresses are in Your Setup, under who you are.`
+        footer={su.inboxes.length ? 'Claude opens only the email saying an export is ready.'
           : `Until your addresses are in Your Setup (who you are), Claude may look in any inbox signed in to ${browser}, for the one email saying an export is ready, and opens only that.`}>
         {su.inboxes.map((x) => (
           <GroupRow key={x.email} icon={<GlyphTile glyph="at" color={x.on ? 'blue' : 'gray'} />} title={x.email} subtitle={x.app} chevron={false} testId={`setup-inbox-${x.email}`}
@@ -210,13 +298,14 @@ function DoItForMe({ snap, onGeneral }: { snap: Snapshot; onGeneral?: () => void
 
 // Ask while AI isn't on: the first time, what turning it on means with the agents to pick from; after Not Now or
 // turning it off, "AI is off", turned on again right here (through the agreement, if it was never agreed to).
-export function AskAiGate({ snap, onSettings }: { snap: Snapshot; onSettings: () => void }) {
+// why: what the page needs AI for, in a sentence (Ask's own by default).
+export function AskAiGate({ snap, onSettings, why = 'Ask uses an AI agent to look things up in your data.' }: { snap: Snapshot; onSettings: () => void; why?: string }) {
   const s = snap.settings;
   const [agreeing, setAgreeing] = useState(false);
   if (s.aiOn === false && !agreeing) {
     const agreed = !!s.aiAgreedAt;
     return (
-      <div className="empty" data-testid="ask-ai-off"><AiMark size={30} /><h2>AI is off</h2>Ask uses an AI agent to look things up in your data.
+      <div className="empty" data-testid="ask-ai-off"><AiMark size={30} /><h2>AI is off</h2>{why}
         <div className="empty-actions">
           <Button onClick={onSettings} testAction="open-ai">AI Settings…</Button>
           <Button kind="primary" ai onClick={() => (agreed ? void decideAi(snap, true) : setAgreeing(true))} testAction="ask-ai-on">{agreed ? 'Turn On AI' : 'Turn On AI…'}</Button>
@@ -244,7 +333,7 @@ export function AiPage({ snap, toolbar, onGeneral }: { snap: Snapshot; toolbar?:
       <div className="scroll">
         <div className="ai-page">
           <div className="ai-hero"><AiMark size={40} /><h2>AI Settings</h2>
-            <p>One agent does the AI work in Homecoming: pick it here, with its key or model. Ask and making sense of a download use it only when you ask; Do It for Me can be turned on or off.</p></div>
+            <p>One AI works for you. The other is a model of you.</p></div>
           <AiSettings snap={snap} page onGeneral={onGeneral} />
         </div>
       </div>

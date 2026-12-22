@@ -195,3 +195,48 @@ export function Banner({ kind, children }: { kind: 'warning' | 'info' | 'error';
     </div>
   );
 }
+
+// An (i) beside a name, that opens a few words about it, under it, with an arrow to the button. within: the box it opens
+// across (positioned: the pop-up is as wide as it, less a margin). Escape or a click elsewhere closes it.
+export function InfoButton({ label, testId, popTestId, within, children }: { label: string; testId?: string; popTestId?: string; within: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const [at, setAt] = useState(0);
+  const button = useRef<HTMLButtonElement>(null);
+  const pop = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (!pop.current?.contains(t) && !button.current?.contains(t)) setOpen(false);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+        button.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', away);
+    document.addEventListener('keydown', key);
+    return () => {
+      document.removeEventListener('pointerdown', away);
+      document.removeEventListener('keydown', key);
+    };
+  }, [open]);
+  const toggle = () => {
+    const b = button.current;
+    if (b) setAt(b.getBoundingClientRect().left + b.offsetWidth / 2 - (b.closest(within)?.getBoundingClientRect().left ?? 0));
+    setOpen(!open);
+  };
+  return (
+    <>
+      <button ref={button} type="button" className="info-btn no-drag" onClick={toggle} aria-expanded={open} aria-label={label} title={open ? undefined : label} data-testid={testId}>
+        <Glyph name="info" size={12} />
+      </button>
+      {open && (
+        <div ref={pop} className="info-pop no-drag" role="dialog" aria-label={label} style={{ ['--at' as string]: `${at}px` }} data-testid={popTestId}>
+          {children}
+        </div>
+      )}
+    </>
+  );
+}

@@ -56,29 +56,48 @@ test('AI is agreed to once, its agent picked, and turned off and on', async () =
   await page.waitFor();
   assert.equal(await page.locator('.toolbar h1').innerText(), 'AI Settings');
   assert.match(await page.locator('[data-testid=ai-agreement]').innerText(), /Nothing goes to an AI until you turn this on/);
+  assert.match(await page.locator('[data-testid=ai-agreement]').innerText(), /Text Yourself writes replies as you/, 'every use of AI is named');
   await shot(p, 'ai-page-agreement');
   await page.locator('button[data-action=ai-on]').click();
   let s = await until(p, 'on', (x) => x.settings.aiOn === true && !!x.settings.aiAgreedAt);
   await page.locator('[data-testid=toggle-ai][aria-checked=true]').waitFor();
   assert.equal(await page.locator('[data-testid=ai-agreement]').count(), 0, 'asked once');
-  // It says what it is: one agent, and only Do It for Me with a switch of its own.
-  assert.match(await page.locator('.ai-hero p').innerText(), /Ask and making sense of a download use it only when you ask; Do It for Me can be turned on or off/);
+  // It says what it is: two AIs, side by side. Your assistant works for you; your model is a model of you.
+  assert.match(await page.locator('.ai-hero p').innerText(), /^One AI works for you\. The other is a model of you\.$/);
   assert.doesNotMatch(await page.innerText(), /turn each use of it on or off/);
+  const assistant = page.getByTestId('ai-assistant');
+  const yours = page.getByTestId('ai-your-model');
+  assert.match(await assistant.innerText(), /^Your assistant\s+Works for you\s+Runs on[\s\S]*Used by\s+Ask\s+Do It for Me\s+New downloads/);
+  assert.match(await yours.innerText(), /Your model\s+A model of you\s+Predicts what you'd say, as you on any day\.\s+Runs on\s+Codex · ChatGPT account/);
+  assert.match(await yours.innerText(), /Used by\s+Text Yourself/);
+  // Side by side, the same width.
+  const [ab, yb] = [await assistant.boundingBox(), await yours.boundingBox()];
+  assert.ok(ab && yb && Math.abs(ab.y - yb.y) < 1 && Math.abs(ab.width - yb.width) < 1 && yb.x > ab.x + ab.width, 'two columns');
+  // Your model can't be changed yet: what it runs on is said, not picked. Its (i) says what it does, and that nothing is trained.
+  assert.equal(await yours.locator('select, input').count(), 0);
+  await yours.getByTestId('ai-your-model-info').click();
+  assert.match(await yours.getByTestId('ai-your-model-pop').innerText(), /only up to the day of the you you're texting[\s\S]*Nothing is trained on you: it's Codex, given your library each time\./);
+  await look('ai-your-model-info');
+  await p.keyboard.press('Escape');
+  await yours.getByTestId('ai-your-model-pop').waitFor({ state: 'detached' });
+  // Your assistant's choices: Claude Code or Codex, signed in each way, in one pop-up menu.
+  assert.deepEqual((await assistant.locator('[data-testid=ai-provider-pick] option').allInnerTexts()).map((t) => t.replace(/ \(not on this Mac\)$/, '')), [
+    'Claude Code · Your claude.ai account', 'Claude Code · An Anthropic API key', 'Codex · Your ChatGPT account', 'Codex · An OpenAI API key', 'Codex harness · A model on this Mac']);
 
   // An API key: its field is right under the choice, focused, saying where to get one. No other sheet to find.
   assert.equal(await page.locator('[data-testid=ai-model]').count(), 0, 'no "Model, key and server…" row');
-  await page.locator('[data-testid=ai-provider-anthropic]').click();
+  await page.locator('[data-testid=ai-provider-pick]').selectOption('anthropic');
   const key = page.locator('[data-testid=provider-detail] [data-testid=ask-key]');
   await key.waitFor();
   assert.equal(await key.evaluate((e) => e === document.activeElement), true, 'ready to paste into');
   assert.match(await page.locator('[data-testid=key-anthropic]').innerText(), /Paste it here\. It's kept encrypted with your Mac's Keychain\. Make one at console\.anthropic\.com\./);
-  assert.match(await page.locator('[data-testid=ai-provider-anthropic] .warn-text').innerText(), /Needs a key/);
+  assert.match(await page.locator('[data-testid=ai-assistant-status] .warn-text').innerText(), /Needs a key/);
   await look('ai-page-anthropic-key');
   // Its model, with the default shown when the field is empty.
   assert.match(await page.locator('[data-testid=provider-detail] [data-testid=ask-model]').getAttribute('placeholder') ?? '', /claude-sonnet-5-5 \(Sonnet 5\.5, the default\)/);
 
-  // Codex for the agent: everything AI does uses it. Do It for Me isn't there with it yet, and says it's coming.
-  await page.locator('[data-testid=ai-provider-codex]').click();
+  // Codex for your assistant. Do It for Me isn't there with it yet, and says it's coming.
+  await page.locator('[data-testid=ai-provider-pick]').selectOption('codex');
   const notYet = p.locator('[data-testid=agent-not-yet]');
   assert.equal(await notYet.locator('h2').innerText(), 'Do It for Me isn\'t here yet with this AI');
   assert.match(await notYet.innerText(), /Do It for Me doesn't work with Codex \(your ChatGPT account\) yet: it's coming soon/);
@@ -87,7 +106,7 @@ test('AI is agreed to once, its agent picked, and turned off and on', async () =
   s = await until(p, 'Codex picked', (x) => x.ask.settings.provider === 'codex' && x.claude === 'codex');
   // Its model can be picked too (empty: Codex's own default), and its row says whether it's signed in.
   await page.locator('[data-testid=provider-detail] [data-testid=ask-model]').waitFor();
-  await page.locator('[data-testid=ai-provider-codex]', { hasText: /Signed in with ChatGPT|Uses the sign-in in Codex/ }).waitFor();
+  await page.locator('[data-testid=ai-assistant-status]', { hasText: /Signed in with ChatGPT|Uses the sign-in in Codex/ }).waitFor();
   assert.match(await page.locator('[data-testid=ai-do-it]').innerText(), /Coming soon with this AI/);
   assert.equal(await page.locator('[data-testid=toggle-agent]').count(), 0, 'no switch for what it can\'t do yet');
   assert.match(await page.innerText(), /Do It for Me\s[\s\S]*Coming soon/);
@@ -121,8 +140,9 @@ test('AI is agreed to once, its agent picked, and turned off and on', async () =
   await notYet.locator('button[data-action=agent-not-yet-settings]').click();
   await page.locator('[data-testid=toggle-ai][aria-checked=true]').waitFor();
   // Back to Claude Code with your claude.ai account: Do It for Me has its switch again.
-  await page.locator('[data-testid=ai-provider-claude-code]').click();
+  await page.locator('[data-testid=ai-provider-pick]').selectOption('claude-code');
   await page.locator('[data-testid=toggle-agent]').waitFor();
+  assert.match(await yours.getByTestId('ai-your-model-runs-on').innerText(), /^Codex · ChatGPT account$/, 'your model stays Codex');
   assert.equal(await notYet.count(), 0, 'nothing to say for Claude Code');
   assert.deepEqual(run.errors, []);
 });

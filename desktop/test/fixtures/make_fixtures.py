@@ -15,9 +15,11 @@ import io
 import json
 import os
 import plistlib
+import sqlite3
 import subprocess
 import sys
 import zipfile
+import zlib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -742,6 +744,70 @@ def edge_corpus(corpus, case):
     return str(corpus)
 
 
+
+# ---------------------------------------------------------------- contacts' pictures
+
+def png(width, height, rgb):
+    """A picture: a PNG of one color."""
+    raw = b"".join(b"\x00" + bytes(rgb) * width for _ in range(height))
+    chunk = lambda kind, data: len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
+    head = width.to_bytes(4, "big") + height.to_bytes(4, "big") + bytes([8, 2, 0, 0, 0])
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+
+def keyed_archive(root):
+    """`root` (a dict of strings, booleans and dicts) as a keyed archive, as Messages keeps what people shared."""
+    objs, classes = ["$null"], {}
+
+    def add(v):
+        if isinstance(v, dict):
+            i = len(objs)
+            objs.append(None)
+            keys, values = [add(k) for k in v], [add(x) for x in v.values()]
+            if "NSMutableDictionary" not in classes:
+                objs.append({"$classname": "NSMutableDictionary", "$classes": ["NSMutableDictionary", "NSDictionary", "NSObject"]})
+                classes["NSMutableDictionary"] = plistlib.UID(len(objs) - 1)
+            objs[i] = {"NS.keys": keys, "NS.objects": values, "$class": classes["NSMutableDictionary"]}
+            return plistlib.UID(i)
+        objs.append(v)
+        return plistlib.UID(len(objs) - 1)
+    top = add(root)
+    return plistlib.dumps({"$version": 100000, "$archiver": "NSKeyedArchiver", "$top": {"root": top}, "$objects": objs}, fmt=plistlib.FMT_BINARY)
+
+
+def contact_photos(home, cards=(), shared=()):
+    """In a made-up home folder: Contacts cards with photos, cards = [(name, numbers or emails, picture)], and photos
+    people shared in Messages, shared = [(number or email, picture)]."""
+    home = Path(home)
+    if cards:
+        book = home / "Library/Application Support/AddressBook/Sources/test/AddressBook-v22.abcddb"
+        book.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(book)
+        con.execute("create table Z_PRIMARYKEY (Z_ENT integer, Z_NAME text)")
+        con.execute("insert into Z_PRIMARYKEY values (1, 'ABCDContact')")
+        con.execute("create table ZABCDRECORD (Z_PK integer, Z_ENT integer, ZUNIQUEID text, ZFIRSTNAME text, ZLASTNAME text, ZTHUMBNAILIMAGEDATA blob)")
+        con.execute("create table ZABCDPHONENUMBER (ZOWNER integer, ZLABEL text, ZFULLNUMBER text)")
+        con.execute("create table ZABCDEMAILADDRESS (ZOWNER integer, ZLABEL text, ZADDRESS text)")
+        for pk, (name, handles, pic) in enumerate(cards, 1):
+            first, _, last = name.partition(" ")
+            con.execute("insert into ZABCDRECORD values (?, 1, ?, ?, ?, ?)", (pk, f"card-{pk}", first, last or None, b"\x01" + pic))
+            for h in handles:
+                con.execute(f"insert into {'ZABCDEMAILADDRESS' if '@' in h else 'ZABCDPHONENUMBER'} values (?, '_$!<Home>!$_', ?)", (pk, h))
+        con.commit()
+        con.close()
+    if shared:
+        cache = home / "Library/Messages/NickNameCache"
+        cache.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(cache / "handledNicknamesKeyStore.db")
+        con.execute("create table kvtable (ROWID integer primary key, key text, value blob, value_type integer, date real)")
+        for i, (handle, pic) in enumerate(shared):
+            (cache / f"shared{i}==-ad").write_bytes(pic)
+            con.execute("insert into kvtable (key, value) values (?, ?)", (handle, keyed_archive(
+                {"hid": handle, "rid": f"r{i}", "ai": {"imageFilePath": str(cache / f"shared{i}==-ad"), "imageName": f"n{i}", "contentIsSensitive": False}})))
+        con.commit()
+        con.close()
+    return str(home)
+
 if __name__ == "__main__":
     cmd, target = sys.argv[1], sys.argv[2]
     if cmd == "exports":
@@ -760,5 +826,7 @@ if __name__ == "__main__":
         print(json.dumps({"corpus": explore_corpus(target)}))
     elif cmd == "inserts-corpus":
         print(json.dumps({"corpus": inserts_corpus(target)}))
+    elif cmd == "contact-photos":  # a photo on Grace's card, by her email (Alan has none)
+        print(json.dumps({"home": contact_photos(target, cards=[("Grace Hopper", ["grace@example.com"], png(120, 90, (214, 120, 60)))])}))
     elif cmd == "edge-corpus":  # edge-corpus DIR CASE
         print(json.dumps({"corpus": edge_corpus(target, sys.argv[3])}))

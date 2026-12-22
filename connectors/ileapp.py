@@ -58,7 +58,7 @@ import os
 import plistlib
 import whatsapp
 
-from common import CORPUS, HOME, IPHONE, NORM, Writer, ids_in, read_manifest, tables, write_manifest
+from common import CORPUS, HOME, IPHONE, NORM, LeftOut, Writer, ids_in, read_manifest, tables, write_manifest
 
 try:
     from compression import zstd  # Python 3.14 on, in the standard library: nothing to vendor
@@ -86,6 +86,13 @@ UNREAD = "couldn't be read"
 # Not even run: keychain, SIM identifiers, and appCookies (it parses every app's cookie values into iLEAPP's own
 # database, which is kept next to the import; they are live sessions, not data about the person).
 EXCLUDE_MODULES = r"^(Ph\d|keychain$|imeiImsi$|appCookies$)"
+# The same, in words, for the record of what's left out (corpus/left_out/ileapp.jsonl).
+NOT_RUN = {"Ph* (Photos.sqlite analysis)": "slow and memory-heavy; the Mac's Photos library is read instead",
+           "keychain": "saved passwords", "imeiImsi": "SIM identifiers", "appCookies": "apps' cookies: live sessions"}
+# The reasons an artifact isn't imported (left_out() below), as the codes they're recorded under.
+LEDGER_REASONS = {"covered by our own parser": "covered_by_our_own_parser", "privacy or security": "private_or_security",
+                  "other people's data": "not_yours", "nothing about the person": "nothing_about_the_person",
+                  "couldn't be read": "could_not_be_read"}
 # Covered by our own parsers, which merge the Mac's copy (imessage.py, calls.py, contacts.py) or clean the
 # data (health.py: duplicate samples, glitches, non-Watch sleep). Health's achievements and workouts have no equivalent
 # there (a workout is no sample with a value: health.py leaves them to iLEAPP's Health - Workouts).
@@ -231,14 +238,22 @@ def domain_root(domain):
     return next((root.rstrip("/") for root, d in FIXED.items() if d == domain), None)
 
 
-def build_view(view):
+def build_view(view, missed=None):
     """Hard-link every mirrored file into `view` at its on-phone path (no extra space; rebuilt each run because
-    iphone_backup.py replaces files rather than rewriting them in place)."""
+    iphone_backup.py replaces files rather than rewriting them in place). `missed`, a dict when given, is filled with
+    the files iLEAPP isn't shown: (reason, domain) -> how many."""
     shutil.rmtree(view, ignore_errors=True)
     n = 0
+    missed = {} if missed is None else missed
+
+    def miss(reason, domain, files):
+        if files:
+            missed[reason, domain] = missed.get((reason, domain), 0) + files
     for domain_dir in IPHONE.iterdir():
         root = domain_root(domain_dir.name)
         if not root or not domain_dir.is_dir():
+            if domain_dir.is_dir():  # a domain iLEAPP has no place for on the phone: none of its files are shown to it
+                miss("domain_not_shown_to_ileapp", domain_dir.name, sum(len(files) for _, _, files in os.walk(domain_dir)))
             continue
         for dirpath, _, files in os.walk(domain_dir):
             rel = os.path.relpath(dirpath, domain_dir)
@@ -246,13 +261,14 @@ def build_view(view):
             try:
                 target.mkdir(parents=True, exist_ok=True)
             except OSError:
+                miss("file_not_shown_to_ileapp", domain_dir.name, len(files))
                 continue  # a file in the way of the folder (two domains on one path): its files aren't seen
             for f in files:
                 try:
                     os.link(os.path.join(dirpath, f), target / f)
                     n += 1
                 except OSError:
-                    pass  # there already (two domains, one path), or not linkable: the rest are
+                    miss("file_not_shown_to_ileapp", domain_dir.name, 1)  # there already (two domains, one path), or not linkable: the rest are
     # iLEAPP learns the iOS version from LastBuildInfo.plist, which backups don't contain (in -t itunes mode it reads
     # the backup's Info.plist instead); without it, version-dependent modules fail on an empty version string.
     info = IPHONE.parent / "Info.plist"
@@ -285,7 +301,8 @@ def run(backup=None, force=False):
     profile = dest / "corpus.ilprofile"
     n = write_profile(profile)
     view = IPHONE.parent / "ileapp_view"
-    linked = build_view(view)
+    missed = {}
+    linked = build_view(view, missed)
     print(f"[ileapp] iLEAPP {installed_version()}, {n} plugins, {linked:,} files from the mirror of {bk.describe()}")
     cmd = [str(py), "-u", "ileapp.py", "-t", "fs", "-i", str(view), "-o", str(dest),
            "--custom_output_folder", "run", "-m", str(profile)]
@@ -318,7 +335,8 @@ def run(backup=None, force=False):
     shutil.rmtree(work)
     (keep / "run.json").write_text(json.dumps({
         "ileapp": installed_version(), "plugins": n, "backup": bk.dir.name, "ran_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "seconds": round(time.time() - t), "failed_artifacts": [f"{m}/{a}" for a, m in failed]}, indent=1))
+        "seconds": round(time.time() - t), "failed_artifacts": [f"{m}/{a}" for a, m in failed],
+        "not_shown": [[reason, domain, files] for (reason, domain), files in sorted(missed.items())]}, indent=1))
     print(f"[ileapp] done in {time.time() - t:.0f}s; {len(failed)} artifacts failed: "
           f"{', '.join(m for _, m in failed) or 'none'}")
     return keep
@@ -567,13 +585,23 @@ def write_artifact(w, module, category, a, con, media, nicknames, names, chosen,
         if fan_out and all(r[c] in (None, "") for c in fan_out) and digest(r, fan_out) in valued:
             if not id_col:  # its id from an earlier import, so that one's record isn't kept as if the phone still had it
                 w.skip(f"{key}:{digest(r)}")
+            w.left_out("same_as_another", a["name"], detail="the module's join repeated the row, once without a value", tally=True)
             continue
-        files = [m for c in cols if types.get(c) == "media" for ref in media_refs(r[c]) for m in [media.get(ref)] if m]
+        refs = [ref for c in cols if types.get(c) == "media" for ref in media_refs(r[c])]
+        files = [m for ref in refs for m in [media.get(ref)] if m]
         fields, shown, source_file = {}, [], None
+        cuts = []  # what this row loses if it's written: (reason, column, sizes), recorded once it is
         for c in cols:
             v, label = text_value(r[c]), labels.get(c, c)
             if v in (None, "") or types.get(c) == "media" or re.search(SECRET_FIELDS, f"{c} {label}", re.I):
+                if v not in (None, "") and types.get(c) != "media":
+                    cuts.append(("secret_field_not_kept", label, {}))
                 continue
+            if isinstance(r[c], bytes) and v == f"<{len(r[c])} bytes>":  # not text: only its size is kept
+                cuts.append(("binary_value_not_kept", label, {"bytes": len(r[c])}))
+            elif isinstance(v, str) and '"[redacted]"' in v and '"[redacted]"' not in (
+                    r[c].decode("utf-8", "replace") if isinstance(r[c], bytes) else str(r[c])):
+                cuts.append(("secret_inside_value_removed", label, {}))
             if re.search(PATH_COLUMNS, c):
                 source_file = source_file or v
                 continue
@@ -592,12 +620,18 @@ def write_artifact(w, module, category, a, con, media, nicknames, names, chosen,
         if w.has(rid) and id_col and content.get(rid) != stable:
             rid = f"{rid}#{stable}"  # another row under the same id: its own record
         if w.has(rid):
+            w.left_out("same_as_another", a["name"], detail="an exact repeat of a row", tally=True)
             continue  # an exact repeat of a row (joins in the iLEAPP module)
         if id_col:
             content[rid] = stable
         if a["artifact_key"] in SKIP_ROWS and SKIP_ROWS[a["artifact_key"]](r, source_file):
             w.notes["other_peoples_rows"] = w.notes.get("other_peoples_rows", 0) + 1
+            w.left_out("not_yours", a["name"], tally=True)
             continue
+        for reason, label, lost in cuts:
+            w.left_out(reason, a["name"], cut=True, detail=str(label), tally=True, **lost)
+        for _ in range(len(refs) - len(files)):  # a picture or file the row points to that isn't in the copy of the backup
+            w.left_out("attached_file_not_in_the_copy", a["name"], cut=True, tally=True)
         meta = {k: v for k, v in (("artifact", a["name"]), ("category", category), ("files", files),
                                   ("fields", fields), ("source_file", source_file),
                                   ("tier", tier(category, a["name"]))) if v}
@@ -615,7 +649,10 @@ def write_artifact(w, module, category, a, con, media, nicknames, names, chosen,
                 sender = whatsapp.group_sender(cache["senders"], chat, text, r.get(conv.get("timeColumn"))) or "someone in the group"
             if files and not text:
                 text = f"[{len(files)} attachment{'s' * (len(files) > 1)}]"
-            w.add(id=rid, kind="message", ts=iso(r.get(conv.get("timeColumn")), plausible=True), is_me=sent,
+            ts = iso(r.get(conv.get("timeColumn")), plausible=True)
+            if ts is None and r.get(conv.get("timeColumn")) not in (None, ""):
+                w.left_out("time_not_kept", a["name"], cut=True, detail="before 2000, or not a time", tally=True)
+            w.add(id=rid, kind="message", ts=ts, is_me=sent,
                   author="me" if sent else sender,
                   thread=str(r.get(conv.get("conversationDiscriminatorColumn")) or "") or None,
                   thread_name=text_value(r.get(conv.get("conversationLabelColumn"))) or nicknames.get(
@@ -629,10 +666,18 @@ def write_artifact(w, module, category, a, con, media, nicknames, names, chosen,
                 next((c for c in times if re.search(r"modif|updated|last_edit", c)), None) if kind == "note" else None)
             if ts and not iso(next(r[c] for c in times if iso(r[c])), plausible=True):
                 ts, w.notes["implausible_times"] = None, w.notes["implausible_times"] + 1
-            w.add(id=rid, kind=kind, ts=ts, ts_end=iso(r[end_col], plausible=True) if end_col else None,
+                w.left_out("time_not_kept", a["name"], cut=True, detail="before 2000, or not a time", tally=True)
+            ts_end = iso(r[end_col], plausible=True) if end_col else None
+            if end_col and ts_end is None and r[end_col] not in (None, ""):
+                w.left_out("time_not_kept", a["name"], cut=True, detail="end time: before 2000, or not a time", tally=True)
+            w.add(id=rid, kind=kind, ts=ts, ts_end=ts_end,
                   title=title, text=f"{a['name']}: " + "; ".join(shown), meta=meta)
         n += 1
     w.notes["artifacts"][a["name"]] = n
+    if key == "weChatMessages":  # bodies WeChat compressed with a dictionary that isn't in the backup: unread (inflate)
+        for which, count in (w.notes.get("compressed_bodies") or {}).items():
+            for _ in range(count):
+                w.left_out("compressed_body_not_read", a["name"], cut=True, detail=which, tally=True)
 
 
 def app_names():
@@ -721,6 +766,18 @@ def import_latest(latest=None, only=()):
     manifest = read_manifest()
     manifest["_ileapp_left_out"] = ledger
     write_manifest(manifest)
+    with LeftOut("ileapp") as left:  # the same ledger, and what iLEAPP was never run on or shown, in corpus/left_out
+        for module, why in NOT_RUN.items():
+            left.add("ileapp_module_never_run", module, detail=why)
+        for failed in run_info.get("failed_artifacts") or []:
+            left.add("could_not_be_read", str(failed), detail="iLEAPP's own module failed on it")
+        for entry in run_info.get("not_shown") or []:
+            if isinstance(entry, list) and len(entry) == 3:
+                left.add(str(entry[0]), str(entry[1]), files=entry[2] if isinstance(entry[2], int) else 0)
+        for why, d in ledger.items():
+            reason = LEDGER_REASONS.get(why) or ("same_as_another" if why.startswith("same data as") else "artifact_not_imported")
+            for name, rows in d.items():
+                left.add(reason, name, detail=why, rows=rows if isinstance(rows, int) else 0)
     print(f"[ileapp] imported {sum(len(v) for v in by_module.values())} artifacts from {len(by_module)} modules; left out: "
           + "; ".join(f"{why} {sum(n or 0 for n in d.values()):,} rows" for why, d in ledger.items())
           + " (manifest.json _ileapp_left_out)")

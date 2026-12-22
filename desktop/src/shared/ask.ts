@@ -2,6 +2,7 @@
 // your data, and the conversation as it's shown and saved.
 
 export type AskProvider = 'claude-code' | 'codex' | 'anthropic' | 'openai' | 'local';
+export type KeyKind = 'anthropic' | 'openai'; // the API keys the app keeps
 
 // Every provider runs one of two agent harnesses, the Claude Code or Codex CLI on this Mac, signed in a different way.
 export interface ProviderInfo {
@@ -11,7 +12,7 @@ export interface ProviderInfo {
   auth: string; // how it's signed in, as a row title
   short: string; // the same in a few words, for the toolbar
   cloud: boolean; // the data leaves this Mac
-  needsKey?: 'anthropic' | 'openai';
+  needsKey?: KeyKind;
   models: string[]; // offered in the model field; the first is the default ("default": the harness's own choice)
 }
 
@@ -25,6 +26,9 @@ export const PROVIDERS: ProviderInfo[] = [
   { id: 'local', harness: 'codex', name: 'Codex harness', auth: 'A model on this Mac', short: 'local model', cloud: false, models: ['default'] },
 ];
 export const PROVIDER = Object.fromEntries(PROVIDERS.map((p) => [p.id, p])) as Record<AskProvider, ProviderInfo>;
+// Your model, the model of you that replies in Text Yourself: for now always Codex with your ChatGPT account, whichever
+// AI does the rest of the work (your assistant, picked in AI Settings).
+export const YOUR_MODEL: AskProvider = 'codex';
 // "Codex (your ChatGPT account)", "Claude Code (an Anthropic API key)": the AI picked, in a sentence.
 export const providerLabel = (id: string) => {
   const p = PROVIDER[id as AskProvider];
@@ -133,6 +137,7 @@ export function retentionOk(s: AskSettings, p: AskProvider, now = new Date()): b
 // Settings kept in the app's state.
 export interface AskSettings {
   provider: AskProvider;
+  providerChosen?: boolean; // an explicit choice, including the default provider, survives first-run recommendations
   models: Partial<Record<AskProvider, string>>;
   localServer: LocalServer;
   localUrl: string; // its address
@@ -150,16 +155,29 @@ export interface SignIn { state: 'in' | 'out' | 'unknown'; who?: string; how?: s
 export interface AgentState {
   settings: AskSettings;
   installed: { 'claude-code': boolean; codex: boolean };
-  keys: { anthropic: boolean; openai: boolean };
+  keys: { anthropic: boolean; openai: boolean }; // which keys are saved
   local?: LocalStatus;
   signIn?: Partial<Record<'claude-code' | 'codex', SignIn>>;
+}
+
+// First-run recommendation: keep a configured alternative; otherwise prefer an account already signed in,
+// then a saved key, then an installed agent. Unknown sign-in status isn't treated as a confirmed login.
+export function recommendedProvider(v: AgentState): AskProvider {
+  if (v.settings.providerChosen || v.settings.provider !== DEFAULT_ASK.provider) return v.settings.provider;
+  const accounts = ['claude-code', 'codex'] as const;
+  const signedIn = accounts.find((p) => v.installed[p] && v.signIn?.[p]?.state === 'in'
+    && (!v.signIn[p]?.how || v.signIn[p]?.how === (p === 'codex' ? 'ChatGPT' : 'claude.ai')));
+  if (signedIn) return signedIn;
+  if (v.installed['claude-code'] && v.keys.anthropic) return 'anthropic';
+  if (v.installed.codex && v.keys.openai) return 'openai';
+  return accounts.find((p) => v.installed[p]) ?? v.settings.provider;
 }
 
 // What's missing before a provider can answer: the agent itself, its sign-in or key, or a local model server that answers.
 export type AgentNeed =
   | { kind: 'install'; harness: 'claude-code' | 'codex' }
   | { kind: 'sign-in'; harness: 'claude-code' | 'codex' }
-  | { kind: 'key'; key: 'anthropic' | 'openai' }
+  | { kind: 'key'; key: KeyKind }
   | { kind: 'local'; url: string; server: LocalServer } // nothing answers there
   | { kind: 'local-address'; url: string } // not an address on this Mac
   | { kind: 'local-model'; server: LocalServer; models: string[] }; // no model picked that the server has
@@ -190,7 +208,8 @@ export function needText(n: AgentNeed): string {
     case 'install': return `${n.harness === 'codex' ? 'Codex' : 'Claude Code'} isn't on this Mac.`;
     case 'sign-in': return n.harness === 'codex' ? 'Codex isn\'t signed in on this Mac. Sign In opens ChatGPT\'s sign-in in your browser.'
       : 'Claude Code isn\'t signed in on this Mac. Sign In opens claude.ai\'s sign-in in your browser.';
-    case 'key': return n.key === 'anthropic' ? 'Claude Code needs your Anthropic API key to answer.' : 'Codex needs your OpenAI API key to answer.';
+    case 'key': return n.key === 'anthropic' ? 'Claude Code needs your Anthropic API key to answer.'
+      : 'Codex needs your OpenAI API key to answer.';
     case 'local': return `Nothing is answering at ${hostOf(n.url)}. Open ${LOCAL_SERVERS[n.server]?.name ?? 'the model server'}, then try again.`;
     case 'local-address': return `${hostOf(n.url)} isn't on this Mac. Use the address your model server shows, like ${LOCAL_SERVERS.ollama.url}.`;
     case 'local-model': return n.models.length
@@ -205,7 +224,9 @@ export function needText(n: AgentNeed): string {
 // server, or install the agent.
 export type AskFix = 'sign-in' | 'key' | 'model' | 'local' | 'install';
 
-const companyOf = (p: AskProvider) => (PROVIDER[p]?.harness === 'codex' ? 'OpenAI' : 'Anthropic');
+// Who runs the model: the one a key's from, or whose account it is.
+export const companyOf = (p: AskProvider) => (PROVIDER[p]?.harness === 'codex' ? 'OpenAI' : 'Anthropic');
+export const keyCompany = (k: KeyKind) => ({ anthropic: 'Anthropic', openai: 'OpenAI' })[k];
 
 // An agent's own error (its last words, or stderr) as a sentence with a way forward. The raw text stays under Details.
 export function explainError(provider: AskProvider, raw: string, opts: { localUrl?: string; localServer?: LocalServer; model?: string } = {}): { text: string; fix?: AskFix } {
@@ -351,7 +372,14 @@ export function answerOf(events: AskEvent[]): string {
 export function modelLabel(id: string): string {
   if (!id || id === 'default') return 'Default model';
   const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id);
-  return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}` : id;
+  if (m) return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}`;
+  // A name with its maker first ("openai/gpt-oss-20b", "moonshotai/Kimi-K3.1-Pro:peft:262144"): by who made it.
+  const t = /^(thinkingmachines|moonshotai|deepseek-ai|zai-org|Qwen|openai|nvidia)\/([^:;]+)/.exec(id);
+  if (t) {
+    const maker = { thinkingmachines: 'Thinking Machines', moonshotai: 'Moonshot', 'deepseek-ai': 'DeepSeek', 'zai-org': 'Z.ai', Qwen: 'Qwen', openai: 'OpenAI', nvidia: 'NVIDIA' }[t[1]];
+    return `${t[2].replace(/^NVIDIA-/, '').replace(/-BF16$/, '').replace(/-/g, ' ')} · ${maker}`;
+  }
+  return id;
 }
 
 // One line for a tool call: the query, the search, the first line of code.

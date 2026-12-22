@@ -49,19 +49,22 @@ before(async () => {
   const mods = path.join(sb.root, 'mods');
   fs.mkdirSync(mods);
   fs.writeFileSync(path.join(mods, 'fake_iphone.py'), FAKE_IPHONE);
+  // Space on the real test host must not turn this healthy fake Mac into a low-disk setup.
+  fs.writeFileSync(path.join(mods, 'sitecustomize.py'), 'import shutil\nreal_usage = shutil.disk_usage\nshutil.disk_usage = lambda p: real_usage(p)._replace(free=100_000_000_000)\n');
   // Apps on this "Mac" that the services directory knows: what the Accounts page recommends.
-  for (const name of ['Duolingo', 'Strava', 'Goodreads', 'Letterboxd', 'Pinterest', 'Tumblr', 'Twitch', 'Etsy', 'Airbnb', 'Uber']) {
+  for (const name of ['Duolingo', 'Strava', 'Goodreads', 'Letterboxd', 'Pinterest', 'Tumblr', 'Twitch', 'Etsy', 'Airbnb', 'Uber', 'Spotify']) {
     const dir = path.join(sb.home, 'Applications', `${name}.app`, 'Contents');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleName</key>`
       + `<string>${name}</string><key>CFBundleIdentifier</key><string>test.${name.toLowerCase()}</string></dict></plist>`);
   }
   env = sandboxEnv(sb, {
-    UMP_IPHONE_MODULE: 'fake_iphone', UMP_EXTRA_PYPATH: mods,
+    UMP_IPHONE_MODULE: 'fake_iphone', UMP_EXTRA_PYPATH: mods, PYTHONPATH: mods,
     UMP_URLS: JSON.stringify({ discord: 'https://discord.example/export' }),
   });
   run = await launch(env, { assistant: true });
   await until(run.page, 'probe', (x) => !!x.probeTime);
+  await run.page.locator('[data-testid=sb-Library]').waitFor({ state: 'detached' });
 });
 after(async () => {
   await run?.close();
@@ -73,7 +76,7 @@ test('opens on the welcome page with the step timeline', async () => {
   assert.equal(await step(), 'welcome');
   assert.match(await run.page.locator('.hero h1').innerText(), /Welcome to Homecoming/);
   assert.match(await run.page.locator('[data-testid=sb-Welcome]').getAttribute('class') ?? '', /current/);
-  assert.deepEqual(await run.page.locator('[data-testid=steps-bar] .sb-label').allInnerTexts(), ['Welcome', 'Access', 'Library', 'Mac', 'You', 'AI', 'Done'],
+  assert.deepEqual(await run.page.locator('[data-testid=steps-bar] .sb-label').allInnerTexts(), ['Welcome', 'Access', 'You', 'AI', 'Done'],
     'setting up: nothing to request or back up');
   // The tour: three steps on made-up data, labeled as such. Picking one stops it moving on by itself.
   const stage = run.page.locator('[data-testid=tour-stage]');
@@ -127,20 +130,11 @@ test('Full Disk Access turns green when granted', async () => {
   await cont();
 });
 
-test('the library page checks where everything goes', async () => {
-  assert.equal(await step(), 'library');
-  assert.match(await run.page.locator('[data-testid=check-corpus_location]').innerText(), /out of iCloud Drive/);
-  await shot(run.page, 'assistant-03-library');
-  await cont();
-});
-
-test('the Mac page shows sources being read', async () => {
-  assert.equal(await step(), 'mac');
-  // The made-up home's .gitconfig and Claude Code settings are a setup too (connectors/setup.py).
-  await until(run.page, 'mac read', (x) => ['ai_coding', 'git_commits', 'documents', 'setup'].every((id) => find(x, id).section === 'done') && !x.jobs.some((j) => j.kind === 'connectors'), 120_000);
-  await run.page.locator('[data-testid=mac-count]', { hasText: '4 of 4 read' }).waitFor();
-  await shot(run.page, 'assistant-05-mac');
-  await cont();
+test('successful library checks and Mac collection need no extra pages', async () => {
+  assert.equal(await step(), 'identity', 'access goes straight to the next decision');
+  assert.equal(await run.page.locator('[data-testid=library]').count(), 0);
+  assert.equal(await run.page.locator('[data-testid=mac-sources]').count(), 0);
+  await until(run.page, 'Mac read in the background', (x) => ['ai_coding', 'git_commits', 'documents', 'setup'].every((id) => find(x, id).section === 'done') && !x.jobs.some((j) => j.kind === 'connectors'), 120_000);
 });
 
 test('which of these are you: found in this Mac\'s data', async () => {
@@ -164,6 +158,11 @@ test('AI, asked once: what it\'s for and which agent; Not Now moves on with it o
   assert.match(await run.page.locator('[data-testid=ai-agreement]').innerText(), /Do It for Me/);
   assert.match(await run.page.locator('button[data-action=assistant-continue]').innerText(), /Turn On AI/);
   await run.page.locator('[data-testid=ai-settings] [data-testid^=ai-provider-]').first().waitFor();
+  assert.equal(await run.page.locator('[data-testid^=ai-provider-]').count(), 1, 'one suggested option');
+  assert.equal(await run.page.locator('[data-testid=ask-model]').count(), 0, 'model configuration stays out of the first decision');
+  await run.page.locator('button[data-action=ai-advanced]').click();
+  assert.equal(await run.page.locator('[data-testid^=ai-provider-]').count(), 5, 'all options are still available');
+  await run.page.locator('button[data-action=ai-advanced]').click();
   await shot(run.page, 'assistant-07-ai');
   await go('button[data-action=ai-not-now]');
   assert.equal((await snap(run.page)).settings.aiOn, false);
@@ -191,8 +190,7 @@ test('setting up ends with this Mac in the library; the iPhone and accounts carr
   const o = (await snap(run.page)).onboarding;
   assert.ok(o.done && o.open, 'setting up is done, and the assistant stays open for the rest');
   const labels = await run.page.locator('[data-testid=steps-bar] .sb-label').allInnerTexts();
-  assert.deepEqual(labels.map((l) => l.replace(/ \(\d+\)$/, '')), ['iPhone', 'Accounts', 'Notifications', 'Exports', 'Keep History', 'Done'], 'the second part: its own steps');
-  assert.match(labels[3], /^Exports \(\d+\)$/, 'the accounts most people use, until you choose');
+  assert.deepEqual(labels.map((l) => l.replace(/ \(\d+\)$/, '')), ['iPhone', 'Accounts', 'Notifications', 'Keep History', 'Done'], 'export pages appear after accounts are confirmed');
   assert.equal(await run.page.locator('button[data-action=assistant-exit]').count(), 0);
   assert.equal(await run.page.locator('button[data-action=assistant-back]').count(), 0, 'its first page');
   // Left for later: the Overview offers to carry on, and does, on the same page.
@@ -227,31 +225,27 @@ test('the iPhone page takes the password, then reads the backup', async () => {
 test('choosing accounts skips the rest and builds one page per account', async () => {
   assert.equal(await step(), 'accounts');
   await shot(run.page, 'assistant-10-accounts');
-  // Yours: the ones most people use, most used first. Recommended: what's not added yet, with the top few found in
-  // your data. Adding or removing one moves it to the other list.
   const ids = (list: string) => run.page.locator(`[data-testid=${list}] [data-testid^=account-]`).evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')!.slice(8)));
-  assert.deepEqual((await ids('accounts')).slice(0, 4), ['google_takeout', 'facebook', 'instagram', 'other_mail'], 'Outlook and other email is an account like the rest');
-  assert.ok((await ids('accounts')).includes('maps_timeline'));
-  assert.ok((await ids('recommended')).includes('slack'), 'optional ones start off, as Google Photos does');
-  const photos = await run.page.locator('[data-testid=recommended] [data-testid=account-google_photos_drive]').innerText();
-  assert.doesNotMatch(photos, /Optional/, 'every account is a choice; none is singled out');
-  assert.match(photos, /Can be hundreds of GB, so it isn't on your list unless you add it/);
   await until(run.page, 'apps found', (x) => (x.discovery?.found.length ?? 0) >= 10, 30_000);
+  const mine = run.page.locator('[data-testid=accounts]');
   const rec = run.page.locator('[data-testid=recommended]');
-  await rec.locator('[data-testid^="account-found:"]').first().waitFor();
-  assert.equal(await rec.locator('[data-testid^="account-found:"]').count(), 8, 'only the top ones');
-  assert.equal(await run.page.locator('[data-testid=accounts] [data-testid^="account-found:"]').count(), 0, 'not added until you add them');
-  assert.match(await run.page.locator('button[data-action=see-all-found]').innerText(), /See All 10 Found/);
-  // Found apps have their brands' logos.
-  assert.equal(await rec.locator('[data-testid="account-found:duolingo"] [data-logo=duolingo]').count(), 1);
-  await rec.scrollIntoViewIfNeeded();
-  await shot(run.page, 'assistant-10-accounts-recommended');
-  await rec.locator('[data-testid="account-found:duolingo"] button[data-action=add-account]').click();
-  await run.page.locator('[data-testid=accounts] [data-testid="account-found:duolingo"]').waitFor();
-  assert.equal(await rec.locator('[data-testid^="account-found:"]').count(), 8, 'the next one takes its place');
-  await run.page.waitForTimeout(400);
-  await run.page.locator('[data-testid=accounts] [data-testid="account-found:duolingo"] button[data-action=remove-account]').click();
+  await mine.locator('[data-testid="account-found:duolingo"]').waitFor();
+  assert.equal(await mine.locator('[data-testid^="account-found:"]').count(), 10, 'discovered apps are selected');
+  assert.ok((await ids('accounts')).includes('spotify'), 'discovery also selects a built-in account');
+  assert.ok((await snap(run.page)).discovery?.accounts?.spotify?.some((f) => f.apps.length));
+  assert.ok(!(await ids('accounts')).includes('facebook'), 'common accounts are not assumed');
+  assert.ok((await ids('recommended')).includes('slack'));
+  assert.match(await rec.locator('[data-testid=account-google_photos_drive]').innerText(), /Can be hundreds of GB/);
+  assert.equal(await mine.locator('[data-testid="account-found:duolingo"] [data-logo=duolingo]').count(), 1);
+  await shot(run.page, 'assistant-10-accounts-discovered');
+  await mine.locator('[data-testid="account-found:duolingo"] button[data-action=remove-account]').click();
   await rec.locator('[data-testid="account-found:duolingo"]').waitFor();
+  // A background refresh must not restore a removed suggestion.
+  await run.page.evaluate(() => (window as any).api.action('*', 'recheck'));
+  await run.page.waitForTimeout(400);
+  assert.ok(!(await ids('accounts')).includes('found:duolingo'));
+  await rec.locator('[data-testid="account-found:duolingo"] button[data-action=add-account]').click();
+  await mine.locator('[data-testid="account-found:duolingo"]').waitFor();
   await run.page.waitForTimeout(400);
   // Down to just Discord and Reddit, one move at a time (clicks during a move's animation don't land).
   const removes = run.page.locator('[data-testid=accounts] button[data-action=remove-account]');

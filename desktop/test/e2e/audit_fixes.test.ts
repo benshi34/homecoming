@@ -51,7 +51,7 @@ test('on the welcome page, Documents isn\'t looked in yet; past Full Disk Access
 });
 
 test('the exports list lets the rest wait: Do the Rest Later goes on, and they stay to do', async () => {
-  const p = await start({ done: false, step: 'exports' });
+  const p = await start({ done: false, step: 'exports', chosen: ['discord', 'reddit'] }); // accounts confirmed: the list has their exports
   await p.locator('button[data-action=exports-later]').click();
   await p.waitForFunction(() => document.querySelector('[data-testid=assistant]')?.getAttribute('data-step') === 'keep');
   assert.equal(find(await snap(p), 'discord').section, 'todo', 'not set aside: still to do');

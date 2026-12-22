@@ -74,7 +74,7 @@ export const CATALOG: Source[] = [
   },
   {
     id: 'fda', name: 'Full Disk Access', group: 'setup',
-    blurb: 'One permission unlocks Messages, Mail, Photos, Notes, Calendar, Reminders, call history, Safari and Screen Time.',
+    blurb: '',
     steps: [
       { text: 'Open System Settings → Privacy & Security → Full Disk Access.' },
       { text: 'Turn on Homecoming.', detail: 'If it isn\'t in the list, choose +, then pick Homecoming in Applications. macOS may ask to quit and reopen it: say yes, and the app carries on where it was.' },
@@ -83,46 +83,46 @@ export const CATALOG: Source[] = [
   },
   {
     id: 'python_env', name: 'Python', group: 'setup',
-    blurb: 'The parts of the app that read your data run on Python 3, with two extra pieces: one for iPhone backups and one for PDFs.',
+    blurb: '',
   },
   {
     id: 'corpus_location', name: 'Where your library is', group: 'setup',
-    blurb: 'Your library holds every message and email you have. It should stay on this Mac, out of iCloud Drive.',
+    blurb: 'Keep it on this Mac, out of iCloud Drive.',
   },
   {
     id: 'disk_space', name: 'Free space', group: 'setup',
-    blurb: 'A full library can take tens of GB: the exports themselves, a decrypted iPhone backup, and the index that makes it searchable.',
+    blurb: 'A full library can take tens of GB.',
   },
   {
     id: 'retention_claude', name: 'Keep Claude Code history', group: 'setup',
-    blurb: 'Claude Code deletes its conversation transcripts after 30 days unless it\'s told to keep them.',
+    blurb: '',
   },
   {
     id: 'retention_messages', name: 'Keep messages forever', group: 'setup',
-    blurb: 'Messages can delete old conversations after 30 days or a year.',
+    blurb: '',
     steps: [{ text: 'Open Messages → Settings → General.' }, { text: 'Set Keep messages to Forever.' }],
   },
   {
     id: 'retention_safari', name: 'Keep Safari history', group: 'setup',
-    blurb: 'Safari removes history after a year by default.',
+    blurb: '',
     steps: [{ text: 'Open Safari → Settings → General.' }, { text: 'Set Remove history items to Manually.' }],
   },
   {
     id: 'retention_iphone_messages', name: 'Keep messages forever on the iPhone', group: 'setup',
-    blurb: 'The iPhone has its own Keep Messages setting, separate from the Mac\'s.',
+    blurb: 'The iPhone has its own setting, separate from the Mac\'s.',
     steps: [{ text: 'On the iPhone, open Settings → Apps → Messages.' }, { text: 'Under Message History, set Keep Messages to Forever.' }],
   },
   {
     id: 'retention_shell', name: 'Keep Terminal history', group: 'setup',
-    blurb: 'Terminal keeps only your last 1,000 commands, and not when you ran them, unless told otherwise.',
+    blurb: '',
   },
   {
     id: 'retention_codex', name: 'Codex history', group: 'setup',
-    blurb: 'Codex keeps every session until you delete it, so there is nothing to change.',
+    blurb: '',
   },
   {
     id: 'retention_google', name: 'Keep your Google activity', group: 'setup', url: 'https://myactivity.google.com/activitycontrols',
-    blurb: 'Google can auto-delete your search, YouTube and synced Chrome history: accounts made since mid-2020 do after 18 months (YouTube after 36).',
+    blurb: 'Accounts made since mid-2020 auto-delete after 18 months (YouTube after 36).',
     steps: [
       { text: 'Open Activity controls and sign in with your own Google account.' },
       { text: 'Web & App Activity → Auto-delete: choose "Don\'t auto-delete activity".', detail: 'Also tick "Include Chrome history and activity", so Google keeps your Chrome history beyond Chrome\'s own 90 days.' },
@@ -131,7 +131,7 @@ export const CATALOG: Source[] = [
   },
   {
     id: 'iphone_notifications', name: 'iPhone notifications on this Mac', group: 'setup', optional: true,
-    blurb: 'Services often say your data is ready with a notification on your iPhone. Forwarded to this Mac, the app can notice it and tell you.',
+    blurb: '',
     steps: [
       { text: 'On this Mac, open System Settings → Notifications.' },
       { text: 'Turn on "Allow notifications from iPhone".',
@@ -141,7 +141,7 @@ export const CATALOG: Source[] = [
   },
   {
     id: 'retention_maps', name: 'Keep your Maps Timeline', group: 'setup',
-    blurb: 'Google Maps Timeline now lives on the phone and deletes visits older than 3 months by default.',
+    blurb: '',
     steps: [
       { text: 'On the phone, open Google Maps → your profile picture → Your Timeline.' },
       { text: 'Top-right menu → Location & privacy settings → Auto-delete Timeline.' },
@@ -153,14 +153,14 @@ export const CATALOG: Source[] = [
   { id: 'contacts', name: 'Contacts', group: 'mac', connector: 'contacts', produces: ['contacts'],
     blurb: 'The address book. It turns phone numbers and emails into names everywhere else.' },
   { id: 'imessage', name: 'Messages', group: 'mac', connector: 'imessage', produces: ['imessage'], gapKeys: ['imessage'],
-    blurb: 'iMessage, SMS and RCS from this Mac, merged with the iPhone backup by message ID.' },
+    blurb: 'iMessage, SMS and RCS from this Mac.' },
   { id: 'whatsapp', name: 'WhatsApp (desktop app)', group: 'mac', connector: 'whatsapp', produces: ['whatsapp'],
-    blurb: 'Your chats in the WhatsApp app on this Mac, both sides, and who said what in groups. Messages the iPhone backup also has are counted once.' },
+    blurb: 'Your chats in WhatsApp on this Mac, both sides, and who said what in groups.' },
   { id: 'signal', name: 'Signal (desktop app)', group: 'mac', connector: 'signal_desktop', produces: ['signal'],
-    blurb: 'Your chats and calls in Signal on this Mac, both sides, and who said what in groups. Signal keeps them encrypted: macOS asks once to let Homecoming use its key.',
+    blurb: 'Your chats and calls in Signal on this Mac. macOS asks once to let Homecoming open them.',
     knownGaps: ['Signal Desktop has only what reached it since it was linked to your phone; older messages stay on the phone.'] },
   { id: 'apple_mail', name: 'Mail', group: 'mac', connector: 'mail_app', produces: ['mail'],
-    blurb: 'Every account in Mail on this Mac: Gmail, Outlook and Exchange, iCloud, school and work mail. Mail you also exported is kept once.' },
+    blurb: 'Every account in Mail on this Mac.' },
   { id: 'apple_notes', name: 'Notes', group: 'mac', connector: 'apple_notes', produces: ['apple_notes'],
     blurb: 'Apple Notes. Locked notes are skipped.' },
   { id: 'calendar', name: 'Calendar', group: 'mac', connector: 'calendar_events', produces: ['calendar'],
@@ -171,7 +171,7 @@ export const CATALOG: Source[] = [
     blurb: 'Call history. The Mac keeps about 6 months, so the app reads it daily.',
     knownGaps: ['The Mac keeps about 6 months of calls and the phone about 9. Older calls are gone unless an earlier run saved them.'] },
   { id: 'browser_history', name: 'Browsing history', group: 'mac', connector: 'browser_history', produces: ['browser_history', 'browser_saved'],
-    blurb: 'Pages visited and searches made, in Safari, Chrome, Arc, Edge, Brave, Firefox and the other browsers on this Mac (pick which in Your Setup). Chrome keeps 90 days; Google Takeout has more.' },
+    blurb: 'Pages visited and searches made, in every browser on this Mac. Chrome keeps only 90 days.' },
   { id: 'app_usage', name: 'Screen Time', group: 'mac', connector: 'app_usage', produces: ['app_usage'],
     blurb: 'Which apps you used and what was playing, on every device on your Apple ID. Kept for about 4 weeks.',
     knownGaps: ['Screen Time keeps about 4 weeks. Daily runs keep the rest.'] },
@@ -182,27 +182,27 @@ export const CATALOG: Source[] = [
   { id: 'shell_history', name: 'Terminal history', group: 'mac', connector: 'shell_history', produces: ['shell_history'],
     blurb: 'The commands you typed in Terminal. Passwords, tokens and keys in them are replaced with [redacted].' },
   { id: 'setup', name: 'Your setup', group: 'mac', connector: 'setup', produces: ['setup'],
-    blurb: 'How you have set up this Mac and the tools you work in: terminal, shell, editor, window manager and coding agent configs, the Dock, keyboard and trackpad settings, your Warp, tmux and AeroSpace layouts, the apps and background jobs you installed, and the machines you reach. Each change is kept, with what changed. Keys and tokens in configs are replaced with [redacted].' },
+    blurb: 'How you\'ve set up this Mac: settings, configs, apps and the machines you reach. Keys and tokens are redacted.' },
   { id: 'podcasts', name: 'Podcasts', group: 'mac', connector: 'podcasts', produces: ['podcasts'],
     blurb: 'The shows you follow and the episodes you played in Apple Podcasts.' },
   { id: 'books', name: 'Books', group: 'mac', connector: 'books', produces: ['books'],
-    blurb: 'The books in Apple Books, how far you got in each and when you finished, and every passage you highlighted or wrote a note on.' },
+    blurb: 'Your Apple Books, how far you got, and your highlights and notes.' },
   { id: 'photos', name: 'Photos', group: 'mac', connector: 'photos', produces: ['photos', 'shared_photos', 'photos_memories'],
-    blurb: 'Dates, places, people and on-device labels for every photo. No pixels are copied. Photos others shared with you (shared albums, Shared with You, a Shared Library) are kept apart, so their places aren\'t taken for yours.' },
+    blurb: 'Dates, places and people for every photo, not the pictures themselves.' },
   { id: 'apple_maps', name: 'Apple Maps', group: 'mac', connector: 'apple_maps', produces: ['apple_maps'],
-    blurb: 'What you searched for and got directions to in Apple Maps, your favorites and guides, the places you rated, and the places Maps says you visited.' },
+    blurb: 'What you searched for and got directions to, your saved places, and where Maps says you went.' },
   { id: 'voice_memos', name: 'Voice Memos', group: 'mac', connector: 'voice_memos', produces: ['voice_memos'],
     blurb: 'Recordings synced to this Mac.' },
 
   { id: 'notion_local', name: 'Notion (desktop app)', group: 'mac', connector: 'notion_local', produces: ['notion'],
     blurb: 'Pages the Notion app has cached on this Mac, with exact edit times.' },
   { id: 'zotero', name: 'Zotero', group: 'mac', connector: 'zotero', produces: ['zotero'],
-    blurb: 'The papers and pages you saved in Zotero, your notes on them and your highlights in their PDFs, from the Zotero app on this Mac: your library and your groups.',
+    blurb: 'Papers you saved in Zotero, with your notes and highlights.',
     knownGaps: ['Only what the Zotero app on this Mac has. A library kept only on zotero.org comes in once the app has synced it here.'] },
   { id: 'documents', name: 'Documents', group: 'mac', connector: 'documents', produces: ['documents'],
-    blurb: 'Text from documents and spreadsheets in Documents, Desktop, Downloads, iCloud Drive and your cloud drives (OneDrive, Google Drive, Dropbox, Box), and your Obsidian notes. Files only in the cloud are listed, not downloaded.' },
+    blurb: 'Text from your documents and spreadsheets, on this Mac and in your cloud drives, and your Obsidian notes.' },
   { id: 'git_commits', name: 'Git commits', group: 'mac', connector: 'git_commits', produces: ['git_commits'],
-    blurb: 'Your commits across every repository under Documents, Desktop and your code folders (Developer, Code, Projects...).' },
+    blurb: 'Your commits in every repository on this Mac.' },
 
   // ---------------------------------------------------------------- iPhone
   {
@@ -370,7 +370,7 @@ export const CATALOG: Source[] = [
   {
     id: 'spotify', name: 'Spotify', group: 'web', produces: ['spotify'], confirmByEmail: true,
     signIn: { domains: ['spotify.com'], cookies: ['sp_dc'] },
-    blurb: 'Every song, podcast and audiobook you ever played, your playlists, library and searches, and what Spotify decided about you.',
+    blurb: 'Everything you played, your playlists and searches, and what Spotify decided about you.',
     url: 'https://www.spotify.com/account/privacy/', waitHours: [72, 720], importDir: 'spotify', fileHint: 'my_spotify_data.zip, one for each part',
     steps: [
       { text: 'Sign in to Spotify.' },

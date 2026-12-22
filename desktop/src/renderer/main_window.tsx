@@ -11,6 +11,7 @@ import { AiPage, AskAiGate } from './ai.tsx';
 import { api } from './api.ts';
 import { Glyph, SourceIcon } from './icons.tsx';
 import { AskPage } from './ask.tsx';
+import { YourselfPage } from './yourself.tsx';
 import { ExplorePage, exploreHome, exploreOpen, Num } from './explore.tsx';
 import { Hub, type HubFilter } from './hub.tsx';
 import { ArrivalBanners, RowCount, useArrivals, WaitClock } from './moments.tsx';
@@ -70,7 +71,7 @@ export function MainWindow({ snap, onAssistant, onMore, onExport, onWhatsNew, on
       return;
     }
     const f = follow.current;
-    if (!f || Date.now() > f.until || nav === 'overview' || nav === 'ask' || nav === 'explore' || rows.some((r) => r.id === f.id)) return;
+    if (!f || Date.now() > f.until || nav === 'overview' || nav === 'ask' || nav === 'yourself' || nav === 'explore' || rows.some((r) => r.id === f.id)) return;
     const v = all.find((s) => s.id === f.id);
     if (!v) return;
     const n = navOf(v);
@@ -110,7 +111,7 @@ export function MainWindow({ snap, onAssistant, onMore, onExport, onWhatsNew, on
   };
 
   const counts: Record<Nav, number> = {
-    overview: 0, ask: 0, ai: 0, yoursetup: countFor('yoursetup', all), general: 0, explore: 0, todo: countFor('todo', all), working: countFor('working', all),
+    overview: 0, ask: 0, yourself: 0, ai: 0, yoursetup: countFor('yoursetup', all), general: 0, explore: 0, todo: countFor('todo', all), working: countFor('working', all),
     done: countFor('done', all),
     setup: countFor('setup', all),
     found: snap.discovery?.found.length ?? 0,
@@ -145,11 +146,13 @@ export function MainWindow({ snap, onAssistant, onMore, onExport, onWhatsNew, on
   };
 
   return (
-    <div className={`window ${nav === 'overview' || nav === 'found' || nav === 'hub' || nav === 'explore' || nav === 'ai' || nav === 'yoursetup' || nav === 'general' || (nav === 'ask' && snap.settings.aiOn !== true) ? 'wide' : ''}`}>
+    <div className={`window ${nav === 'overview' || nav === 'found' || nav === 'hub' || nav === 'explore' || nav === 'ai' || nav === 'yoursetup' || nav === 'general' || ((nav === 'ask' || nav === 'yourself') && snap.settings.aiOn !== true) ? 'wide' : ''}`}>
       <nav className="sidebar drag" data-testid="sidebar">
         <div className="no-drag">
           <SideItem id="overview" label="Overview" glyph="gauge" nav={nav} onClick={() => go('overview')} />
           <SideItem id="ask" label="Ask" glyph="bubble" nav={nav} onClick={() => go('ask')} />
+          {/* The other way to use an AI on your library: it answers as you, in one of your chats. */}
+          <SideItem id="yourself" label="Text Yourself" glyph="bubbles" nav={nav} onClick={() => go('yourself')} />
           {/* On Explore already: back to its home page, as a tab bar does. */}
           <SideItem id="explore" label="Explore" glyph="compass" nav={nav} onClick={() => (nav === 'explore' ? exploreHome() : go('explore'))} />
           <div className="sidebar-section">Sources</div>
@@ -185,6 +188,13 @@ export function MainWindow({ snap, onAssistant, onMore, onExport, onWhatsNew, on
         </div>
       ) : nav === 'ask' ? (
         <AskPage snap={snap} toolbar={<ToolbarButtons onAssistant={signpost} />} onExplore={() => go('explore')} />
+      ) : nav === 'yourself' && snap.settings.aiOn !== true ? (
+        <div className="column grouped">
+          <Toolbar title="Text Yourself" onAssistant={signpost} snap={snap} />
+          <div className="scroll"><AskAiGate snap={snap} onSettings={() => go('ai')} why="Text Yourself uses an AI agent to answer as you, from your chats and your library." /></div>
+        </div>
+      ) : nav === 'yourself' ? (
+        <YourselfPage snap={snap} toolbar={<ToolbarButtons onAssistant={signpost} />} onPhotos={() => jump('photos')} onSetup={() => go('yoursetup')} onAi={() => go('ai')} />
       ) : nav === 'general' ? (
         <GeneralPage snap={snap} onAssistant={onAssistant} onExport={onExport} onWhatsNew={onWhatsNew} onUpdate={onUpdate} toolbar={<ToolbarButtons onAssistant={signpost} />} />
       ) : nav === 'yoursetup' ? (
@@ -300,7 +310,7 @@ function Row({ v, selected, onSelect, unlocks, where, popped }: { v: SourceView;
 
 function EmptyList({ nav }: { nav: Nav }) {
   const text: Partial<Record<Nav, [string, string]>> = {
-    todo: ['Nothing to do', 'Nothing needs you, and every source is started, collected or skipped. When something can\'t go on without you (a sign-in, a download to confirm, Claude waiting in your browser), it shows up here first.'],
+    todo: ['Nothing to do', 'Nothing needs you right now. When something does, it shows up here first.'],
     working: ['Nothing in progress', 'Reading and imports show up here while they run.'],
     done: ['Nothing collected yet', 'Sources land here as they\'re read.'],
   };
@@ -435,7 +445,7 @@ function Overview({ snap, onJump, onAssistant, onMore }: { snap: Snapshot; onJum
       )}
       {askAll && <RequestAllSheet snap={snap} onClose={() => setAskAll(false)} onJump={onJump} />}
 
-      <Group title="Timeline" footer="Phases run side by side: the Mac keeps reading while exports are on their way.">
+      <Group title="Timeline">
         <Timeline phases={prog.phases} onPhase={(p) => onJump(p.sourceIds[0])} />
       </Group>
 

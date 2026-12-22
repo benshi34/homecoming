@@ -15,6 +15,7 @@ import time
 import traceback
 
 import run_all
+from common import LeftOut
 
 
 def main(only=()):
@@ -36,6 +37,9 @@ def main(only=()):
             traceback.print_exc()
         print(f"  ({name}: {time.time() - t:.1f}s)")
     importlib.import_module("build_index").main()
+    with LeftOut("rebuild") as left:  # the sources that weren't read again this time: what they had before stays
+        for name in failed:
+            left.add("source_not_read_again", name, detail=f"{name} failed: see the log")
     if failed:
         print("FAILED:", ", ".join(failed))
         sys.exit(1)

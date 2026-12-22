@@ -115,6 +115,30 @@ class PhotosTests(unittest.TestCase):
         self.assertEqual(mine["5"]["meta"]["shared"], "shared_library")
         self.assertTrue(all(x["is_me"] for x in mine.values()))
 
+    def test_where_each_named_face_is_and_how_many_faces_there_are(self):
+        con = sqlite3.connect(self.home / "Pictures/Photos Library.photoslibrary/database/Photos.sqlite")
+        con.executescript("""
+            alter table ZDETECTEDFACE add column ZCENTERX real; alter table ZDETECTEDFACE add column ZCENTERY real;
+            alter table ZDETECTEDFACE add column ZSIZE real; alter table ZDETECTEDFACE add column ZROLL real;
+            alter table ZDETECTEDFACE add column ZQUALITY real;
+            insert into ZPERSON values (1, 'Ada Lovelace', null), (2, null, 'Grace'), (3, '', '');
+            insert into ZDETECTEDFACE values (1, 1, 0.25, 0.7, 0.2, 0.002, 0.614), (1, 2, 0.8, 0.4, 0.05, -3.1, -1), (1, 3, 0.5, 0.5, 0.1, 0, 0.5),
+                (1, null, 0.1, 0.1, 0.03, null, null), (1, 1, 0, 0, 0, 0, 0), (5, 2, 0.5, 0.5, 0, 0, 0);
+        """)
+        con.close()
+        mine, _ = self.run_photos()
+        one = mine["1"]
+        self.assertEqual(one["participants"], ["Ada Lovelace", "Grace"])
+        # Photos measures up from the bottom; kept from the top, as a picture is drawn. A person known by their body
+        # alone (size 0) is in it, with no place. How far a face is turned is kept in degrees, when it's turned at all;
+        # and how clearly Photos says it shows, when it has scored it.
+        self.assertEqual(one["meta"]["faces"], [{"name": "Ada Lovelace", "x": 0.25, "y": 0.3, "size": 0.2, "quality": 0.61},
+                                                {"name": "Grace", "x": 0.8, "y": 0.6, "size": 0.05, "roll": -178}])
+        self.assertEqual(one["meta"]["face_count"], 4, "two named, one of someone with no name, one of nobody Photos knows")
+        self.assertEqual(mine["5"]["participants"], ["Grace"])
+        self.assertNotIn("faces", mine["5"]["meta"])
+        self.assertNotIn("face_count", mine["5"]["meta"])
+
     def test_ones_kept_as_yours_by_an_earlier_run_move(self):
         # Before shared photos were told apart, every one was written as yours; reading again doesn't carry them over.
         (self.corpus / "normalized").mkdir()

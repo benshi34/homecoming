@@ -40,11 +40,14 @@ def main():
     db = snapshot_sqlite(LIB / "Group Containers/group.com.apple.calendar/Calendar.sqlitedb", "calendar/Calendar.sqlitedb")
     with Writer("calendar", AVENUE) as w:
         if not db.exists():  # macOS 13 and before keep Calendar Cache instead (not read here)
+            if (LIB / "Calendars").is_dir():
+                w.left_out("older_calendar_store_not_read", LIB / "Calendars")
             return
         con = connect(db)
         have = tables(con)
         if not {"CalendarItem", "Calendar"} <= have:  # made, never written to
             w.notes["empty"] = 1
+            w.left_out("empty_file", "Calendar.sqlitedb")
             return
         read(con, have, w)
 
@@ -85,10 +88,16 @@ def read(con, have, w):
         "ROWID", "UUID", "summary", "description", "start_date", "start_tz", "end_date", "end_tz", "all_day", "calendar_id",
         "location_id", "url", "has_recurrences", "status", "creation_date", "last_modified", "conference_url", "organizer_id",
         "self_attendee_id", "orig_item_id", "orig_date", "entity_type"))
+    if "entity_type" in cols:  # what Calendar keeps beside events (a reminder's row, as Reminders' items were kept here)
+        other = con.execute("select count(*) from CalendarItem where entity_type is not 2").fetchone()[0]
+        if other:
+            w.left_out("not_an_event", "CalendarItem", tally=True, rows=other)
     for r in con.execute(f"""{query} where {"entity_type = 2" if "entity_type" in cols else "1"}
                              order by coalesce({"orig_item_id" if "orig_item_id" in cols else "null"}, 0) > 0, ROWID"""):
         cal = cals.get(r["calendar_id"], {})
         if cal.get("store_type") in SKIP_STORE_TYPES or cal.get("title") == "Birthdays":
+            w.left_out("subscribed_calendar" if cal.get("store_type") == 4 else "reminders_scheduled_item" if cal.get("store_type") == 6
+                       else "birthdays_calendar", f"calendar: {cal.get('title')}", tally=True)
             continue
         loc = locations.get(r["location_id"])
         attendees = people.get(r["ROWID"], [])

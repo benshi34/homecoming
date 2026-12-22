@@ -38,18 +38,18 @@ after(async () => {
   sb?.cleanup();
 });
 
-test('AI Settings says Claude Code is signed in, and as whom', async () => {
+test('AI Settings says Claude Code, your assistant, is signed in, and as whom; and Codex, your model', async () => {
   const p = await start();
   await p.click('[data-testid=nav-ai]');
-  const row = p.locator('[data-testid=ai-provider-claude-code]');
+  const row = p.locator('[data-testid=ai-assistant-status]');
   await row.locator('[data-testid=signed-in-claude-code]').waitFor({ timeout: 20_000 });
   assert.match(await row.innerText(), /Signed in as ada@example\.com · Max plan/);
-  assert.match(await p.locator('[data-testid=ai-provider-codex]').innerText(), /Signed in with ChatGPT/);
+  assert.match(await p.locator('[data-testid=ai-your-model-status]').innerText(), /Signed in with ChatGPT/);
 });
 
 test('Codex with your ChatGPT account: its model can be picked, its own default first', async () => {
   const p = run!.page;
-  await p.locator('[data-testid=ai-provider-codex]').click();
+  await p.locator('[data-testid=ai-provider-pick]').selectOption('codex');
   await p.locator('[data-testid=agent-not-yet] button[data-action=agent-not-yet-ok]').click(); // Do It for Me isn't here yet with Codex
   const model = p.locator('[data-testid=provider-detail] [data-testid=ask-model]');
   await model.waitFor();
@@ -58,7 +58,7 @@ test('Codex with your ChatGPT account: its model can be picked, its own default 
   assert.deepEqual(options, ['gpt-test-small', 'gpt-test-big'], 'listed ones only, the default first');
   await model.fill('gpt-test-big');
   await until(p, 'model saved', (x) => x.ask.settings.models.codex === 'gpt-test-big');
-  await p.locator('[data-testid=ai-provider-claude-code]').click();
+  await p.locator('[data-testid=ai-provider-pick]').selectOption('claude-code');
   await until(p, 'back to Claude Code', (x) => x.ask.settings.provider === 'claude-code');
 });
 
@@ -83,10 +83,10 @@ test('signed out: Sign In opens the sign-in in your browser, the app sees it don
   // Done in the browser: the app notices by itself, and Ask is ready.
   await until(p, 'signed in', (x) => x.ask.signIn?.['claude-code']?.state === 'in' && !x.ask.signingIn?.['claude-code'], 20_000);
   await under.waitFor({ state: 'detached', timeout: 10_000 });
-  // Codex, from its row in AI Settings.
+  // Codex, from your model's card in AI Settings (it runs on Codex).
   fs.renameSync(done, codexDone);
   await p.click('[data-testid=nav-ai]');
-  const row = p.locator('[data-testid=ai-provider-codex]');
+  const row = p.locator('[data-testid=ai-your-model-status]');
   await row.locator('button[data-action=sign-in-codex]').click();
   await row.locator('text=It comes back here by itself').waitFor({ timeout: 10_000 });
   await until(p, 'Codex signed in', (x) => x.ask.signIn?.codex?.state === 'in', 20_000);
@@ -99,7 +99,7 @@ test('Claude Code\'s page can\'t get back: Use a Code Instead opens the one that
   fs.rmSync(done, { force: true });
   const p = await start({ FAKE_CLAUDE_AUTH: 'out', FAKE_CODEX_AUTH: 'out', FAKE_SIGN_IN_FILE: done, FAKE_SIGN_IN_PASTE: '1' });
   await p.click('[data-testid=nav-ai]');
-  const row = p.locator('[data-testid=ai-provider-claude-code]');
+  const row = p.locator('[data-testid=ai-assistant-status]');
   await row.locator('button[data-action=sign-in-claude-code]').click();
   await row.locator('button[data-action=sign-in-code-page-claude-code]', { hasText: 'Use a Code Instead' }).click();
   await until(p, 'the code page', () => opened().includes('redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback'), 10_000);

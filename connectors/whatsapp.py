@@ -149,6 +149,10 @@ def main():
             cols = ("ZMESSAGE", "ZMEDIALOCALPATH", "ZTITLE", "ZFILESIZE", "ZLATITUDE", "ZLONGITUDE", "ZVCARDNAME")
             for r in con.execute(f"select {pick(con, 'ZWAMEDIAITEM', cols)} from ZWAMEDIAITEM where ZMESSAGE is not null"):
                 media[r["ZMESSAGE"]] = r
+            loose = con.execute("select count(*) from ZWAMEDIAITEM where ZMESSAGE is null").fetchone()[0] \
+                if "ZMESSAGE" in columns(con, "ZWAMEDIAITEM") else 0
+            if loose:  # an attachment's row no message points at
+                w.left_out("attachment_without_a_message", "ZWAMEDIAITEM", rows=loose)
 
         on_phone = phone_stanzas()
         wanted = ("ZCHATSESSION", "ZISFROMME", "ZMESSAGEDATE", "ZTEXT", "ZSTANZAID", "ZMESSAGETYPE", "ZGROUPMEMBER",
@@ -160,11 +164,13 @@ def main():
             if r["ZSTANZAID"] and r["ZSTANZAID"] in on_phone:
                 w.skip(rid)  # the iPhone backup's copy has it (phone_whatsapp)
                 w.notes["in_the_iphone_backup"] = w.notes.get("in_the_iphone_backup", 0) + 1
+                w.left_out("same_as_another", "ZWAMESSAGE", tally=True, detail="also in the iPhone backup's WhatsApp: kept there")
                 continue
             chat = chats.get(r["ZCHATSESSION"]) or {"jid": None, "group": False, "name": None, "people": []}
             me = bool(r["ZISFROMME"])
             if chat["jid"] == STATUS and not me:
                 w.notes["others_status_updates"] = w.notes.get("others_status_updates", 0) + 1
+                w.left_out("other_peoples_status_updates", "ZWAMESSAGE", tally=True)
                 continue
             if me:
                 author = "me"
@@ -180,6 +186,9 @@ def main():
                 text = f"[{attachment}] {caption}".strip()
             files = [str(f) for f in (CONTAINER / "Message" / m["ZMEDIALOCALPATH"], CONTAINER / m["ZMEDIALOCALPATH"])
                      if f.is_file()][:1] if m and m["ZMEDIALOCALPATH"] else []
+            if m and (m["ZMEDIALOCALPATH"] or attachment):  # named in the message; the file itself isn't read
+                w.left_out("attachment_named_not_read", "ZWAMEDIAITEM", cut=True, tally=True, bytes=m["ZFILESIZE"] or 0,
+                           detail=attachment or f"type {kind_no}")
             if r["ZGROUPEVENTTYPE"] or kind_no == SYSTEM:
                 kind, text = "event", text or "A change to the group: who is in it, its name or its picture"
             elif chat["jid"] == STATUS:

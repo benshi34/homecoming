@@ -38,8 +38,10 @@ after(async () => {
 });
 
 test('leaving the Setup Assistant part-way: the Overview offers to carry on, after a restart too', async () => {
-  const p = await start({ done: false, step: 'library' });
-  assert.equal(await step(), 'library');
+  // Left on a page that's always there. Library isn't: it's shown only while its checks are pending or failing, and
+  // a saved Library step resumes at the next page once they pass (progress.test.ts), which may be by the restart.
+  const p = await start({ done: false, step: 'ai' });
+  assert.equal(await step(), 'ai');
   await p.locator('button[data-action=assistant-exit]').click();
   await p.locator('[data-testid=app][data-mode=main]').waitFor();
   const s = await snap(p);
@@ -51,8 +53,10 @@ test('leaving the Setup Assistant part-way: the Overview offers to carry on, aft
   await run.page.locator('[data-testid=app][data-mode=main]').waitFor({ timeout: 30_000 });
   await run.page.locator('button[data-action=continue-assistant]').click();
   await run.page.locator('[data-testid=app][data-mode=assistant]').waitFor();
-  assert.equal(await step(), 'library', 'back where it was left');
-  assert.match(await run.page.locator('[data-testid=step-count]').innerText(), /^3 of \d+$/, 'counted by the timeline\'s steps');
+  assert.equal(await step(), 'ai', 'back where it was left');
+  // Counted by the timeline's steps: AI is the last one before Done, with or without Library.
+  const [n, of] = (await run.page.locator('[data-testid=step-count]').innerText()).match(/^(\d+) of (\d+)$/)!.slice(1).map(Number);
+  assert.equal(n, of - 1, 'counted by the timeline\'s steps');
 });
 
 test('setting up ends with Start Exploring; the iPhone and accounts wait, uncounted, offered by the Overview and the toolbar', async () => {

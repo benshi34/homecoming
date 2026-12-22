@@ -8,7 +8,7 @@ import os
 import re
 import sqlite3
 
-from common import HOME, LIB, Writer, connect, snapshot_sqlite
+from common import HOME, LIB, Writer, connect, left_out, snapshot_sqlite
 from email_parse import html_to_text
 
 AVENUE = ("The Zotero app's zotero.sqlite (data folder from prefs.js's extensions.zotero.dataDir, else ~/Zotero), read "
@@ -19,6 +19,10 @@ AVENUE = ("The Zotero app's zotero.sqlite (data folder from prefs.js's extension
 
 ANNOTATION_TYPES = {1: "highlight", 2: "note", 3: "image", 4: "ink", 5: "underline", 6: "text"}
 SKIP_TYPES = {"attachment"}
+# What of an item is written (or used to write it); any other field it has (pages, volume, ISBN, when it was last changed) isn't.
+KEPT_FIELDS = {"key", "itemType", "dateAdded", "creators", "tags", "collections", "title", "publicationTitle", "bookTitle",
+               "proceedingsTitle", "websiteTitle", "publisher", "date", "abstractNote", "url", "DOI", "note", "parentItem",
+               "annotationType", "annotationText", "annotationComment", "annotationColor", "annotationPageLabel"}
 
 
 # ---------------------------------------------------------------- the app's database
@@ -85,6 +89,10 @@ def from_app(db):
     out = {}
     for i, d in data.items():
         lib = libs.get(rows[i]["libraryID"])
+        if not lib:  # a library that is neither yours nor a group's (the feeds you follow)
+            left_out("not_your_library_or_a_group", "items", tally=True, detail=rows[i]["typeName"])
+        elif i in deleted:
+            left_out("in_the_trash", "items", tally=True, detail=rows[i]["typeName"])
         if not lib or i in deleted:
             continue
         d["_mine"], d["_by"] = lib[0] == "user", None
@@ -127,7 +135,16 @@ def write(w, lib, name, collections, items):
         t, rid = d.get("itemType"), f"{lib}:{d.get('key')}"
         if t in SKIP_TYPES or not d.get("key") or w.has(rid):
             w.notes["attachments"] = w.notes.get("attachments", 0) + (t == "attachment")
+            if t in SKIP_TYPES:  # a PDF or a saved page: not a record, and not read (its highlights are)
+                w.left_out("attachment_file_not_read", f"{lib} items", tally=True)
+            elif not d.get("key"):
+                w.left_out("row_without_id", f"{lib} items", tally=True)
+            else:
+                w.left_out("same_as_another", f"{lib} items", tally=True, detail="same key twice")
             continue
+        for k, v in d.items():
+            if k not in KEPT_FIELDS and not k.startswith("_") and v not in (None, "", []):
+                w.left_out("item_field_not_kept", f"{lib} items", cut=True, tally=True, detail=k, chars=len(str(v)))
         common = dict(id=rid, ts=zotero_time(d.get("dateAdded")), author="me" if d["_mine"] else d.get("_by") or "someone",
                       is_me=d["_mine"], thread=thread, thread_name=name)
         if t == "note":
@@ -166,6 +183,7 @@ def main():
                     write(w, *lib)
             except sqlite3.Error as e:
                 w.notes["app"] = f"not read: {e}"
+                w.left_out("could_not_be_read", db, detail=type(e).__name__)
 
 
 if __name__ == "__main__":

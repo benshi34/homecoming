@@ -99,6 +99,28 @@ class MailAppTests(unittest.TestCase):
         self.assertEqual(json.loads((self.corpus / "manifest.json").read_text())["mail"]["notes"]["read_again"], 2)
         self.assertTrue(self.records()["<one@example.test>"]["is_me"])
 
+    def test_what_is_cut_and_a_second_copy_are_recorded_as_left_out(self):
+        raw = (b"From: Grace <grace@example.test>\nTo: Ada <ada@example.test>\nMessage-ID: <plan@example.test>\nSubject: Plan\n"
+               b"Date: Mon, 01 Jan 2024 00:00:00 +0000\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"b\"\n\n--b\n"
+               b"Content-Type: text/plain\n\nSee attached.\n--b\nContent-Type: application/pdf\n"
+               b"Content-Disposition: attachment; filename=\"plan.pdf\"\nContent-Transfer-Encoding: base64\n\n" + b"QUJD" * 100 + b"\n--b--\n")
+        self.put("Inbox.mbox", 7, str(len(raw)).encode() + b"\n" + raw + b"<?xml version=\"1.0\"?><plist><dict/></plist>")
+        self.put("Archive.mbox", 8, message("note"))
+        self.put("Inbox.mbox", 9, message("note"))
+
+        def left():
+            lines = map(json.loads, (self.corpus / "left_out/mail.jsonl").read_text().splitlines())
+            return sorted((x for x in lines if "reason" in x), key=lambda x: x["reason"])
+
+        self.run_py("import mail_app; mail_app.main()")
+        self.assertEqual(set(self.records()), {"<plan@example.test>", "<note@example.test>"})
+        cut, copy = left()
+        self.assertEqual({k: cut.get(k) for k in ("reason", "what", "cut", "files")},
+                         {"reason": "attachment_contents_not_kept", "what": "<plan@example.test>", "cut": True, "files": 1})
+        self.assertEqual((copy["reason"], copy["what"], copy["n"]), ("same_as_another", "ada@outlook.test/Inbox", 1))
+        self.run_py("import mail_app; mail_app.main()")  # nothing read again: what was cut still is
+        self.assertEqual(left(), [cut, copy])
+
     def test_an_email_in_mail_and_an_export_is_indexed_once(self):
         norm = self.corpus / "normalized"
         norm.mkdir()

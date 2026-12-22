@@ -102,19 +102,24 @@ def main():
                     continue
                 try:
                     data = p.read_bytes()
-                except OSError:  # not this user's to read: the others still are
+                except OSError as e:  # not this user's to read: the others still are
                     w.notes["unreadable"] = sorted({*w.notes.get("unreadable", []), p.name})
+                    w.left_out("could_not_be_read", p, detail=type(e).__name__)
                     continue
                 text = unmetafy(data) if metafied else data.decode("utf-8", "replace")
                 seen = {}
                 for when, cmd in parse(text):
-                    cmd = redact(cmd.strip())
+                    typed = cmd.strip()
+                    cmd = redact(typed)
+                    if cmd != typed:  # kept, with what looks like a password or key in it replaced by [redacted]
+                        w.left_out("secret_replaced", p, cut=True, tally=True)
                     # The nth time a command appears in a file is the same record in every file and every run:
                     # Terminal's per-window files repeat ~/.zsh_history, and a trimmed file rewrites it.
                     key = f"{shell}:{when or ''}:{cmd}"
                     seen[key] = seen.get(key, 0) + 1
                     rid = hashlib.sha1(f"{key}#{seen[key]}".encode()).hexdigest()[:16]
-                    if w.has(rid):
+                    if w.has(rid):  # the same command at the same place in another file (Terminal's per-window copies)
+                        w.left_out("same_as_another", p, tally=True)
                         continue
                     w.add(id=rid, kind="command", ts=from_unix(when) if when else None, author="me", is_me=True,
                           text=cmd, meta={"shell": shell, "file": p.name})

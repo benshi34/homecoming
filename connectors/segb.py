@@ -13,30 +13,41 @@ import struct
 from pathlib import Path
 
 from apple_notes import _fields
+from common import left_out
 
 
 def records(path):
     """Yield (time, protobuf_bytes) for live records in one SEGB file. One being written (cut short) yields what it has;
-    one that can't be read, nothing."""
+    one that can't be read, nothing. What isn't handed on is recorded for the source being read (common.left_out): the
+    file when it can't be read, and its deleted records, counted for each stream folder."""
     try:
         b = Path(path).read_bytes()
-        yield from _records(b)
-    except (OSError, struct.error):
+        if not b:
+            left_out("empty_file", path)
+        yield from _records(b, path)
+    except (OSError, struct.error) as e:
+        left_out("could_not_be_read", path, detail=type(e).__name__)
         return
 
 
-def _records(b):
+def _records(b, path=None):
+    folder = Path(path).parent if path else "a Biome stream"
     if b[:4] == b"SEGB" and len(b) >= 32:
         n = struct.unpack_from("<i", b, 4)[0]
         start = 32
         for i in range(n):
             off = len(b) - 16 * (i + 1)
-            if off < 32:
+            if off < 32:  # the file says it has more records than fit in it
+                left_out("could_not_be_read", path or folder, cut=True, detail="cut short: records missing at its end", rows=n - i)
                 return
             end_rel, state, ts = struct.unpack_from("<iid", b, off)
             end = 32 + end_rel
             if state == 1 and start + 8 < end <= len(b):
                 yield ts, b[start + 8:end]
+            elif state == 1:
+                left_out("could_not_be_read", folder, detail="a record that is empty, or ends past the end of its file", tally=True)
+            else:
+                left_out("not_a_live_record", folder, detail=f"state {state} (deleted)", tally=True)
             start = (end + 3) & ~3
     elif b[52:56] == b"SEGB" and len(b) >= 56:
         end_of_data = struct.unpack_from("<i", b, 0)[0]
@@ -47,7 +58,11 @@ def _records(b):
                 break
             if state == 1:
                 yield ts, b[pos + 32:pos + 32 + length]
+            else:
+                left_out("not_a_live_record", folder, detail=f"state {state} (deleted)", tally=True)
             pos = (pos + 32 + length + 7) & ~7
+    elif b:
+        left_out("could_not_be_read", path or folder, detail="not a Biome stream file", bytes=len(b))
 
 
 def stream_files(stream_dir):

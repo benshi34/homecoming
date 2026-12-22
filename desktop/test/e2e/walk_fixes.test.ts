@@ -14,6 +14,7 @@ import type { Page } from 'playwright-core';
 import { act, confirmClaudeSheet, DESKTOP, find, launch, readJson, type Running, type Sandbox, sandbox, sandboxEnv, snap, until } from './harness.ts';
 
 const NOTE = 'Read-only mode: nothing can be changed.';
+const ACCOUNTS = ['discord', 'reddit', 'spotify', 'x'];
 const step = (p: Page) => p.locator('[data-testid=assistant]').getAttribute('data-step');
 const writeState = (sb: Sandbox, st: object) => {
   fs.mkdirSync(sb.userData, { recursive: true });
@@ -35,7 +36,8 @@ describe('the walk\'s fixes', () => {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>LSHandlers</key><array><dict><key>LSHandlerURLScheme</key><string>https</string>
 <key>LSHandlerRoleAll</key><string>com.google.chrome</string></dict></array></dict></plist>`);
-    writeState(sb, { onboarding: { done: true, moreDone: true }, settings: { autoRefresh: true, watchDownloads: true, aiOn: true, aiAgreedAt: new Date().toISOString() } });
+    // The accounts confirmed on the Accounts page: an export page each (none is assumed before that).
+    writeState(sb, { onboarding: { done: true, moreDone: true, chosen: ACCOUNTS }, settings: { autoRefresh: true, watchDownloads: true, aiOn: true, aiAgreedAt: new Date().toISOString() } });
     run = await launch(sandboxEnv(sb, { UMP_NO_AUTORUN: '1', UMP_CLAUDE_CMD: path.join(DESKTOP, 'test/fakes/fake_claude.py'),
       UMP_AGENT_CMD: path.join(DESKTOP, 'test/fakes/fake_claude_browser.py') }));
     p = run.page;
@@ -244,7 +246,7 @@ describe('read-only mode\'s Setup Assistant', () => {
   });
 
   test('the iPhone and Accounts pages: their choices disabled, with the note, and Continue goes on', async () => {
-    const p = await start({ done: false, step: 'iphone' });
+    const p = await start({ done: false, step: 'iphone', chosen: ACCOUNTS }); // accounts confirmed before: its list has them
     await p.locator('[data-testid=assistant][data-step=iphone]').waitFor();
     await disabled(p.locator('button[data-action=iphone-later]'), 'Back Up Later');
     await disabled(p.locator('button[data-action=iphone-none]'), 'I Don\'t Have an iPhone');
@@ -268,7 +270,7 @@ describe('read-only mode\'s Setup Assistant', () => {
     await p.locator('[data-testid=app][data-mode=main]').waitFor();
     await run!.close();
     run = null;
-    assert.deepEqual(readJson(stateFile()).onboarding, { done: false, step: 'iphone' }, 'where it got to, and leaving it, aren\'t saved');
+    assert.deepEqual(readJson(stateFile()).onboarding, { done: false, step: 'iphone', chosen: ACCOUNTS }, 'where it got to, and leaving it, aren\'t saved');
   });
 
   test('the You page: shown as it is, Continue goes on, in plain words; and Your Setup\'s form is locked too', async () => {

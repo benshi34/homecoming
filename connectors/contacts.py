@@ -4,10 +4,13 @@ and mail connectors to join everything by person. The Resolver prefers the phone
 dropped into corpus/imports/ (an iPhone export, Takeout Contacts), then the Mac's, which can lag far behind."""
 
 import collections
+import plistlib
 import quopri
 import re
 import sqlite3
+import sys
 import zipfile
+from pathlib import Path
 
 from common import CORPUS, LIB, Writer, columns, connect, from_apple, phone, select, snapshot_sqlite
 from phones import e164
@@ -17,6 +20,12 @@ IMPORTS = CORPUS / "imports"
 AVENUE = ("Local SQLite: ~/Library/Application Support/AddressBook/Sources/*/AddressBook-v22.abcddb "
           "(one DB per account). Needs Full Disk Access.")
 PHONE_AB = phone("HomeDomain", "Library/AddressBook/AddressBook.sqlitedb")
+PHONE_AB_IMAGES = phone("HomeDomain", "Library/AddressBook/AddressBookImages.sqlitedb")
+# The photos people shared with you in Messages (Share Name and Photo): Messages keeps them on the Mac only.
+NICKNAMES = LIB / "Messages/NickNameCache"
+# Its stores of them, each a number or email to what they shared: the ones it shows (handled), then those it hasn't asked
+# you about yet (pending), then ones replaced since (archived).
+NICKNAME_STORES = ("handledNicknamesKeyStore.db", "pendingNicknamesKeyStore.db", "archivedNicknamesKeyStore.db")
 PHONE_AVENUE = "iPhone backup (connectors/iphone_backup.py) → HomeDomain/Library/AddressBook/AddressBook.sqlitedb"
 # ABMultiValue.property in the phone's AddressBook.sqlitedb
 PHONE_PROPS = {3: "phones", 4: "emails", 5: "addresses", 13: "social", 22: "urls", 23: "related", 46: "social"}
@@ -61,7 +70,9 @@ def _tables(con):
     return {r[0] for r in con.execute("select name from sqlite_master where type = 'table'")}
 
 
-def load_contacts(snapshot=False):
+def load_contacts(snapshot=False, left=None):
+    """Every card of the Mac's address books. `left`, when given, is called with what isn't read (as Writer.left_out):
+    the source being written gives it; a lookup of names (Resolver) doesn't."""
     contacts = []
     for i, path in enumerate(_db_paths()):
         if not path.exists():
@@ -72,15 +83,17 @@ def load_contacts(snapshot=False):
         # One file it can't make sense of is left out, said so, and the rest are read: Messages, calls and mail
         # look up names here, and one old account's file mustn't stop them all.
         try:
-            contacts += _address_book(con)
+            contacts += _address_book(con, left)
         except sqlite3.Error as e:
             print(f"[contacts] couldn't read the address book in {path.parent.name} ({e}); the others are read")
+            if left:
+                left("could_not_be_read", f"{path.parent.name}/{path.name}", detail=type(e).__name__)
         finally:
             con.close()
     return contacts
 
 
-def _address_book(con):
+def _address_book(con, left=None):
     contacts = []
     tables = _tables(con)
     multi = {}
@@ -107,6 +120,8 @@ def _address_book(con):
         name = name or r["ZNICKNAME"] or r["ZORGANIZATION"]
         m = multi.get(r["Z_PK"], {})
         if not name and not m:
+            if left:
+                left("card_with_no_name_or_details", "ZABCDRECORD", tally=True)
             continue
         contacts.append({
             "uid": r["ZUNIQUEID"], "name": name, "nickname": r["ZNICKNAME"],
@@ -118,6 +133,14 @@ def _address_book(con):
             "related": m.get("ZABCDRELATEDNAME", []), "addresses": addrs.get(r["Z_PK"], []),
             "note": notes.get(r["Z_PK"]),
         })
+    if left:  # the rows that aren't a person's or a company's card (groups, the account's own records): counted
+        try:
+            n = con.execute("""select count(*) from ZABCDRECORD where Z_ENT is not
+                               (select Z_ENT from Z_PRIMARYKEY where Z_NAME='ABCDContact')""").fetchone()[0]
+        except sqlite3.Error:
+            n = 0
+        if n:
+            left("not_a_contact_card", "ZABCDRECORD", detail="groups and other records", tally=True, rows=n)
     return contacts
 
 
@@ -126,7 +149,7 @@ PERSON = ("ROWID", "guid", "First", "Middle", "Last", "Nickname", "Organization"
           "Birthday", "CreationDate", "ModificationDate", "Note")
 
 
-def load_phone_contacts():
+def load_phone_contacts(left=None):
     """The iPhone's AddressBook.sqlitedb (older ABPerson / ABMultiValue schema), same dicts as load_contacts. Any table
     but ABPerson may be missing (labels, entry keys: an address book with no addresses), and any column but ROWID; a
     file with no ABPerson has no contacts. Birthday is text holding Apple seconds ("-31579200.000000"), else none."""
@@ -134,12 +157,12 @@ def load_phone_contacts():
         return []
     con = connect(PHONE_AB)
     try:
-        return _phone_contacts(con)
+        return _phone_contacts(con, left)
     finally:
         con.close()
 
 
-def _phone_contacts(con):
+def _phone_contacts(con, left=None):
     have = _tables(con)
     if "ABPerson" not in have:
         return []
@@ -154,6 +177,8 @@ def _phone_contacts(con):
     for r in rows("ABMultiValue", ("UID", "record_id", "property", "label", "value")):
         field = PHONE_PROPS.get(r["property"])
         if not field:
+            if left:  # a kind of detail that isn't read (a date, an instant-messaging name...)
+                left("contact_detail_kind_not_read", "ABMultiValue", detail=f"property {r['property']}", tally=True)
             continue
         v = r["value"]
         if v is None and r["UID"] in entries:
@@ -169,6 +194,8 @@ def _phone_contacts(con):
                 or r["DisplayName"])
         m = multi.get(r["ROWID"], {})
         if not name and not m:
+            if left:
+                left("card_with_no_name_or_details", "ABPerson", tally=True)
             continue
         try:
             bday = from_apple(float(r["Birthday"])) if r["Birthday"] not in (None, "") else None
@@ -184,6 +211,148 @@ def _phone_contacts(con):
         })
     return out
 
+
+
+# ---------------------------------------------------------------- their pictures
+
+def picture(b):
+    """The bytes, when they are a picture this Mac can read (JPEG, PNG, GIF, HEIC), else None (an iPhone keeps some
+    as raw pixels)."""
+    if not isinstance(b, (bytes, bytearray)):
+        return None
+    b = bytes(b)
+    if b.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF87a", b"GIF89a")) or b[4:12] in (b"ftypheic", b"ftypheix", b"ftypmif1"):
+        return b
+    return None
+
+
+def _add(out, handle, pic):
+    if (key := norm_handle(handle)) and pic:
+        out.setdefault(key, pic)
+
+
+def mac_pictures():
+    """{number or email: picture}: the photo on each card of the Mac's address books, under each of the card's numbers
+    and emails. A card's photo is kept in its row after a 01 byte, or beside the file: 02, then the name of a file in
+    .AddressBook-v22_SUPPORT/_EXTERNAL_DATA."""
+    out = {}
+    for path in _db_paths():
+        if not path.exists():
+            continue
+        con = connect(path)
+        try:
+            have = _tables(con)
+            if "ZABCDRECORD" not in have or "ZTHUMBNAILIMAGEDATA" not in columns(con, "ZABCDRECORD"):
+                continue
+            pics = {}
+            for r in con.execute("select Z_PK, ZTHUMBNAILIMAGEDATA from ZABCDRECORD where ZTHUMBNAILIMAGEDATA is not null"):
+                b = bytes(r[1])
+                if b[:1] == b"\x02":
+                    name = b[1:].split(b"\x00")[0].decode("ascii", "ignore")
+                    f = path.parent / ".AddressBook-v22_SUPPORT" / "_EXTERNAL_DATA" / name
+                    pic = picture(f.read_bytes()) if re.fullmatch(r"[\w.-]+", name) and f.is_file() else None
+                else:
+                    pic = picture(b[1:] if b[:1] == b"\x01" else b)
+                if pic:
+                    pics[r[0]] = pic
+            for table, col in (("ZABCDPHONENUMBER", "ZFULLNUMBER"), ("ZABCDEMAILADDRESS", "ZADDRESS")):
+                if pics and table in have:
+                    for r in con.execute(f"select ZOWNER, {col} from {table} where {col} is not null"):
+                        _add(out, r[1], pics.get(r[0]))
+        except (sqlite3.Error, OSError) as e:  # one file it can't read leaves the others' photos (on stderr: never in a reply)
+            print(f"[contacts] couldn't read the photos in {path.parent.name} ({type(e).__name__})", file=sys.stderr)
+        finally:
+            con.close()
+    return out
+
+
+def phone_pictures():
+    """{number or email: picture}: the photos on the iPhone's cards (from its decrypted backup), under each card's
+    numbers and emails. AddressBookImages.sqlitedb keeps each card's at a few small sizes, and a full one: the largest
+    small one that is a picture, else the full one."""
+    if not (PHONE_AB.exists() and PHONE_AB_IMAGES.exists()):
+        return {}
+    out, pics = {}, {}
+    img, con = connect(PHONE_AB_IMAGES), connect(PHONE_AB)
+    try:
+        have = _tables(img)
+        for table in ("ABThumbnailImage", "ABFullSizeImage"):
+            if table in have:
+                found = {}
+                for r in img.execute(f"select record_id, data from {table} where data is not null"):
+                    pic = picture(r[1])
+                    if pic and r[0] not in pics and len(pic) > len(found.get(r[0], b"")):
+                        found[r[0]] = pic
+                pics.update(found)
+        if pics and "ABMultiValue" in _tables(con):
+            for r in con.execute("select record_id, value from ABMultiValue where property in (3, 4) and value is not null"):
+                _add(out, r[1], pics.get(r[0]))
+    except (sqlite3.Error, OSError) as e:
+        print(f"[contacts] couldn't read the iPhone's contact photos ({type(e).__name__})", file=sys.stderr)
+    finally:
+        img.close()
+        con.close()
+    return out
+
+
+def unarchive(blob):
+    """A keyed archive (NSKeyedArchiver plist) as plain values: dictionaries, lists, strings, numbers, data."""
+    top = plistlib.loads(blob)
+    objs = top["$objects"]
+
+    def value(x, depth=0):
+        if depth > 30:
+            return None
+        if isinstance(x, plistlib.UID):
+            x = objs[x.data]
+        if isinstance(x, dict) and "$class" in x:
+            if "NS.keys" in x:
+                return {value(k, depth + 1): value(v, depth + 1) for k, v in zip(x["NS.keys"], x["NS.objects"])}
+            for k in ("NS.objects", "NS.time", "NS.data", "NS.string"):
+                if k in x:
+                    return [value(v, depth + 1) for v in x[k]] if k == "NS.objects" else x[k]
+            return {k: value(v, depth + 1) for k, v in x.items() if k != "$class"}
+        return None if x == "$null" else x
+    return value(top["$top"]["root"])
+
+
+def shared_pictures(folder=None):
+    """{number or email: picture}: the photos people shared with you in Messages, from its cache of them. Each store maps
+    a number or email to a keyed archive of what they shared, naming the picture's file in the same folder. One Messages
+    marks as sensitive is left out; with a number in two stores, the first store's (NICKNAME_STORES)."""
+    folder = Path(folder or NICKNAMES)
+    out = {}
+    for store in NICKNAME_STORES:
+        if not (folder / store).is_file():
+            continue
+        con = connect(folder / store)
+        try:
+            for key, blob in con.execute("select key, value from kvtable"):
+                try:
+                    rec = unarchive(blob)
+                except Exception:  # an entry it can't read is one photo fewer
+                    continue
+                shared = rec.get("ai") if isinstance(rec, dict) else None
+                if not isinstance(shared, dict) or shared.get("contentIsSensitive") or not isinstance(shared.get("imageFilePath"), str):
+                    continue
+                f = folder / Path(shared["imageFilePath"]).name  # its name only: read from this folder, nowhere else
+                if norm_handle(rec.get("hid") or key) not in out and f.is_file():
+                    _add(out, rec.get("hid") or key, picture(f.read_bytes()))
+        except (sqlite3.Error, OSError) as e:
+            print(f"[contacts] couldn't read the photos shared in Messages ({type(e).__name__})", file=sys.stderr)
+        finally:
+            con.close()
+    return out
+
+
+def pictures():
+    """{number or email: picture}: a picture of each person you have one of, as Messages shows them: the photo on their
+    card on this Mac, else on the iPhone's card, else the one they shared with you in Messages."""
+    out = {}
+    for found in (mac_pictures(), phone_pictures(), shared_pictures()):
+        for k, v in found.items():
+            out.setdefault(k, v)
+    return out
 
 def vcard_text(b):
     """A .vcf's bytes as text: UTF-8 as most are, UTF-16 (an old Mac's Address Book wrote that, with or without a byte
@@ -326,7 +495,7 @@ def write_contacts(w, contacts):
 
 def mac_contacts():
     with Writer("contacts", AVENUE) as w:
-        write_contacts(w, load_contacts(snapshot=True))
+        write_contacts(w, load_contacts(snapshot=True, left=w.left_out))
 
 
 def iphone_contacts():
@@ -341,7 +510,8 @@ def iphone_contacts():
             readable = "ABPerson" in _tables(con)
         finally:
             con.close()
-        found = load_phone_contacts() if readable else None
+        left = []  # what isn't read, kept until the source is open to record it
+        found = load_phone_contacts(left=lambda *a, **how: left.append((a, how))) if readable else None
     except sqlite3.DatabaseError as e:
         print(f"[iphone_contacts] {PHONE_AB.name} can't be read ({e}); the contacts read before stay")
         return
@@ -349,6 +519,8 @@ def iphone_contacts():
         print(f"[iphone_contacts] no contacts table in {PHONE_AB.name}; the contacts read before stay")
         return
     with Writer("iphone_contacts", PHONE_AVENUE, accumulate=False) as w:
+        for a, how in left:
+            w.left_out(*a, **how)
         write_contacts(w, found)
 
 

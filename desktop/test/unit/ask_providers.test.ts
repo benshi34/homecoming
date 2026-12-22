@@ -366,6 +366,72 @@ test('making sense of a download: text in, text out, with the agent and sign-in 
     e.message === 'Codex\'s sign-in has expired. Sign In opens ChatGPT\'s sign-in in your browser, to sign in again.' && /401/.test(e.detail ?? ''));
 });
 
+test('Text Yourself\'s rounds: to Claude Code a text block apiece, the same text; to Codex the text whole', async () => {
+  const parts = ['THEM:\nare you free friday\nNow: 2026-11-18 12:00\n\nADA LOVELACE:', '\nFIND: Tasca\n\nTHEM:\n~ ts=2026-03-01 | text=Tasca at 7:30\nNow: 2026-11-18 12:01\n\nADA LOVELACE:'];
+  const text = parts.join('');
+  settings.provider = 'claude-code';
+  settings.models = {};
+  plan('claude-plan.json', { answer: 'friday works', notes: false });
+  assert.equal(await ask.complete(text, 60_000, { system: 'You are Ada Lovelace.', parts }), 'friday works');
+  let ran = claudeLog();
+  assert.equal(ran.args[ran.args.indexOf('--input-format') + 1], 'stream-json');
+  assert.deepEqual(ran.blocks, parts, 'a block apiece');
+  assert.equal(ran.prompt, text, 'joined, the text');
+  assert.equal(ran.args[ran.args.indexOf('--system-prompt') + 1], 'You are Ada Lovelace.');
+  // Parts that aren't the text: the text whole, as before.
+  await ask.complete(text, 60_000, { parts: ['something else'] });
+  ran = claudeLog();
+  assert.ok(!ran.args.includes('--input-format'));
+  assert.equal(ran.blocks, null);
+  assert.equal(ran.prompt, text);
+  settings.provider = 'codex';
+  plan('codex-plan.json', { answer: 'friday works', notes: false, steps: [] });
+  assert.equal(await ask.complete(text, 60_000, { parts }), 'friday works');
+  assert.equal(codexLog().prompt, text);
+});
+
+test('Text Yourself names its own AI (your model, Codex): it runs there, with its instructions, whichever AI does the rest', async () => {
+  settings.provider = 'claude-code';
+  for (const f of ['claude.json', 'codex.json']) fs.rmSync(path.join(root, f), { force: true });
+  plan('codex-plan.json', { answer: 'see you then', notes: false, steps: [] });
+  assert.equal(await ask.complete('THEM:\nsee you friday?\n\nADA LOVELACE:', 60_000, { system: 'You are Ada Lovelace.', provider: 'codex' }), 'see you then');
+  const ran = codexLog();
+  assert.equal(ran.prompt, 'THEM:\nsee you friday?\n\nADA LOVELACE:');
+  const file = ran.args.find((a: string) => a.startsWith('model_instructions_file='));
+  assert.ok(file, 'its instructions in place of Codex\'s own');
+  assert.ok(!fs.existsSync(path.join(root, 'claude.json')), 'Claude Code, the assistant, isn\'t run');
+  assert.equal(settings.provider, 'claude-code', 'the assistant picked stays as it was');
+});
+
+test('a reply your model (Codex) is writing stops when asked, at once', async () => {
+  settings.provider = 'claude-code';
+  plan('codex-plan.json', { steps: [{ sleep: 30 }], answer: 'too late' });
+  const stop = new AbortController();
+  const t0 = Date.now();
+  const going = ask.complete('THEM:\nyou there?\n\nADA LOVELACE:', 60_000, { system: 'You are Ada Lovelace.', provider: 'codex', signal: stop.signal });
+  await new Promise((r) => setTimeout(r, 800));
+  stop.abort();
+  await assert.rejects(going, /Stopped/);
+  assert.ok(Date.now() - t0 < 6_000, `stopped in ${Date.now() - t0} ms`);
+});
+
+test('a key for an AI no longer offered (Tinker\'s) is forgotten when the app starts; the others are kept', () => {
+  const dir = path.join(root, 'userData-old');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'ask-keys.json'), JSON.stringify({ anthropic: 'a', openai: 'o', tinker: 't' }), { mode: 0o600 });
+  const old = new Ask({
+    paths: resolvePaths({ HOME: path.join(root, 'home'), CORPUS_DIR: corpus, UMP_REPO: path.dirname(DESKTOP), UMP_PYTHON: PY }, DESKTOP),
+    dir, settings: () => settings, name: () => 'Ada Lovelace', log: () => undefined, send: () => undefined,
+    crypt: { available: () => true, encrypt: (s) => Buffer.from(s), decrypt: (b) => b.toString() },
+  });
+  try {
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'ask-keys.json'), 'utf8')), { anthropic: 'a', openai: 'o' });
+    assert.equal((fs.statSync(path.join(dir, 'ask-keys.json')).mode & 0o777), 0o600);
+  } finally {
+    old.close();
+  }
+});
+
 test('the local model\'s server: something answering at its address, checked on this Mac only', async () => {
   settings.provider = 'local';
   const srv = await fakeModelServer(['qwen3:8b']);

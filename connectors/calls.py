@@ -72,12 +72,15 @@ def main():
                 print(f"[calls] the {copy} copy ({db.name}) can't be read ({e}); the other is read all the same")
                 if copy not in w.notes.get("unreadable", []):
                     w.notes.setdefault("unreadable", []).append(copy)
+                w.left_out("could_not_be_read", db.name, detail=f"the {copy} copy: {type(e).__name__}")
             finally:
                 con.close()
 
 
-def same_call(w):
+def same_call(w, copy, how):
+    """One copy of a call the two copies both have isn't written (or is taken out): counted, and recorded as left out."""
     w.notes["same_call_in_both_copies"] = w.notes.get("same_call_in_both_copies", 0) + 1
+    w.left_out("same_as_another", f"calls in the {copy} copy", detail=how, tally=True)
 
 
 def text_of(v):
@@ -118,13 +121,14 @@ def add_calls(con, names, w, copy, written, kept=None, store=None):
     for r in con.execute(select(con, "ZCALLRECORD", ("Z_PK", "ZUNIQUE_ID", "ZDATE", "ZDURATION", "ZADDRESS", "ZNAME", "ZORIGINATED",
                                                      "ZANSWERED", "ZCALLTYPE", "ZLOCATION", "ZSERVICE_PROVIDER"))):
         uid = r["ZUNIQUE_ID"] or f"{copy}{'-' + store if store else ''}:{r['Z_PK']}"
-        if w.has(uid):
+        if w.has(uid):  # already written from another store or copy, under the same id
+            w.left_out("same_as_another", f"calls in the {copy} copy", detail="same id as a call already read", tally=True)
             continue
         address = text_of(r["ZADDRESS"])
         handle, t = norm_handle(address) or r["ZNAME"], r["ZDATE"] or 0
         if any(c != copy and abs(t - u) <= SAME_CALL for u, c in written.get(handle, ())):
             w.skip(uid)  # the same call in the other copy, under another id
-            same_call(w)
+            same_call(w, copy, "the other copy has the same call")
             continue
         everyone = sorted(names.label(h) for h in group.get(r["Z_PK"], []))
         who = r["ZNAME"] or (names.label(address) if address else None) or ", ".join(everyone) or "unknown"
@@ -133,11 +137,11 @@ def add_calls(con, names, w, copy, written, kept=None, store=None):
                    if c and c != copy and abs(t - u) <= SAME_CALL and not w.has(i)]
         if earlier and any(c == "iphone" for _, c, _ in earlier):
             w.skip(uid)
-            same_call(w)
+            same_call(w, copy, "the iPhone's copy of it was kept from an earlier read")
             continue
-        for _, _, i in earlier:
+        for _, c, i in earlier:
             w.skip(i)
-            same_call(w)
+            same_call(w, c, "kept from an earlier read; the other copy has the same call now")
         written.setdefault(handle, []).append((t, copy))
         direction = "outgoing" if r["ZORIGINATED"] else ("incoming" if r["ZANSWERED"] else "missed")
         provider = text_of(r["ZSERVICE_PROVIDER"])

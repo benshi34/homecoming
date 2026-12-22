@@ -388,7 +388,7 @@ html[data-nav=move]::view-transition-new(page) { animation: none; }
 .ask-hello { max-width: 420px; text-align: center; padding: 30px 24px; color: var(--secondary); }
 .ask-hello > svg { color: var(--accent); }
 .ask-hello h2 { font-size: 20px; font-weight: 700; letter-spacing: -0.3px; color: var(--label); margin: 8px 0 6px; }
-.ask-hello p { font-size: 13px; line-height: 1.45; }
+.ask-hello p { font-size: 13px; line-height: 1.45; text-wrap: balance; }
 .ask-examples { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 16px; }
 .example { font: inherit; font-size: 12.5px; color: var(--label); background: var(--fill); border: none; border-radius: 13px; padding: 4px 11px; transition: background 0.15s; }
 .example:hover { background: var(--fill-strong); }
@@ -463,6 +463,237 @@ html[data-nav=move]::view-transition-new(page) { animation: none; }
 .send:active:not(:disabled) { transform: scale(0.94); }
 .send.stop { background: var(--fill-strong); }
 .stop-square { width: 9px; height: 9px; border-radius: 2px; background: var(--label); }
+/* Text Yourself: a Messages thread. Their texts (the ones you type) on the right, yours on the left. */
+.y-search { flex: none; display: flex; align-items: center; gap: 6px; height: 28px; margin: 0 12px 6px; padding: 0 9px; border-radius: 7px; background: var(--fill); color: var(--secondary); }
+.y-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; box-shadow: none; padding: 0; font: inherit; font-size: 13px; color: var(--label); }
+.lrow.y-none:not(.selected) .name { color: var(--secondary); }
+.y-more { display: flex; justify-content: center; padding: 10px 0 2px; }
+/* The other yous, above the people: each a chat between that you and the one on the slider, with its picture. */
+.y-section { padding: 10px 8px 3px; font-size: 11px; font-weight: 600; color: var(--secondary); }
+.y-section:first-child { padding-top: 2px; }
+.y-row-face { flex: none; width: 28px; height: 28px; border-radius: 50%; overflow: hidden; display: flex; align-items: center; justify-content: center;
+  color: var(--secondary); background: var(--fill-strong); box-shadow: 0 0 0 0.5px var(--control-border); }
+.y-row-face img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.y-row-face svg { width: 16px; height: 16px; }
+.y-row-face .y-mark::after { font-size: 11px; letter-spacing: -0.2px; }
+.lrow.selected .y-row-face { box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.85); }
+/* Someone's initials in a gray circle, as Contacts draws a person with no photo; sized by where it is. */
+.y-mono { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; color: #fff; background: linear-gradient(#a8adb7, #858a95); user-select: none; -webkit-user-select: none; }
+.y-mono::after { content: attr(data-mono); font-size: 11px; font-weight: 600; letter-spacing: 0.2px; }
+.y-avatar .y-mono::after, .y-who-face .y-mono::after { font-size: 9.5px; }
+.y-auto-face .y-mono::after { font-size: 8.5px; }
+.y-contact { animation: fade-in 0.3s var(--ease); }
+@media (prefers-color-scheme: dark) { .y-mono { background: linear-gradient(#8e939d, #6b707a); } }
+/* What the list is, "Text as", and an (i) that says more, in a popover pointing at it. */
+.y-list-bar { position: relative; }
+.y-text-as { display: flex; align-items: center; gap: 3px; }
+.info-btn { display: inline-flex; padding: 1px; border: 0; border-radius: 50%; background: transparent; color: var(--secondary); }
+.info-btn:hover, .info-btn[aria-expanded=true] { color: var(--label); }
+.info-pop { position: absolute; top: calc(100% - 6px); left: 10px; right: 10px; z-index: 40; padding: 10px 12px; border-radius: 10px; background: var(--group-box);
+  box-shadow: var(--card-shadow-up), 0 0 0 0.5px var(--separator); font-size: 12px; line-height: 1.4; color: var(--label); transform-origin: calc(var(--at) - 10px) 0; animation: info-pop 0.2s var(--ease); }
+.info-pop::before { content: ''; position: absolute; top: -5px; left: calc(var(--at) - 10px - 5px); width: 10px; height: 10px; background: var(--group-box);
+  box-shadow: -0.5px -0.5px 0 var(--separator); transform: rotate(45deg); }
+.info-pop p + p { margin-top: 6px; color: var(--secondary); }
+@keyframes info-pop { from { opacity: 0; transform: scale(0.96) translateY(-3px); } }
+.y-preparing { flex: none; display: flex; flex-direction: column; gap: 7px; padding: 9px 16px 11px; font-size: 11.5px; color: var(--secondary); border-top: 0.5px solid var(--separator); animation: rise-in 0.35s var(--ease); }
+.y-preparing > span { display: flex; align-items: center; gap: 7px; }
+.y-preparing .spinner { display: none; }
+.y-who { min-width: 0; display: flex; align-items: center; gap: 6px; }
+.y-who h1 { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.y-who-face { flex: none; width: 22px; height: 22px; border-radius: 50%; overflow: hidden; display: flex; align-items: center; justify-content: center;
+  color: var(--secondary); background: var(--fill-strong); box-shadow: 0 0 0 0.5px var(--control-border); }
+.y-who-face img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.y-who-face svg { width: 14px; height: 14px; }
+.y-who-face .y-mark::after { font-size: 9px; letter-spacing: -0.2px; }
+.y-who-arrow { flex: none; margin: 0 1px; color: var(--tertiary); }
+.y-who-you { flex: none; font-size: 13px; font-weight: 600; color: var(--secondary); white-space: nowrap; }
+/* A word before the faces, as Messages has To: before whom a message goes to: on their line, left of them. */
+.y-you-lead-wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, max-content) minmax(0, 1fr); width: 100%; }
+.y-you-lead-wrap > .y-you-scroll { grid-column: 2; }
+.y-you-lead { grid-column: 1; justify-self: end; align-self: start; margin-top: 30px; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 11.5px; font-weight: 500; color: var(--secondary); }
+/* Which you: a slider of pictures of you. On a picture, --k is how near the slider is to it and --h how near the
+   pointer is (0 to 1 each), written each frame by yourself_slider.tsx; --s is the size that makes (the pointer's lift
+   only where the slider isn't), and its size, ring, shadow, color and light all follow those. */
+.y-you { position: relative; z-index: 2; flex: none; display: flex; flex-direction: column; align-items: center; padding: 8px 16px 9px; border-bottom: 0.5px solid var(--separator); transition: opacity 0.25s var(--ease); }
+.y-you.disabled { opacity: 0.45; pointer-events: none; }
+.y-you-scroll { max-width: 100%; overflow-x: auto; scrollbar-width: none; padding: 0 10px; }
+.y-you-scroll::-webkit-scrollbar { display: none; }
+.y-you-track { position: relative; height: 88px; cursor: default; outline: none; touch-action: none; user-select: none; -webkit-user-select: none; border-radius: 14px; }
+.y-you-track:active { cursor: grabbing; }
+/* Focused from the keyboard: a halo round the picture that's picked (the row itself scrolls, so a ring round it would be cut off). */
+.y-you-track:focus-visible .y-stop.on .y-face { box-shadow: 0 0 0 0.5px var(--control-border), 0 0 0 9px color-mix(in srgb, var(--accent) 22%, transparent); }
+.y-you-line { position: absolute; left: 31px; right: 31px; top: 37px; height: 1px; background: var(--separator); }
+.y-you-row { position: relative; display: flex; height: 100%; }
+.y-stop { --k: 0; --h: 0; --s: calc(var(--k) + 0.72 * var(--h) * (1 - var(--k))); --lit: max(var(--k), var(--h)); flex: none; width: 62px; display: flex; flex-direction: column; align-items: center; }
+.y-face { position: relative; flex: none; width: 60px; height: 60px; margin-top: 7px; border-radius: 50%; overflow: hidden; display: flex; align-items: center; justify-content: center;
+  color: var(--secondary); background: linear-gradient(var(--fill-strong), var(--fill-strong)), var(--content);
+  transform: scale(calc(0.6 + 0.4 * var(--s))); will-change: transform;
+  outline: 2.5px solid color-mix(in srgb, var(--accent) calc(var(--k) * 100%), transparent); outline-offset: 2px;
+  box-shadow: 0 0 0 0.5px var(--control-border), 0 0 0 calc(5px * var(--h) * (1 - var(--k))) color-mix(in srgb, var(--accent) 20%, transparent),
+    0 calc(7px * var(--s)) calc(20px * var(--s)) rgba(0, 0, 0, calc(0.2 * var(--s))); }
+.y-face img, .y-avatar img, .y-choice img, .y-peek-layer img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.y-face img { opacity: calc(0.72 + 0.28 * var(--lit)); filter: saturate(calc(0.5 + 0.5 * var(--lit))) brightness(calc(1 + 0.05 * var(--h))); animation: y-photo 0.55s var(--ease); }
+.y-peek-layer img, .y-choice img { animation: y-photo 0.45s var(--ease); }
+/* A picture arriving: out of a soft blur, a little large, into place. */
+@keyframes y-photo { from { opacity: 0; filter: blur(7px) saturate(0.4); transform: scale(1.12); } }
+.y-mark::after { content: attr(data-mark); font-size: 20px; font-weight: 600; letter-spacing: -0.4px; font-variant-numeric: tabular-nums; }
+/* Something still coming: a slow light passing over where it will be (Explore's shimmer). */
+.y-wait, .y-skel { display: block; background: linear-gradient(100deg, var(--fill) 30%, var(--fill-strong) 50%, var(--fill) 70%); background-size: 300% 100%; animation: shimmer 1.5s ease-in-out infinite; }
+.y-wait { width: 100%; height: 100%; }
+.y-year { margin-top: 6px; font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: color-mix(in srgb, var(--label) calc(var(--lit) * 100%), var(--secondary));
+  transform: translateY(calc(-10px * (1 - var(--s)))); }
+.y-you-label { margin-top: 1px; font-size: 13px; font-weight: 600; letter-spacing: -0.1px; color: var(--label); animation: y-label 0.24s var(--ease); }
+.y-faceless { max-width: 460px; margin-top: 7px; display: flex; flex-direction: column; align-items: center; gap: 7px; font-size: 11.5px; line-height: 1.4; text-align: center; color: var(--secondary); animation: rise-in 0.35s var(--ease); }
+.y-faceless .link { font-size: inherit; }
+.y-faceless-names { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.y-faceless-names .sub { margin-left: 3px; color: var(--secondary); font-variant-numeric: tabular-nums; }
+@keyframes y-label { from { opacity: 0; transform: translateY(4px); filter: blur(3px); } }
+.y-choose { position: absolute; top: calc(100% - 6px); left: 50%; z-index: 30; padding: 10px 12px 12px; border-radius: 14px; background: var(--group-box);
+  box-shadow: var(--card-shadow-up), 0 0 0 0.5px var(--separator); transform: translateX(-50%); transform-origin: 50% 0; animation: y-choose 0.34s var(--spring-pop); }
+@keyframes y-choose { from { opacity: 0; transform: translateX(-50%) translateY(-8px) scale(0.9); } }
+/* The you under the pointer, large: a card that glides along beneath the row (yourself_slider.tsx places, scales and
+   fades it each frame). Its picture is every you's, stacked: the one under the pointer fades in over the last. */
+.y-peek { position: absolute; top: calc(100% - 4px); left: 0; z-index: 25; width: 212px; padding: 8px 8px 10px; border-radius: 24px; background: var(--group-box); pointer-events: none;
+  box-shadow: var(--card-shadow-up), 0 0 0 0.5px var(--separator); transform-origin: 50% 0; will-change: transform, opacity; text-align: center;
+  transition: none; /* moved and faded only by the frames */ }
+.y-peek-picture { position: relative; width: 196px; height: 196px; border-radius: 16px; overflow: hidden; background: var(--fill-strong); box-shadow: inset 0 0 0 0.5px var(--separator); }
+.y-peek-layer { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--tertiary);
+  opacity: 0; transform: scale(1.035); transition: opacity 0.2s var(--ease), transform 0.34s var(--ease); }
+.y-peek-layer.on { opacity: 1; transform: none; }
+.y-peek-layer svg { width: 76px; height: 76px; }
+.y-peek-layer .y-mark::after { font-size: 64px; letter-spacing: -2px; color: var(--secondary); }
+.y-peek-none { font-size: 11px; font-weight: 500; color: var(--secondary); }
+.y-peek-name { margin-top: 9px; font-size: 13px; font-weight: 600; letter-spacing: -0.1px; color: var(--label); white-space: nowrap; }
+.y-peek-hint { margin-top: 1px; font-size: 11px; color: var(--secondary); white-space: nowrap; }
+.y-choose-title { margin: 0 2px 8px; font-size: 11.5px; font-weight: 600; color: var(--secondary); }
+.y-choose-grid { display: grid; gap: 6px; }
+.y-choice { width: 54px; height: 54px; padding: 0; border: 0; border-radius: 11px; overflow: hidden; background: var(--fill-strong); cursor: pointer; transition: transform 0.22s var(--spring-pop), box-shadow 0.15s;
+  animation: pop-in 0.34s var(--spring-pop) backwards; }
+.y-choice:hover { transform: scale(1.07); }
+.y-choice:active { transform: scale(0.96); }
+.y-choice.on { box-shadow: 0 0 0 2.5px var(--content), 0 0 0 5px var(--accent); }
+.y-avatar { position: absolute; left: -31px; bottom: 0; width: 24px; height: 24px; border-radius: 50%; overflow: hidden; display: flex; align-items: center; justify-content: center;
+  color: var(--secondary); background: var(--fill-strong); box-shadow: 0 0 0 0.5px var(--control-border); user-select: none; -webkit-user-select: none; animation: fade-in 0.3s var(--ease); }
+.y-avatar svg { width: 15px; height: 15px; }
+/* Another you's picture, beside its own texts on the right. */
+.y-avatar.theirs { left: auto; right: -31px; }
+.y-details.theirs { text-align: right; }
+.y-details.theirs .lookups-list { text-align: left; }
+.y-avatar .y-mark::after { font-size: 9.5px; letter-spacing: -0.2px; }
+.y-thread { max-width: 744px; margin: 0 auto; padding: 14px 48px 10px; display: flex; flex-direction: column; animation: y-thread 0.32s var(--ease); }
+@keyframes y-thread { from { opacity: 0; transform: translateY(8px); } }
+.y-turn { display: flex; flex-direction: column; }
+/* AI writing their side: a toggle at the start of the field (where Messages has its apps button); the field takes a topic,
+   and the count sits by Run. A sparkle beside a bubble says AI wrote it. */
+.composer-box:has(.y-auto) { padding-left: 4px; }
+.composer-box textarea { min-width: 0; }
+.y-auto { position: relative; flex: none; width: 26px; height: 26px; padding: 0; border-radius: 50%; border: 0; background: transparent; color: var(--secondary); display: inline-flex; align-items: center; justify-content: center;
+  transition: transform 0.1s; }
+/* The one you type as, with a sparkle on its picture: lit, AI writes as them. */
+.y-auto-face { width: 24px; height: 24px; border-radius: 50%; overflow: hidden; display: flex; align-items: center; justify-content: center; background: var(--fill-strong);
+  box-shadow: 0 0 0 0.5px var(--control-border); transition: box-shadow 0.15s, filter 0.15s; }
+.y-auto-face img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.y-auto-face svg { width: 14px; height: 14px; }
+.y-auto-face .y-mark::after { font-size: 9px; letter-spacing: -0.2px; }
+.y-auto-badge { position: absolute; right: -3px; bottom: -3px; width: 14px; height: 14px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  color: var(--secondary); background: var(--content); box-shadow: 0 0 0 0.5px var(--control-border), 0 1px 2px rgba(0, 0, 0, 0.12); transition: color 0.15s; }
+.y-auto:hover:not(:disabled) .y-auto-face { filter: brightness(0.93); }
+.y-auto:hover:not(:disabled) .y-auto-badge { color: var(--label); }
+.y-auto:active:not(:disabled) { transform: scale(0.92); }
+.y-auto.on .y-auto-face { box-shadow: 0 0 0 1.5px var(--content), 0 0 0 3px var(--purple); }
+.y-auto:disabled { opacity: 0.5; }
+.composer-box.y-simulating:focus-within { box-shadow: 0 0 0 3.5px color-mix(in srgb, var(--purple) 28%, transparent); }
+.y-count { flex: none; align-self: flex-end; display: inline-flex; align-items: center; gap: 5px; height: 26px; padding-left: 9px; margin-right: 1px; border-left: 0.5px solid var(--separator);
+  font-size: 12px; color: var(--secondary); white-space: nowrap; }
+.y-count label { display: inline-flex; align-items: baseline; gap: 3px; cursor: text; }
+.y-count input { min-width: 1.3ch; padding: 0; border: 0; border-radius: 0; background: transparent; font: inherit; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--label); text-align: right; }
+.y-count input:focus { box-shadow: none; }
+.y-count input::-webkit-inner-spin-button, .y-count input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.y-count input[aria-invalid=true] { color: var(--red); }
+.y-count input:disabled { color: var(--secondary); }
+.y-stepper { display: inline-flex; flex-direction: column; width: 13px; height: 19px; border-radius: 4px; background: var(--fill); box-shadow: inset 0 0 0 0.5px var(--separator); overflow: hidden; }
+.y-stepper button { flex: 1; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; background: transparent; color: var(--label); }
+.y-stepper button:active:not(:disabled) { background: var(--fill-strong); }
+.y-stepper button:disabled { color: var(--tertiary); }
+.send.y-run { background: linear-gradient(135deg, #4f8ef7 0%, #9b6cf6 60%, #ee6aa7 100%); }
+.y-play { margin-left: 1.5px; }
+.y-play path { fill: currentColor; }
+.y-made { position: absolute; right: calc(100% + 6px); top: 50%; transform: translateY(-50%); display: flex; }
+.y-stage.y-partner-stage { align-self: flex-end; flex-direction: row-reverse; }
+.y-partner-stage .y-typing { border-bottom-left-radius: 17px; border-bottom-right-radius: 5px; }
+.y-note { align-self: center; display: flex; align-items: flex-start; gap: 6px; max-width: 520px; margin: 0 0 10px; padding: 7px 12px; border-radius: 9px; font-size: 12px; line-height: 1.4;
+  color: color-mix(in srgb, var(--orange) 60%, var(--label)); background: color-mix(in srgb, var(--orange) 11%, transparent); }
+.y-note svg { flex: none; margin-top: 1.5px; color: var(--orange); }
+.y-day { align-self: center; margin: 12px 0 6px; font-size: 11px; font-weight: 500; color: var(--secondary); }
+/* The chat still loading: texts' shapes, theirs and yours in turn, rising in one after another with a light passing over them. */
+.y-loading { align-self: stretch; display: flex; flex-direction: column; gap: 9px; padding: 22px 0 10px; }
+.y-skel.y-skel-text { height: 31px; border-radius: 17px; align-self: flex-start; max-width: 74%; animation: rise-in 0.45s var(--ease) backwards, shimmer 1.5s ease-in-out infinite; }
+.y-skel.y-skel-text.theirs { align-self: flex-end; }
+.y-skel-row { pointer-events: none; animation: rise-in 0.4s var(--ease) backwards; }
+.y-skel-row .main { display: flex; flex-direction: column; gap: 7px; padding: 3px 0; }
+.y-skel-row .y-skel { height: 11px; border-radius: 6px; }
+.y-skel-row .y-skel.small { height: 9px; opacity: 0.7; }
+.y-stage-text { animation: y-label 0.24s var(--ease); }
+/* Reduce Motion: everything in this tab appears and goes at once. What's still coming is a plain fill, and the lookup
+   file's line has the app's spinner in place of a sweeping bar. */
+@media (prefers-reduced-motion: reduce) {
+  .y-you-label, .y-choose, .y-thread, .y-avatar, .y-contact, .y-face img, .y-peek-layer img, .y-choice, .y-choice img, .y-wait, .y-skel, .y-skel.y-skel-text, .y-skel-row, .y-stage-text, .y-preparing { animation: none; }
+  .y-choice, .y-you, .y-peek, .y-peek * { transition: none; }
+  .y-wait, .y-skel { background: var(--fill-strong); }
+  .y-preparing .spinner { display: inline-block; }
+  .y-preparing .bar { display: none; }
+}
+.y-bubble { position: relative; align-self: flex-start; max-width: min(74%, 520px); margin: 1px 0; padding: 6px 12px; border-radius: 17px; background: var(--fill-strong); font-size: 13.5px; line-height: 1.38;
+  white-space: pre-wrap; overflow-wrap: anywhere; animation: fade-in 0.25s var(--ease); }
+.y-bubble.them { align-self: flex-end; background: var(--blue); color: #fff; }
+.y-bubble.tail { margin-bottom: 7px; border-bottom-left-radius: 5px; }
+.y-bubble.them.tail { border-bottom-left-radius: 17px; border-bottom-right-radius: 5px; }
+.y-bubble.real { animation: none; opacity: 0.72; }
+.y-stage { align-self: flex-start; display: flex; align-items: center; gap: 8px; margin: 2px 0 8px; font-size: 11.5px; color: var(--secondary); }
+.y-typing { position: relative; display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 12px; border-radius: 17px; border-bottom-left-radius: 5px; background: var(--fill-strong); }
+.y-typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--secondary); animation: y-typing 1.2s infinite ease-in-out; }
+.y-typing i:nth-child(2) { animation-delay: 0.18s; }
+.y-typing i:nth-child(3) { animation-delay: 0.36s; }
+@keyframes y-typing { 0%, 60%, 100% { opacity: 0.35; transform: none; } 30% { opacity: 1; transform: translateY(-2px); } }
+@media (prefers-reduced-motion: reduce) { .y-typing i { animation: none; } }
+.y-details { align-self: stretch; margin: -3px 0 8px; }
+.y-details .y-again { margin-left: 10px; font-size: 12px; }
+.y-stopped { align-self: flex-start; margin: 0 0 8px; font-size: 11.5px; color: var(--secondary); }
+.y-turn .turn-error { margin: 2px 0 8px; }
+/* Wide enough for each part's line on one row; narrower, each wraps evenly. */
+.ask-hello.y-hello { max-width: 520px; text-wrap: balance; }
+.y-hello-parts { margin-top: 10px; }
+.y-hello-parts b { font-weight: 600; color: var(--label); }
+/* Ideas to text as them: on their side, as outlined bubbles of what they might send; a pick goes in the box. */
+.y-ideas { display: flex; align-items: center; gap: 6px; margin: 0 4px 6px; min-width: 0; animation: rise-in 0.25s var(--ease); }
+.y-ideas-mark { flex: none; color: var(--yellow); }
+.y-ideas-list { display: flex; gap: 6px; flex: 1; min-width: 0; }
+.y-idea-wrap { position: relative; display: flex; flex: 0 1 auto; min-width: 0; animation: rise-in 0.22s var(--ease) both; }
+.y-idea { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; height: 24px; padding: 0 10px; border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--blue) 45%, transparent); background: color-mix(in srgb, var(--blue) 5%, transparent); color: var(--blue);
+  font-size: 12.5px; cursor: pointer; transition: background 0.15s, color 0.15s, transform 0.1s; }
+.y-idea-label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.y-idea:hover { background: color-mix(in srgb, var(--blue) 13%, transparent); }
+.y-idea:active { transform: scale(0.98); }
+.y-idea.on { background: var(--blue); border-color: var(--blue); color: #fff; padding-right: 8px; }
+.y-idea-undo { flex: none; opacity: 0.85; }
+/* Over an idea, a little bubble with all of it, as it would read sent, and where it came from. */
+.y-idea-peek { position: absolute; bottom: calc(100% + 9px); left: 0; z-index: 5; width: max-content; max-width: 300px; display: flex; flex-direction: column; gap: 3px;
+  padding: 7px 12px 8px; border-radius: 16px; background: var(--blue); color: #fff; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18); font-size: 13px; line-height: 1.35;
+  white-space: normal; text-align: left; overflow-wrap: anywhere; pointer-events: none; opacity: 0; transform: translateY(4px) scale(0.96); transform-origin: 18px 100%;
+  transition: opacity 0.14s var(--ease), transform 0.14s var(--ease); }
+.y-idea-peek::after { content: ''; position: absolute; bottom: -4px; left: 16px; width: 10px; height: 10px; border-radius: 2px; background: inherit; transform: rotate(45deg); }
+.y-idea-wrap[data-at=end] .y-idea-peek { left: auto; right: 0; transform-origin: calc(100% - 18px) 100%; }
+.y-idea-wrap[data-at=end] .y-idea-peek::after { left: auto; right: 16px; }
+.y-idea-wrap[data-at=middle] .y-idea-peek { left: 50%; translate: -50% 0; transform-origin: 50% 100%; }
+.y-idea-wrap[data-at=middle] .y-idea-peek::after { left: calc(50% - 5px); }
+.y-idea-wrap:hover .y-idea-peek, .y-idea:focus-visible + .y-idea-peek { opacity: 1; transform: none; transition-delay: 0.25s; }
+.y-peek-why { font-size: 11px; color: rgba(255, 255, 255, 0.8); }
+.y-ideas-more { flex: none; width: 22px; height: 22px; border-radius: 50%; color: var(--secondary); }
+.y-ideas-btn { flex: none; width: 26px; height: 26px; border-radius: 50%; }
+.y-ideas-btn.on { color: var(--yellow); }
+@media (prefers-reduced-motion: reduce) { .y-ideas, .y-idea-wrap { animation: none; } .y-idea-peek { transform: none; } }
 .privacy { display: flex; gap: 6px; align-items: flex-start; font-size: 11.5px; color: var(--secondary); margin: 7px 4px 0; line-height: 1.4; }
 .privacy svg { flex: none; margin-top: 1px; color: var(--green); }
 .privacy.unconfirmed { color: color-mix(in srgb, var(--orange) 65%, var(--label)); }
@@ -1523,9 +1754,37 @@ button.superlative:hover { transform: translateY(-2px); box-shadow: var(--card-s
 /* ---------------------------------------------------------------- AI */
 .ai-page { max-width: 640px; margin: 0 auto; padding: 18px 28px 36px; }
 .ai-settings > .ai-agree { margin-top: 18px; }
+/* AI Settings' two cards: the AI that works for you, and the model of you (they stack in a narrow window). */
+.ai-page:has(.ai-cards) { max-width: 760px; }
+.ai-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-top: 18px; align-items: start; }
+.ai-card { min-width: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px 14px 12px; border-radius: 12px; background: var(--group-box); box-shadow: 0 0 0 0.5px var(--separator); }
+.ai-card-head { position: relative; display: flex; align-items: center; gap: 10px; }
+.ai-card-head h3 { display: flex; align-items: center; gap: 5px; font-size: 14px; font-weight: 600; color: var(--label); }
+.ai-card-head p { font-size: 12px; color: var(--secondary); margin-top: 1px; }
+.ai-card-head .info-pop { left: 0; right: 0; top: calc(100% + 6px); }
+.ai-card-you { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-size: 11.5px; font-weight: 600; letter-spacing: 0.2px;
+  color: #fff; background: linear-gradient(180deg, #b78cf2, #8a5ad6); }
+.ai-card-lead { font-size: 12.5px; line-height: 1.45; color: var(--label); margin-top: -2px; }
+.ai-card-label { display: block; font-size: 11px; color: var(--secondary); margin-bottom: 5px; }
+.ai-card .select.ai-pick { width: 100%; }
+.ai-fixed { display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 10px; border-radius: 8px; font-size: 13px; color: var(--label); background: var(--fill); }
+.ai-fixed svg { color: var(--tertiary, var(--secondary)); }
+.ai-card-status { font-size: 11.5px; color: var(--secondary); margin-top: 6px; line-height: 1.4; }
+.ai-card-status .ok-text, .ai-card-status .warn-text { display: inline-flex; align-items: center; gap: 4px; }
+.ai-card .provider-detail { margin: 10px -14px 0; }
+/* In a card, a field's name sits above it, so the field has the card's whole width (a model's default fits). */
+.ai-card .provider-detail .form-grid { grid-template-columns: minmax(0, 1fr); row-gap: 4px; }
+.ai-card .provider-detail .form-grid > label { justify-self: start; text-align: left; font-size: 11px; color: var(--secondary); padding-top: 4px; }
+.ai-card-used { padding-top: 10px; border-top: 0.5px solid var(--separator); }
+.ai-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.ai-chip { font-size: 11.5px; padding: 2px 8px; border-radius: 6px; background: var(--fill-strong); color: var(--label); }
+.ai-cards.off .ai-chip { color: var(--secondary); }
+.ai-card-data { display: inline-flex; align-items: center; gap: 5px; align-self: flex-start; font-size: 11.5px; color: var(--secondary); margin-top: -2px; }
+.ai-card-data.link { color: var(--accent); }
+.ai-card-data.link.warn-text { color: var(--orange); }
 .ai-hero { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 8px 0 4px; }
 .ai-hero h2 { font-size: 22px; font-weight: 700; letter-spacing: -0.4px; margin-top: 10px; }
-.ai-hero p { font-size: 13px; color: var(--secondary); margin-top: 4px; max-width: 440px; line-height: 1.5; }
+.ai-hero p { font-size: 13px; color: var(--secondary); margin-top: 4px; max-width: 440px; line-height: 1.5; text-wrap: balance; }
 .ai-agree { padding: 14px 16px 12px; }
 .ai-agree-head { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .ai-agree ul { margin: 10px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; line-height: 1.45; color: var(--label); }

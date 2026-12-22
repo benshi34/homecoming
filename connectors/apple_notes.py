@@ -3,7 +3,7 @@
 import gzip
 import zlib
 
-from common import LIB, Writer, columns, connect, from_apple, snapshot_sqlite, tables
+from common import LIB, Writer, columns, connect, cut_text, from_apple, snapshot_sqlite, tables
 
 AVENUE = ("Local SQLite: ~/Library/Group Containers/group.com.apple.notes/NoteStore.sqlite. "
           "Needs Full Disk Access. Body = ZICNOTEDATA.ZDATA, gzip -> protobuf field path 2.3.2. "
@@ -12,6 +12,7 @@ AVENUE = ("Local SQLite: ~/Library/Group Containers/group.com.apple.notes/NoteSt
           "meta.tier = \"deleted\". Notes this Mac never downloaded from iCloud (no title, text or attachments) are "
           "left out, counted in notes.not_downloaded, and gone from earlier runs. A note with no creation date is "
           "dated by its last edit (meta.ts_from = \"modified\").")
+MAX_SEEN = 5000  # characters kept of the text Notes recognized in one attachment
 
 
 def _varint(buf, i):
@@ -107,8 +108,13 @@ def read(con, w):
                          (ent("ICAttachment"),) if "ZNOTE" in cols else ()):
         seen = " ".join(x.strip() for x in (r["ZOCRSUMMARY"], r["ZHANDWRITINGSUMMARY"]) if x and x.strip())
         attachments.setdefault(r["ZNOTE"], []).append(
-            {k: v for k, v in (("type", r["ZTYPEUTI"]), ("title", r["ZTITLE"]), ("url", r["ZURLSTRING"]), ("text", seen[:5000]),
+            {k: v for k, v in (("type", r["ZTYPEUTI"]), ("title", r["ZTITLE"]), ("url", r["ZURLSTRING"]), ("text", seen),  # cut to MAX_SEEN below
                                ("shows", (r["ZIMAGECLASSIFICATIONSUMMARY"] or "").strip())) if v})
+
+    if "ZNOTE" in cols:  # attachments that belong to no note (a picture inside a gallery, a preview of another attachment)
+        loose = con.execute("select count(*) from ZICCLOUDSYNCINGOBJECT where Z_ENT=? and ZNOTE is null", (ent("ICAttachment"),)).fetchone()[0]
+        if loose:
+            w.left_out("attachment_without_a_note", "ZICCLOUDSYNCINGOBJECT", rows=loose)
 
     data = "d.ZDATA" if "ZICNOTEDATA" in tables(con) else "null ZDATA"
     rows = con.execute(f"""select n.Z_PK, {note("ZIDENTIFIER")}, {note("ZTITLE1")}, {note("ZSNIPPET")}, {note("ZFOLDER")},
@@ -120,18 +126,30 @@ def read(con, w):
         folder, ftype = folders.get(r["ZFOLDER"], (None, None))
         deleted = bool(r["ZMARKEDFORDELETION"]) or ftype == 1  # 1: Recently Deleted
         locked = bool(r["ZISPASSWORDPROTECTED"])
+        rid = r["ZIDENTIFIER"] or r["Z_PK"]
         text = None if locked else note_text(r["ZDATA"])
+        unread = not locked and bool(r["ZDATA"]) and text is None
         text = (text or r["ZSNIPPET"] or "").replace("￼", "").strip()
         atts = attachments.get(r["Z_PK"])
         if not (r["ZTITLE1"] or "").strip() and not text and not atts:  # not downloaded from iCloud: nothing to keep
             w.notes["not_downloaded"] = w.notes.get("not_downloaded", 0) + 1
+            w.left_out("not_downloaded_from_icloud", rid)
             continue
+        if locked:  # encrypted: its title and first line are kept, its body never read
+            w.left_out("locked_note_body_not_read", rid, cut=True, bytes=len(r["ZDATA"] or b""))
+        elif unread:  # a body this doesn't know how to read: the title and first line are kept
+            w.left_out("could_not_be_read", rid, cut=True, detail="the note's body", bytes=len(r["ZDATA"]))
+        for a in atts or ():
+            if a.get("text"):
+                a["text"] = cut_text(a["text"], MAX_SEEN, rid, detail="text recognized in an attachment")
+            # Named, with what Notes read or saw in it: the file itself (a picture, a scan, a table, a drawing) isn't read.
+            w.left_out("attachment_named_not_read", "note attachments", cut=True, tally=True, detail=a.get("type") or "unknown type")
         if atts:
             text += "\n" + "\n".join(f"[attachment: {a.get('title') or a.get('url') or a.get('type') or 'scanned page'}]"
                                      + (f"\nText in it: {a['text']}" if a.get("text") else "")
                                      + (f"\nShows: {a['shows']}" if a.get("shows") else "") for a in atts)
         created, modified = from_apple(r["created"]), from_apple(r["modified"])
-        w.add(id=r["ZIDENTIFIER"] or r["Z_PK"], kind="note", ts=created or modified,
+        w.add(id=rid, kind="note", ts=created or modified,
               ts_end=modified,  # last edit: the text below is this version, not the first
               author="me", is_me=True, thread=folder, thread_name=folder, title=r["ZTITLE1"], text=text,
               meta={k: v for k, v in (("modified", modified), ("ts_from", "modified" if modified and not created else None),

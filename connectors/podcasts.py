@@ -24,6 +24,8 @@ def main():
         for r in con.execute(select(con, "ZMTPODCAST", ("Z_PK", "ZUUID", "ZTITLE", "ZAUTHOR", "ZSUBSCRIBED", "ZADDEDDATE",
                                                         "ZWEBPAGEURL", "ZFEEDURL"))):
             shows[r["Z_PK"]] = r
+            if not r["ZSUBSCRIBED"]:  # a show you don't follow: only named on the episodes of it you played
+                w.left_out("show_not_followed", "ZMTPODCAST", tally=True)
             if r["ZSUBSCRIBED"]:
                 w.add(id=f"show:{r['ZUUID'] or r['Z_PK']}", kind="subscription", ts=from_apple(r["ZADDEDDATE"]),
                       author="me", is_me=True, title=r["ZTITLE"], text=f"Follows {r['ZTITLE']}" + (f" by {r['ZAUTHOR']}" if r["ZAUTHOR"] else ""),
@@ -31,6 +33,9 @@ def main():
         cols = columns(con, "ZMTEPISODE")
         played = " or ".join(test for test, c in (("ZLASTDATEPLAYED is not null", "ZLASTDATEPLAYED"), ("ZPLAYCOUNT > 0", "ZPLAYCOUNT"),
                                                   ("ZHASBEENPLAYED = 1", "ZHASBEENPLAYED")) if c in cols) or "0"
+        unplayed = con.execute(f"select count(*) from ZMTEPISODE where not coalesce(({played}), 0)").fetchone()[0]
+        if unplayed:  # in the library (a followed show's feed), never played
+            w.left_out("episode_never_played", "ZMTEPISODE", rows=unplayed)
         want = ("Z_PK", "ZUUID", "ZTITLE", "ZPODCAST", "ZLASTDATEPLAYED", "ZPLAYCOUNT", "ZPLAYHEAD", "ZDURATION", "ZPUBDATE", "ZWEBPAGEURL")
         for r in con.execute(select(con, "ZMTEPISODE", want) + f" where {played}"):
             show = shows.get(r["ZPODCAST"])

@@ -59,19 +59,30 @@ def read(con, w):
     for r in con.execute(select(con, "block", ("id", "type", "properties", "content", "parent_id", "parent_table", "alive",
                                                "created_time", "last_edited_time", "created_by_id"))):
         b = dict(r)
+        for col, empty in (("properties", "{}"), ("content", "[]")):  # cut off, or of another shape: read as empty
+            if b[col] and b[col] != empty and not loads(b[col], {} if col == "properties" else []):
+                w.left_out("could_not_be_read", "block", cut=True, tally=True, detail=f"a block's {col}")
         b["properties"] = loads(b["properties"], {})
         b["content"] = [c for c in loads(b["content"], []) if isinstance(c, str)]
         b["alive"] = b["alive"] if alive else True
         blocks[b["id"]] = b
+        if not b["alive"]:  # deleted in Notion, still in the cache
+            w.left_out("deleted_in_notion", "block", tally=True, detail="page" if b["type"] in PAGE_TYPES else "part of a page")
 
     by = made_by(con)
+    reached = set()  # every block that is a page or was read into one
 
     def render(bid, depth=0, seen=None):
         seen = seen if seen is not None else set()
         b = blocks.get(bid)
+        if not b:  # a part of the page this device never opened: not in the cache
+            w.left_out("not_in_this_devices_cache", "block", cut=True, tally=True, detail="part of a page")
+        elif bid in seen and b["alive"]:
+            w.left_out("same_as_another", "block", tally=True, detail="in one page twice: shown once")
         if not b or bid in seen or not b["alive"]:
             return []
         seen.add(bid)
+        reached.add(bid)
         lines = []
         if depth > 0:
             if b["type"] in PAGE_TYPES:
@@ -87,6 +98,8 @@ def read(con, w):
                     text = PREFIX.get(b["type"], "") + text
             if text:
                 lines.append("  " * (depth - 1) + text)
+            else:  # a picture, a file, a divider, an embed, a database view, columns: nothing of it is written
+                w.left_out("block_without_words", "block", tally=True, detail=b["type"])
         for child in b["content"]:
             lines.extend(render(child, depth + 1, seen))
         return lines
@@ -106,12 +119,19 @@ def read(con, w):
         title = rich(b["properties"].get("title"))
         body = "\n".join(render(b["id"]))
         if not title and not body:
+            w.left_out("empty_page", b["id"])
             continue
+        fields = [rich(v) for k, v in b["properties"].items() if k != "title"]
+        if fields:  # a page in a database: its other fields (dates, tags, people) aren't kept, only its title and body
+            w.left_out("database_fields_not_kept", b["id"], cut=True, chars=sum(map(len, fields)), detail=f"{len(fields)} fields")
         other = by(b["created_by_id"])  # a page someone else in the workspace made
         w.add(id=b["id"], kind="note", ts=from_unix(b["created_time"], "ms"), author=other or "me", is_me=not other,
               thread=path(b), thread_name=path(b), title=title or "(untitled)",
               text="\n".join(x for x in (title, body) if x),
               meta={"modified": from_unix(b["last_edited_time"], "ms"), "type": b["type"]})
+    for b in blocks.values():  # parts of pages whose page isn't in the cache (or that hang from nothing): never read into one
+        if b["alive"] and b["type"] not in PAGE_TYPES and b["id"] not in reached:
+            w.left_out("not_part_of_a_page_here", "block", tally=True, detail=b["type"])
 
 
 if __name__ == "__main__":

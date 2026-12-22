@@ -11,7 +11,8 @@ const REPO = path.dirname(DESKTOP);
 test('ids are unique and every source is described', () => {
   assert.equal(new Set(CATALOG.map((s) => s.id)).size, CATALOG.length);
   for (const s of CATALOG) {
-    assert.ok(s.name && s.blurb, s.id);
+    // A setup check's status says what it's about, so its subtitle may be empty.
+    assert.ok(s.name && (s.blurb || s.group === 'setup'), s.id);
     assert.ok(['setup', 'mac', 'iphone', 'web', 'guided'].includes(s.group), s.id);
     for (const st of s.steps ?? []) assert.ok(st.text.trim().length > 10, `${s.id}: ${st.text}`);
   }

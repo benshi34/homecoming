@@ -48,6 +48,8 @@ CORPUS = Path(os.environ.get("CORPUS_DIR", ROOT / "corpus"))
 RAW = CORPUS / "raw"
 NORM = CORPUS / "normalized"
 MANIFEST = CORPUS / "manifest.json"
+# What each source's last run left out or cut short, one file a source: see LeftOut below, and left_out.py for the report.
+LEFT_OUT = CORPUS / "left_out"
 HOME = Path.home()
 LIB = HOME / "Library"
 # Decrypted iPhone backup, mirrored as <domain>/<relativePath> by iphone_backup.py (corpus/raw/iphone is a
@@ -348,6 +350,153 @@ def code_version():
     return dict(_GIT)
 
 
+# ---------------------------------------------------------------- what was left out (left_out.py prints the report)
+
+# What is lost can be measured in these: a file's bytes, a text's characters, a PDF's pages, a table's rows, a folder's files.
+LOST = ("bytes", "chars", "pages", "rows", "files")
+_OPEN = []  # the recorders open now, the newest last: left_out() below records to that one
+
+
+class LeftOut:
+    """Everything one source's run left out of the corpus or cut short, written to corpus/left_out/<source>.jsonl as the
+    run goes: one line a thing, saying why (a short reason code), what it was (a path, id or title: never what it says)
+    and how much was lost where that's known. The last line is what was kept, so the report can show proportions.
+
+    A file beside the corpus rather than a table in corpus.db: the collectors write JSONL, not the database (build_index.py
+    builds that from it, and can build it again from nothing), so a table would be lost on a rebuild or need the index
+    rebuilt to change; and one source run on its own replaces just its own file, as it does its records.
+
+    A Writer has one (Writer.left_out); a step with no Writer (copying the phone backup, building the index) opens its
+    own: `with LeftOut("iphone_backup") as left: left.add(...)`. The file is replaced only when the run finishes."""
+
+    def __init__(self, source):
+        self.source = source
+        self.path = NORM.parent / LEFT_OUT.name / f"{source}.jsonl"  # beside normalized/, wherever a test points that
+        self.tallies = {}  # (reason, what, detail, cut) -> one line standing for many things
+        self.count = 0
+        self.kept = {}
+        self.f = None
+        self._before = None
+
+    def __enter__(self):
+        self.open()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close(failed=bool(exc_type))
+        return False
+
+    def open(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.tmp = self.path.with_suffix(".jsonl.tmp")
+        self.f = open(self.tmp, "w", encoding="utf-8")
+        _OPEN.append(self)
+
+    def _write(self, entry):
+        line = json.dumps(entry, ensure_ascii=False, default=str)
+        try:
+            self.f.write(line + "\n")
+        except UnicodeEncodeError:
+            self.f.write(LONE_SURROGATE.sub("\ufffd", line) + "\n")
+
+    def add(self, reason, what, *, cut=False, detail=None, tally=False, **lost):
+        """Record one thing left out, or (cut=True) kept but cut short.
+
+        reason  a short code, the same for every thing left out by the same rule ("too_big", "text_cut"); left_out.py's
+                REASONS says each in plain words
+        what    which thing: a path, an id, a title, a table's name. Never its text
+        detail  a few words that group things within a reason (a file's extension, a folder's name)
+        lost    how much was lost, where known: bytes=, chars=, pages=, rows=, files=
+        tally   for rules that drop rows by the thousand: one line for every call with the same reason, what and detail,
+                counting the calls (and adding up what was lost), rather than a line each"""
+        unknown = set(lost) - set(LOST)
+        if unknown:
+            raise ValueError(f"left_out: unknown sizes {unknown} (use {', '.join(LOST)})")
+        if self.f is None:
+            return
+        lost = {k: int(v) for k, v in lost.items() if v}
+        what = str(what)[:400]
+        self.count += 1
+        if tally:
+            t = self.tallies.setdefault((reason, what, detail, bool(cut)), {"n": 0})
+            t["n"] += 1
+            for k, v in lost.items():
+                t[k] = t.get(k, 0) + v
+            return
+        self._write({"reason": reason, "what": what, **({"cut": True} if cut else {}),
+                     **({"detail": str(detail)[:120]} if detail not in (None, "") else {}), **lost})
+
+    def still(self, what):
+        """A thing this run didn't look at again because it hasn't changed (a file read before): what the last run
+        recorded about it still holds, and is recorded again."""
+        if self.f is None:
+            return
+        if self._before is None:
+            self._before = {}
+            try:
+                with self.path.open(encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        try:
+                            e = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(e, dict) and "reason" in e:
+                            self._before.setdefault(e.get("what"), []).append(e)
+            except OSError:
+                pass
+        for e in self._before.get(str(what)[:400], ()):
+            self.count += 1
+            self._write(e)
+
+    def close(self, failed=False, kept=None):
+        if self.f is None:
+            return
+        if self in _OPEN:
+            _OPEN.remove(self)
+        f, self.f = self.f, None
+        if failed:  # the run failed: the last run's file stays, as its records do
+            f.close()
+            self.tmp.unlink(missing_ok=True)
+            return
+        self.f = f
+        for (reason, what, detail, cut), t in self.tallies.items():
+            self._write({"reason": reason, "what": what, **({"cut": True} if cut else {}),
+                         **({"detail": str(detail)[:120]} if detail not in (None, "") else {}), **t})
+        self._write({"kept": kept if kept is not None else self.kept, "source": self.source,
+                     "ran_at": dt.datetime.now(UTC).isoformat(timespec="seconds")})
+        self.f = None
+        f.flush()
+        os.fsync(f.fileno())
+        f.close()
+        self.tmp.replace(self.path)
+
+
+def left_out(reason, what, **how):
+    """Record something left out from code that has no Writer in hand (a helper that cuts a mail's text, a reader of one
+    file among many): it goes to the source being written now, the Writer or LeftOut opened last. With none open (a
+    helper used outside a run), nothing is recorded. Same arguments as LeftOut.add."""
+    if _OPEN:
+        _OPEN[-1].add(reason, what, **how)
+
+
+def make_current(writer):
+    """With several Writers open at once (imports.py), make this one the one left_out() records to: a helper in another
+    file that records without a Writer in hand then records under the source whose file is being read."""
+    left = getattr(writer, "left", writer)
+    if left in _OPEN and _OPEN[-1] is not left:
+        _OPEN.remove(left)
+        _OPEN.append(left)
+    return writer
+
+
+def cut_text(text, limit, what, reason="text_cut", **how):
+    """text[:limit], recording how many characters that cut off, when it cut any."""
+    if text is not None and len(text) > limit:
+        left_out(reason, what, cut=True, chars=len(text) - limit, **how)
+        return text[:limit]
+    return text
+
+
 class Writer:
     """Writes normalized records for one source and records stats in the manifest, including the
     parser (file:function) and code version that produced them."""
@@ -369,12 +518,25 @@ class Writer:
         self.first = self.last = None
         self.seen = set()
         self.notes = {}  # parser-reported facts for the manifest (rows skipped, duplicates dropped, ...)
+        self.chars = 0  # characters of text kept, for the left-out report's proportions
+        self.left = LeftOut(source)
 
     def __enter__(self):
         NORM.mkdir(parents=True, exist_ok=True)
         self.tmp = self.path.with_suffix(".jsonl.tmp")
         self.f = open(self.tmp, "w", encoding="utf-8")
+        self.left.open()
         return self
+
+    def left_out(self, reason, what, **how):
+        """Record something this source left out of the corpus, or cut short (cut=True): see LeftOut.add. Every skip,
+        cap and cut a collector makes goes through here (or common.left_out, for helpers with no Writer in hand), so
+        nothing is dropped without a trace."""
+        self.left.add(reason, what, **how)
+
+    def still_left_out(self, what):
+        """What the last run recorded about a thing this run didn't read again (unchanged): see LeftOut.still."""
+        self.left.still(what)
 
     def has(self, rid):
         return str(rid) in self.seen
@@ -405,6 +567,7 @@ class Writer:
         except UnicodeEncodeError:  # half an emoji: replaced, rather than the whole source failing
             self.f.write(LONE_SURROGATE.sub("�", line) + "\n")
         self.count += 1
+        self.chars += len(out.get("text") or "")
         kind = out.get("kind", "?")
         self.kinds[kind] = self.kinds.get(kind, 0) + 1
         ts = out.get("ts")
@@ -416,6 +579,7 @@ class Writer:
         if exc_type:
             self.f.close()
             self.tmp.unlink(missing_ok=True)
+            self.left.close(failed=True)
             return False
         # Accumulate: keep records from earlier runs that the source no longer has
         # (screen time, Chrome, calls, Claude Code etc. only retain weeks of history).
@@ -434,6 +598,7 @@ class Writer:
                         self.seen.add(str(old.get("id")))
                         kept += 1
                         self.count += 1
+                        self.chars += len(old.get("text") or "") if isinstance(old.get("text"), str) else 0
                         kind = old.get("kind", "?")
                         self.kinds[kind] = self.kinds.get(kind, 0) + 1
                         ts = old.get("ts")
@@ -444,6 +609,7 @@ class Writer:
         os.fsync(self.f.fileno())
         self.f.close()
         self.tmp.replace(self.path)
+        self.left.close(kept={"records": self.count, "chars": self.chars, "kinds": self.kinds})
         if kept:
             print(f"[{self.source}] kept {kept} records from earlier runs")
         manifest = read_manifest()
@@ -457,4 +623,6 @@ class Writer:
         print(f"[{self.source}] {self.count} records {self.kinds} {self.first} → {self.last}")
         if self.notes:
             print(f"[{self.source}] notes: {self.notes}")
+        if self.left.count:
+            print(f"[{self.source}] left out or cut short: {self.left.count} (python3 connectors/left_out.py {self.source})")
         return False

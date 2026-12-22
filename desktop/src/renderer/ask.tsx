@@ -9,9 +9,9 @@ import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from '
 import { createPortal } from 'react-dom';
 import { type AgentReady, agentProvider, notYetTitle } from '../shared/setup.ts';
 import {
-  addEvent, type AgentNeed, agentNeed, answerOf, type AskConversation, type AskEvent, type AskProvider, type AskSummary, type AskTurn,
-  describeTool, explainError, hostOf, isLocalAddress, LINKS, LOCAL_SERVERS, type LocalServer, modelLabel, needText, PROVIDER, providerLabel, PROVIDERS, RETENTION,
-  retentionOk, type Thoughts, thoughtsOf, TOOL_LABEL,
+  addEvent, type AgentNeed, agentNeed, answerOf, type AskConversation, type AskEvent, type AskProvider, type AskSummary, type AskTurn, companyOf,
+  describeTool, explainError, hostOf, isLocalAddress, keyCompany, type KeyKind, LINKS, LOCAL_SERVERS, type LocalServer, modelLabel, needText, PROVIDER,
+  providerLabel, PROVIDERS, RETENTION, retentionOk, type Thoughts, thoughtsOf, TOOL_LABEL,
 } from '../shared/ask.ts';
 import { CATALOG } from '../shared/catalog.ts';
 import { ago } from '../shared/format.ts';
@@ -24,7 +24,7 @@ import { Cite, CitedSheet, CiteContext, EventDetails } from './cited.tsx';
 import { type ExploreAt, isCalendarEvent, kindName, recordTitle } from '../shared/explore.ts';
 import { ConversationSheet, type ExploreLink, exploreOpenAt, exploreShow } from './explore.tsx';
 import { Glyph } from './icons.tsx';
-import { Banner, Button, GroupRow, Sheet, Spinner } from './ui.tsx';
+import { Banner, Button, GroupRow, Sheet, Spinner, useReadOnly } from './ui.tsx';
 
 const EXAMPLES = [
   'Who have I texted the most this year?',
@@ -185,7 +185,7 @@ export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar:
       <div className="column" data-testid="ask">
         <div className="toolbar drag lined">
           <button className={`provider-btn no-drag ${need ? 'needs' : ''}`} onClick={() => setSheet('provider')} data-testid="ask-provider"
-            title={need ? needText(need) : 'Who does the work'}>
+            title={need ? needText(need) : 'Your assistant'}>
             <Glyph name={PROVIDER[s.provider].cloud ? 'globe' : 'laptop'} size={14} />
             {PROVIDER[s.provider].name}
             <span className="sub">{[PROVIDER[s.provider].short, ...(s.provider === 'codex' && !s.models.codex ? [] : [modelLabel(s.models[s.provider] || PROVIDER[s.provider].models[0])])].join(' · ')}</span>
@@ -254,7 +254,7 @@ function Chat({ conv, running, onRecord, onConversation, onExample, onRetry, onS
         <div className="ask-hello">
           <Glyph name="bubble" size={30} />
           <h2>Ask about your life</h2>
-          <p>Your messages, mail, photos, calendar, browsing and the rest, looked up on this Mac. What it finds goes to the AI you picked to write the answer (with a model on this Mac, nothing leaves it). Answers cite the records they come from.</p>
+          <p>It looks things up in your library, and every answer shows where it came from.</p>
           <div className="ask-examples">
             {EXAMPLES.map((q) => <button key={q} className="example no-drag" onClick={() => onExample(q)}>{q}</button>)}
           </div>
@@ -471,13 +471,14 @@ function Composer({ text, setText, running, onSend, onStop, snap, need, onRetent
 
 // Under the composer (and in the agent sheet): whether the provider's data settings are checked, or that nothing
 // leaves this Mac.
-function PrivacyLine({ snap, onOpen, testId }: { snap: Snapshot; onOpen: () => void; testId?: string }) {
+// provider: another than the one picked (Text Yourself's: your model).
+export function PrivacyLine({ snap, onOpen, testId, provider }: { snap: Snapshot; onOpen: () => void; testId?: string; provider?: AskProvider }) {
   const s = snap.ask.settings;
-  const p = s.provider;
+  const p = provider ?? s.provider;
   const r = RETENTION[p];
   if (!r) return <div className="privacy" data-testid={testId}><Glyph name="lock" size={13} /><span>Answered on this Mac: nothing leaves it.</span></div>;
   const ok = retentionOk(s, p);
-  const company = PROVIDER[p].harness === 'codex' ? 'OpenAI' : 'Anthropic';
+  const company = companyOf(p);
   const on = ok ? new Date(s.retention[p]!).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
   return (
     <div className={`privacy ${ok ? '' : 'unconfirmed'}`} data-testid={testId}>
@@ -593,14 +594,16 @@ export function inline(s: string, onRecord: (n: number) => void): ReactNode[] {
 // testPrefix: the rows' test ids ("ai-provider" on AI Settings, "provider" in Ask's sheet). Everything AI does uses the
 // one picked: picking Codex says Do It for Me isn't there with it yet (it's coming); picking an API key for Claude Code
 // says so too if Do It for Me was on. Then the key field, if it has one, is ready to paste into again.
-export function AgentChoices({ snap, testPrefix }: { snap: Snapshot; testPrefix: string }) {
-  const s = snap.ask.settings;
-  const [picked, setPicked] = useState<AskProvider | null>(null); // just picked here: its key field takes the focus
+// Picking the agent: saved, and said at once when Do It for Me won't work with it (the sheet). picked: the one just
+// picked here, whose key field takes the focus.
+function useChooseAgent(snap: Snapshot, onChoose?: (p: AskProvider) => void) {
+  const [picked, setPicked] = useState<AskProvider | null>(null);
   const [notYet, setNotYet] = useState<AgentReady | null>(null);
   // Look again for the agents, and whether the local model's server answers (on this Mac only).
   useEffect(() => void api.ask({ op: 'check' }), []);
   const choose = (id: AskProvider) => {
     setPicked(id);
+    onChoose?.(id);
     void api.ask({ op: 'settings', patch: { provider: id } });
     const can = agentProvider(id, providerLabel(id));
     if (!can.ok && snap.settings.aiOn === true && (can.soon || snap.settings.agentExports)) setNotYet(can);
@@ -609,16 +612,44 @@ export function AgentChoices({ snap, testPrefix }: { snap: Snapshot; testPrefix:
     setNotYet(null);
     requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[data-testid=provider-detail] [data-testid=ask-key]')?.focus());
   };
+  const sheet = notYet && (
+    <Sheet onClose={closeNotYet} testId="agent-not-yet" width={460}>
+      <h2>{notYetTitle(notYet)}</h2>
+      <p>{notYet.why}</p>
+      <div className="sheet-actions"><Button kind="primary" onClick={closeNotYet} testAction="agent-not-yet-ok">OK</Button></div>
+    </Sheet>
+  );
+  return { picked, choose, sheet };
+}
+
+// AI Settings' card for your assistant: the agent in a pop-up menu, how it's set up under it, and what it still needs.
+export function AgentPicker({ snap }: { snap: Snapshot }) {
+  const s = snap.ask.settings;
+  const { picked, choose, sheet } = useChooseAgent(snap);
+  const locked = useReadOnly();
   return (
     <>
-      {notYet && (
-        <Sheet onClose={closeNotYet} testId="agent-not-yet" width={460}>
-          <h2>{notYetTitle(notYet)}</h2>
-          <p>{notYet.why}</p>
-          <div className="sheet-actions"><Button kind="primary" onClick={closeNotYet} testAction="agent-not-yet-ok">OK</Button></div>
-        </Sheet>
-      )}
-      {PROVIDERS.map((x) => {
+      {sheet}
+      <select className="select ai-pick" value={s.provider} onChange={(e) => choose(e.target.value as AskProvider)} aria-label="Your assistant runs on"
+        data-testid="ai-provider-pick" disabled={!!locked} title={locked ?? undefined}>
+        {PROVIDERS.map((x) => <option key={x.id} value={x.id}>{x.name} · {x.auth}{snap.ask.installed[x.harness] ? '' : ' (not on this Mac)'}</option>)}
+      </select>
+      <div className="ai-card-status" data-testid="ai-assistant-status"><ChoiceStatus snap={snap} p={s.provider} /></div>
+      <ProviderDetail snap={snap} focusKey={picked === s.provider} />
+    </>
+  );
+}
+
+export function AgentChoices({ snap, testPrefix, compact, onChoose }: {
+  snap: Snapshot; testPrefix: string; compact?: boolean; onChoose?: (p: AskProvider) => void;
+}) {
+  const s = snap.ask.settings;
+  const [advanced, setAdvanced] = useState(false);
+  const { picked, choose, sheet } = useChooseAgent(snap, onChoose);
+  return (
+    <>
+      {sheet}
+      {(compact && !advanced ? [PROVIDER[s.provider]] : PROVIDERS).map((x) => {
         const sel = x.id === s.provider;
         const here = snap.ask.installed[x.harness];
         return (
@@ -626,16 +657,20 @@ export function AgentChoices({ snap, testPrefix }: { snap: Snapshot; testPrefix:
             <GroupRow title={<>{x.name} <span className="sub">· {x.auth}</span></>} subtitle={<ChoiceStatus snap={snap} p={x.id} />} selected={sel} chevron={false}
               style={here || sel ? undefined : { opacity: 0.55 }} onClick={here && !sel ? () => choose(x.id) : undefined} testId={`${testPrefix}-${x.id}`}
               trailing={sel ? <Glyph name="check" size={14} strokeWidth={2.6} /> : undefined} />
-            {sel && <ProviderDetail snap={snap} focusKey={picked === x.id} />}
+            {sel && (!compact || advanced || ['install', 'key', 'local', 'local-address', 'local-model'].includes(agentNeed(snap.ask)?.kind ?? ''))
+              && <ProviderDetail snap={snap} focusKey={picked === x.id} simple={compact && !advanced} />}
           </Fragment>
         );
       })}
+      {compact && <div className="actions"><Button kind="plain" onClick={() => setAdvanced(!advanced)} testAction="ai-advanced">
+        {advanced ? 'Hide advanced settings' : 'Advanced settings…'}
+      </Button></div>}
     </>
   );
 }
 
 // A choice's line under its name: what it uses, or what it still needs (as a warning).
-function ChoiceStatus({ snap, p }: { snap: Snapshot; p: AskProvider }) {
+export function ChoiceStatus({ snap, p }: { snap: Snapshot; p: AskProvider }) {
   const x = PROVIDER[p];
   const a = snap.ask;
   const warn = (t: ReactNode) => <span className="warn-text"><Glyph name="warning" size={11} strokeWidth={2.2} />{t}</span>;
@@ -670,7 +705,7 @@ function ChoiceStatus({ snap, p }: { snap: Snapshot; p: AskProvider }) {
 }
 
 // What the choice picked needs set, in place: the key, the model, the local server.
-function ProviderDetail({ snap, focusKey }: { snap: Snapshot; focusKey: boolean }) {
+function ProviderDetail({ snap, focusKey, simple }: { snap: Snapshot; focusKey: boolean; simple?: boolean }) {
   const s = snap.ask.settings;
   const p = s.provider;
   const info = PROVIDER[p];
@@ -703,8 +738,7 @@ function ProviderDetail({ snap, focusKey }: { snap: Snapshot; focusKey: boolean 
       <div className="form-grid">
         {info.needsKey && <><label>API key</label><KeyField snap={snap} kind={info.needsKey} autoFocus={focusKey} /></>}
         {p === 'local' && <LocalFields snap={snap} />}
-        <label htmlFor="ask-model">Model</label>
-        <ModelField snap={snap} />
+        {(!simple || p === 'local') && <><label htmlFor="ask-model">Model</label><ModelField snap={snap} /></>}
       </div>
     </div>
   );
@@ -792,13 +826,13 @@ function ModelField({ snap }: { snap: Snapshot }) {
 }
 
 // An API key: pasted once, kept encrypted with the Keychain; changed or removed (after asking) later.
-export function KeyField({ snap, kind, autoFocus }: { snap: Snapshot; kind: 'anthropic' | 'openai'; autoFocus?: boolean }) {
+export function KeyField({ snap, kind, autoFocus }: { snap: Snapshot; kind: KeyKind; autoFocus?: boolean }) {
   const saved = snap.ask.keys[kind];
   const [key, setKey] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const company = kind === 'anthropic' ? 'Anthropic' : 'OpenAI';
+  const company = keyCompany(kind);
   const link = LINKS[kind];
   const save = () => void api.ask({ op: 'set-key', kind, key }).then((r) => {
     if (r.error) return setError(r.error);
@@ -833,7 +867,7 @@ export function KeyField({ snap, kind, autoFocus }: { snap: Snapshot; kind: 'ant
       {removing && (
         <ConfirmSheet title={`Remove your ${company} API key?`} action="Remove" testId="key-remove-confirm" onCancel={() => setRemoving(false)}
           onConfirm={() => void api.ask({ op: 'set-key', kind, key: null }).then(() => setRemoving(false))}>
-          {kind === 'anthropic' ? 'Claude Code' : 'Codex'} can't answer with an API key until you paste one again.
+          {kind === 'openai' ? 'Codex' : 'Claude Code'} can't answer with an API key until you paste one again.
         </ConfirmSheet>
       )}
     </div>
@@ -844,8 +878,8 @@ export function KeyField({ snap, kind, autoFocus }: { snap: Snapshot; kind: 'ant
 export function ProviderSheet({ snap, onClose, onRetention }: { snap: Snapshot; onClose: () => void; onRetention: (p: AskProvider) => void }) {
   return (
     <Sheet onClose={onClose} testId="ask-provider-sheet" width={560}>
-      <h2>Who does the work</h2>
-      <p>The one picked is for everything AI does here: it answers in Ask and makes sense of downloads, and Do It for Me works with it once it can (for now, only Claude Code with your claude.ai account). In Ask it reads only what it looks up, with passwords and keys blanked out; photos it looks at are sent as they are. Do It for Me sees the pages it works on.</p>
+      <h2>Your assistant</h2>
+      <p>It answers here, and does Do It for Me and new downloads. It sees only what it looks up, with passwords and keys blanked out. Do It for Me needs Claude Code with a claude.ai account.</p>
       <div className="group-box" style={{ marginTop: 12 }}><AgentChoices snap={snap} testPrefix="provider" /></div>
       <div style={{ marginTop: 10 }}><PrivacyLine snap={snap} onOpen={() => onRetention(snap.ask.settings.provider)} /></div>
       <div className="sheet-actions"><Button kind="primary" onClick={onClose}>Done</Button></div>
@@ -878,7 +912,7 @@ export function ConfirmSheet({ title, children, action, onCancel, onConfirm, tes
 export function RetentionSheet({ provider, confirmed, onClose, onConfirm }: { provider: AskProvider; confirmed: boolean; onClose: () => void; onConfirm: () => void }) {
   const r = RETENTION[provider]!;
   const [checked, setChecked] = useState(false);
-  const company = provider === 'claude-code' || provider === 'anthropic' ? 'Anthropic' : 'OpenAI';
+  const company = companyOf(provider);
   return (
     <Sheet onClose={onClose} testId="ask-retention" width={480}>
       <div className="retention-head">

@@ -30,12 +30,12 @@ before as it is.
 """
 
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from common import Writer, columns, connect, phone, phone_unencrypted, tables
+from common import Writer, columns, connect, left_out, phone, phone_unencrypted, tables
 
 DB = phone("HealthDomain", "Health/healthdb_secure.sqlite")
 AVENUE = "iPhone encrypted local backup → connectors/iphone_backup.py → HealthDomain/Health/healthdb_secure.sqlite"
@@ -74,6 +74,30 @@ SAMPLE_NAMES = {7: ("Steps", "steps", 1), 8: ("Walking + running distance", "m",
                 61: ("Respiratory rate", "breaths/min", 60), 173: ("Headphone audio level", "dB", 1),
                 187: ("Walking speed", "m/s", 1), 188: ("Step length", "m", 1), 182: ("Double support time", "%", 100),
                 194: ("Walking asymmetry", "%", 100), 2: ("Height", "m", 1), 3: ("Weight", "kg", 1)}
+
+
+def type_name(t):
+    """A sample type in words, for the record of what's left out: "Steps", "Sleep", else "Health type <n>"."""
+    return {SLEEP: "Sleep", ACTIVITY: "Activity rings"}.get(t) or SAMPLE_NAMES.get(t, (f"Health type {t}",))[0]
+
+
+def sample_left_out(w, reason, t):
+    """One sample left out: a line for each reason and sample type, counting them."""
+    w.left_out(reason, "samples", detail=type_name(t), tally=True)
+
+
+def deleted_left_out(w, con):
+    for t, n in deleted_samples(con).items():
+        w.left_out("deleted_in_health", "samples", detail=type_name(t), tally=True, rows=n)
+
+
+def deleted_samples(con):
+    """Sample type -> how many of its samples are deleted ones (objects.type 2), which readings() never hands on."""
+    have = tables(con)
+    if "objects" not in have or not {"type", "provenance", "data_id"} <= columns(con, "objects"):
+        return {}
+    return dict(con.execute("""select s.data_type, count(*) from samples s join objects o on o.data_id = s.data_id
+                               where o.type = 2 group by s.data_type"""))
 
 
 def main():
@@ -144,6 +168,10 @@ def series_readings(con, have):
                               order by ss.data_id, d.timestamp"""):
         if r[1] is not None and r[2] is not None:
             out.setdefault(r[0], []).append((r[1], r[2], r[3]))
+        else:
+            # Recorded for the source being written (health_samples: this is read while it's open).
+            left_out("row_without_time" if r[1] is None else "sample_without_value", "quantity_series_data",
+                     detail="one reading of a series", tally=True)
     return out
 
 
@@ -169,15 +197,15 @@ def samples():
 def _samples(con):
     """Every live sample: deleted rows (no value), exact duplicates and physically impossible readings are the
     only ones left out, each counted in the manifest's notes."""
-    apps = {}
+    apps, names_unread = {}, None
     other = DB.with_name("healthdb.sqlite")
     if other.exists():
         try:
             with closing(connect(other)) as names:
                 if "sources" in tables(names) and "name" in columns(names, "sources"):
                     apps = {r[0]: r[1] for r in names.execute("select ROWID, name from sources")}
-        except sqlite3.DatabaseError:
-            pass  # app names are a nicety: the samples are read without them
+        except sqlite3.DatabaseError as e:
+            names_unread = type(e).__name__  # app names are a nicety: the samples are read without them
     rows = readings(con, "start_date")
     # Type 76 is the daily Activity rings summary; its numbers live in activity_caches, not the sample tables.
     # Older Health databases have no such table, or fewer of its columns.
@@ -186,24 +214,31 @@ def _samples(con):
     seen, notes = set(), {"duplicates": 0, "implausible": 0, "no_value": 0}
     with Writer("health_samples", AVENUE, accumulate=False) as w:
         w.notes = notes
+        if names_unread:
+            w.left_out("could_not_be_read", other.name, cut=True, detail=f"app names ({names_unread}): samples are kept without them")
+        deleted_left_out(w, con)
         for r in rows:
             t, q, v = r["data_type"], r["quantity"], r["value"]
             ring = rings.get(r["data_id"]) if t == ACTIVITY else None
             if q is None and v is None and ring is None:
                 notes["no_value"] += 1
+                sample_left_out(w, "sample_without_value", t)
                 continue
             when = timed(r)
             if not when:
                 notes["no_time"] = notes.get("no_time", 0) + 1
+                sample_left_out(w, "row_without_time", t)
                 continue
             r["start_date"], r["end_date"] = when
             key = (t, r["source_id"], r["start_date"], r["end_date"], q, v)
             if key in seen:
                 notes["duplicates"] += 1
+                sample_left_out(w, "same_as_another", t)
                 continue
             seen.add(key)
             if t in CAPS and q is not None and q > CAPS[t] * max((r["end_date"] - r["start_date"]) / 60, 1):
                 notes["implausible"] += 1
+                sample_left_out(w, "impossible_reading", t)
                 continue
             name, unit, mult = SAMPLE_NAMES.get(t, (f"Health type {t}", "", 1))
             extra = {}
@@ -245,21 +280,25 @@ def _summaries(con):
     avgs = defaultdict(lambda: [0.0, 0, None, None])   # (day, field) -> [sum, n, min, max]
     tzs, sleep, body, skipped, seen = {}, [], [], defaultdict(int), set()
     dropped = {"duplicates": 0, "implausible": 0}
+    left = Counter()  # (reason, sample type) -> samples that aren't in the summaries, recorded once the source is open
     for r in rows:
         t, tz = r["data_type"], r["tz_name"]
         when = timed(r)
         if not when:
             dropped["no_time"] = dropped.get("no_time", 0) + 1
+            left["row_without_time", t] += 1
             continue
         r["start_date"], r["end_date"] = when
         key = (t, r["source_id"], r["start_date"], r["end_date"], r["quantity"], r["value"])
         if key in seen:
             dropped["duplicates"] += 1
+            left["same_as_another", t] += 1
             continue
         seen.add(key)
         if t in CAPS and r["quantity"] is not None and \
                 r["quantity"] > CAPS[t] * max((r["end_date"] - r["start_date"]) / 60, 1):
             dropped["implausible"] += 1
+            left["impossible_reading", t] += 1
             continue
         start = local(r["start_date"], tz)
         day = start.date().isoformat()
@@ -282,10 +321,14 @@ def _summaries(con):
             body.append((r, BODY[t]))
         else:
             skipped[t] += 1
+            # A type the summaries don't cover, or a sample of one they do with no value: health_samples has the first.
+            covered = t in SUMMED or t in AVERAGED or t in BODY or t == SLEEP
+            left["sample_without_value" if covered else "type_not_in_the_summaries", t] += 1
 
-    days = defaultdict(dict)
+    days, other_devices = defaultdict(dict), Counter()
     for (day, field), per_device in sums.items():
         days[day][field] = max(per_device.values())  # two phones counting the same steps: keep one
+        other_devices[field] += len(per_device) - 1
     for (day, field), (total, n, lo, hi) in avgs.items():
         days[day][field] = total / n
         if field == "heart_rate_bpm":
@@ -294,6 +337,13 @@ def _summaries(con):
     # The phone's database is the full history (synced across phones), so rebuild rather than accumulate.
     with Writer("health", AVENUE, accumulate=False) as w:
         w.notes = {**dropped, "skipped_types": {str(k): v for k, v in sorted(skipped.items())}}
+        deleted_left_out(w, con)
+        for (reason, t), n in sorted(left.items(), key=str):
+            for _ in range(n):  # counted while reading, before this source was open
+                sample_left_out(w, reason, t)
+        for field, n in sorted(other_devices.items()):  # a day's total is the device's that counted most: the others' aren't added
+            for _ in range(n):
+                w.left_out("another_devices_count_of_the_same_day", "daily totals", detail=field, tally=True)
         for day in sorted(days):
             d = days[day]
             parts = [LABELS[f].format(d[f]) for f in LABELS if f in d]

@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, powerSaveBlocker, safeStorage, shell, systemPreferences, Tray } from 'electron';
-import { agentNeed, isLocalAddress, LINKS, LOCAL_SERVERS, needText, PROVIDER, providerLabel, RETENTION, retentionOk, type AskProvider, type AskSettings } from '../shared/ask.ts';
+import { agentNeed, isLocalAddress, LINKS, LOCAL_SERVERS, needText, PROVIDER, providerLabel, RETENTION, retentionOk, YOUR_MODEL, type AskProvider, type AskSettings, type KeyKind } from '../shared/ask.ts';
 import { BY_ID, CATALOG, IMPORT_PARSER_SOURCES, isAccount, KIND_TO_SOURCE, MAC_CONNECTORS, refreshServices, reservedFolders, serviceKey, setServices, type Source } from '../shared/catalog.ts';
 import { bytes, count, list, waitRange } from '../shared/format.ts';
 import { CHROME_PERMISSION, claudeLooks, computeSources, INBOX_SIGN_IN, looksDone, MAX_LOOKS, fdaLost, latestBackup, later, nextUp, noMailAccounts, otherPhoneRead, phoneDevice, phoneDevices, producesFor, READ_ONLY_NOTE, READ_ONLY_OK, SIGN_IN_NOTE, signInFor, summarize, totals } from '../shared/status.ts';
@@ -23,6 +23,8 @@ import { buildNote, compareVersions, parseChangelog, type Release, whatsNewSince
 import type { AgentMode, AgentState, AppState, BuildInfo, Candidate, DirectoryEntry, Discovery, ExportPart, FoundService, Identified, Identity, MappingPreview, NotifyCheck, Probe, ServiceEntry, SignInCheck, Snapshot, SourceState, SourceView, Stats, UpdateView } from '../shared/types.ts';
 import { agentLink } from '../shared/agent_link.ts';
 import { agentProfile, Ask, findClaude, findCodex, addShellPath } from './ask.ts';
+import { Yourself } from './yourself.ts';
+import type { YPerson, YPortrait } from '../shared/yourself.ts';
 import { NO_HOOKS, pruneRuns, runDir, runRoot, setRunBase } from './run_dirs.ts';
 import { tieToApp } from './tied.ts';
 import { Bridge, type StreamResult } from './bridge.ts';
@@ -377,11 +379,55 @@ const claudeKind = (): Snapshot['claude'] => {
 
 // Why the agent picked can't answer now, in a sentence: not on this Mac, no key, or nothing answering at the local
 // model's address (checked now). Null when it can.
-async function agentBlocked(): Promise<string | null> {
+async function agentBlocked(p: AskProvider = store.state.ask.provider): Promise<string | null> {
   installed = null;
-  if (store.state.ask.provider === 'local' && (await ask.checkLocal(true)).changed) push();
-  const need = agentNeed({ ...askView(), local: ask.localStatus() });
+  if (p === 'local' && (await ask.checkLocal(true)).changed) push();
+  const need = agentNeed({ ...askView(), local: ask.localStatus() }, p);
   return need && needText(need);
+}
+
+// Text Yourself (main yourself.ts): who there is to text and which you, a chat as it stood, and a reply. A reply is
+// written by your model (YOUR_MODEL, Codex for now), under the same conditions as an answer in Ask: AI on, its data
+// settings confirmed, and it able to answer.
+type YourselfOp = { op: string; version?: string; versions?: string[]; person?: YPerson; text?: string; topic?: string; exchanges?: number; id?: string; photo?: string; photos?: YPortrait[]; name?: string | null; people?: YPerson[] };
+
+async function yourselfOp(a: YourselfOp): Promise<unknown> {
+  const version = String(a.version ?? 'now');
+  switch (a.op) {
+    case 'versions': return yourself.versions();
+    case 'people': return yourself.people(version);
+    case 'open': return a.person ? yourself.open(a.person, version) : null;
+    case 'ideas': return a.person ? yourself.ideas(a.person, version) : [];
+    case 'status': return { state: await yourself.status() };
+    case 'prepare': return { ready: await yourself.prepare() };
+    case 'portraits': return yourself.portraits(Array.isArray(a.versions) ? a.versions.map(String) : []);
+    case 'pictures': return yourself.pictures(Array.isArray(a.photos) ? a.photos : []);
+    case 'faces': return yourself.faces(Array.isArray(a.people) ? a.people : []);
+    case 'faceless': return yourself.faceless();
+    case 'in-photos': // the name your face has in Photos (null: forget it); then the photos of you again
+      yourself.setInPhotos(typeof a.name === 'string' ? a.name : null);
+      return yourself.portraits(Array.isArray(a.versions) ? a.versions.map(String) : []);
+    case 'pick-portrait':
+      yourself.pickPortrait(version, String(a.photo ?? ''));
+      return { ok: true };
+    case 'send':
+    case 'simulate':
+    case 'retry': {
+      if (aiOff()) return { error: 'AI is off. Turn it on in AI Settings to get a reply.' };
+      if (!retentionOk(store.state.ask, YOUR_MODEL)) return { error: 'confirm-retention', provider: YOUR_MODEL };
+      const text = String(a.text ?? '').trim();
+      if (a.op === 'send' && (!text || !a.person)) return { error: 'Type a message first.' };
+      if (a.op === 'simulate' && !a.person) return { error: 'Choose someone to simulate first.' };
+      const blocked = await agentBlocked(YOUR_MODEL);
+      if (blocked) return { error: blocked };
+      if (a.op === 'retry') return { conversation: yourself.retry(String(a.id ?? '')) };
+      const input = a.op === 'simulate' ? { topic: String(a.topic ?? '').trim(), exchanges: a.exchanges } : { text };
+      return { conversation: yourself.send(a.person!, version, input) };
+    }
+    case 'stop': return a.id ? yourself.stop(a.id) : null;
+    case 'reset': return a.id ? yourself.reset(a.id) : null;
+  }
+  return null;
 }
 
 // Making sense of a download: the request goes to the agent Ask uses, signed in the same way (account, key or the
@@ -435,6 +481,9 @@ function newDiscoveries(): Discovery | null {
   const known = (domains: string[]) => domains.some((d) => parentsOf(d).some((p) => here.has(p)));
   return {
     ...discovery,
+    accounts: Object.fromEntries(CATALOG.filter(isAccount).map((s) => [s.id,
+      discovery!.found.filter((f) => f.domains.some((d) => parentsOf(d).some((p) => s.domains?.includes(p)))),
+    ])),
     found: discovery.found.filter((f) => !added.has(f.slug) && !known(f.domains)),
     unmatched: discovery.unmatched.filter((u) => !known([u.domain])),
   };
@@ -695,6 +744,7 @@ function settingsView(): Snapshot['settings'] {
 // ---------------------------------------------------------------- the Ask assistant
 
 let ask: Ask;
+let yourself: Yourself;
 let installed: { at: number; v: Snapshot['ask']['installed'] } | null = null;
 
 function askView(): Snapshot['ask'] {
@@ -811,7 +861,7 @@ async function checkSignIns(force = false) {
   if (changed.some(Boolean)) push();
 }
 
-type AskOp = { op: string; id?: string; question?: string; provider?: AskProvider; patch?: Partial<AskSettings>; kind?: 'anthropic' | 'openai';
+type AskOp = { op: string; id?: string; question?: string; provider?: AskProvider; patch?: Partial<AskSettings>; kind?: KeyKind;
   key?: string | null; rowid?: number; url?: string; harness?: 'claude-code' | 'codex'; code?: string | boolean };
 
 async function askOp(a: AskOp): Promise<unknown> {
@@ -846,7 +896,7 @@ async function askOp(a: AskOp): Promise<unknown> {
     case 'settings': {
       const p = a.patch ?? {};
       store.update((s) => {
-        if (p.provider && p.provider in PROVIDER) s.ask.provider = p.provider;
+        if (p.provider && p.provider in PROVIDER) Object.assign(s.ask, { provider: p.provider, providerChosen: true });
         if (p.models) Object.assign(s.ask.models, p.models);
         if (p.localServer && p.localServer in LOCAL_SERVERS) {
           // Switching servers moves the address to the new one's usual one, unless it was changed by hand.
@@ -3060,6 +3110,7 @@ function wireIpc() {
       dropUnwantedWaits();
     }
     if (patch.aiOn === false) ask.stopAll();
+    if (patch.aiOn === false) yourself.stopAll(); // one switch: every reply being written stops too
     // More at once: the ones waiting start now. Fewer: the ones running finish first, and the rest start as they do.
     if (patch.agentsAtOnce !== undefined) pumpAgents();
     if (patch.aiOn === true && was.aiOn !== true) void checkBrowserSignIns().then(push); // checked only while AI is on
@@ -3093,6 +3144,7 @@ function wireIpc() {
   // model anything: read that, and stop it.
   ipcMain.handle('ai-chrome', () => chromeStatus());
   ipcMain.handle('ask', (_e, a: AskOp) => askOp(a));
+  ipcMain.handle('yourself', (_e, a: YourselfOp) => yourselfOp(a).catch((e: Error) => ({ error: e.message })));
   explore = exploreRunner(P, app.getAppPath(), path.join(app.getPath('userData'), 'explore-cache'),
     (key, data) => win?.webContents.send('explore-progress', { key, ...data }));
   maybeWarmExplore();
@@ -3195,6 +3247,17 @@ if (!app.requestSingleInstanceLock()) {
       name: () => probe?.identity?.names?.[0] ?? null,
       send: (ch, payload) => win && !win.isDestroyed() && win.webContents.send(ch, payload),
       crypt: { available: () => safeStorage.isEncryptionAvailable(), encrypt: (t) => safeStorage.encryptString(t), decrypt: (b) => safeStorage.decryptString(b) },
+    });
+    yourself = new Yourself({
+      paths: P, dir: app.getPath('userData'), log,
+      name: () => probe?.identity?.names?.[0] ?? null,
+      picked: () => ({ provider: YOUR_MODEL, model: store.state.ask.models[YOUR_MODEL] || PROVIDER[YOUR_MODEL].models[0] || '' }),
+      complete: async (system, user, signal, parts) => {
+        if (aiOff()) throw new Error('AI is off. Turn it on in AI Settings to get a reply.');
+        if (!retentionOk(store.state.ask, YOUR_MODEL)) throw new Error('Confirm the provider’s data settings before continuing.');
+        return ask.complete(user, 5 * 60_000, { system, signal, parts, provider: YOUR_MODEL });
+      },
+      send: (ch, payload) => win && !win.isDestroyed() && win.webContents.send(ch, payload),
     });
     const fresh = refreshServices(store.state.services, directory());
     if (fresh) store.update((s) => (s.services = fresh));

@@ -98,6 +98,7 @@ def main():
         tables = {r[0] for r in con.execute("select name from sqlite_master where type = 'table'")}
         if "Z_PRIMARYKEY" not in tables:  # made, never written to
             w.notes["empty"] = 1
+            w.left_out("empty_file", "MapsSync_0.0.1")
             return
         ents = {r["Z_ENT"]: r["Z_NAME"] for r in con.execute("select Z_ENT, Z_NAME from Z_PRIMARYKEY")}
         has = lambda t, *cs: t in tables and set(cs) <= columns(con, t)  # noqa: E731
@@ -117,6 +118,7 @@ def main():
                 if ts and (ts[:19], query) in on_phone:
                     w.skip(f"recent:{r['Z_PK']}")
                     w.notes["in_the_iphone_backup"] = w.notes.get("in_the_iphone_backup", 0) + 1
+                    w.left_out("same_as_another", "ZHISTORYITEM", detail="already brought in from the iPhone backup's Maps", tally=True)
                     continue
                 coords = {"lat": r["ZLATITUDE"], "lon": r["ZLONGITUDE"]} if r["ZLATITUDE"] or r["ZLONGITUDE"] else {}
                 meta = {"entity": entity, **coords}
@@ -150,6 +152,7 @@ def main():
                 name = r["ZMAPITEMNAME"] or label
                 if not (name or r["ZMAPITEMADDRESS"] or r["ZLATITUDE"] or r["ZLONGITUDE"]):  # a slot never filled in
                     w.notes["empty_favorites"] = w.notes.get("empty_favorites", 0) + 1
+                    w.left_out("empty_favorite_slot", "ZFAVORITEITEM", tally=True)
                     continue
                 what = place(name, r["ZMAPITEMADDRESS"], r["ZMAPITEMCATEGORY"]) or "a place"
                 w.add(id=f"favorite:{r['Z_PK']}", kind="place", ts=from_apple(r["ZCREATETIME"]), author="me", is_me=True,

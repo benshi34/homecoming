@@ -27,7 +27,7 @@ import traceback
 
 import ileapp
 import iphone_backup
-from common import NORM
+from common import NORM, LeftOut
 
 # Our parsers (module, what it reads from the mirror). Order matters: contacts first, the name resolver reads them.
 PARSERS = [
@@ -92,6 +92,9 @@ def main(argv=None):
                 failed.append(name)
                 traceback.print_exc()
     importlib.import_module("build_index").main()
+    with LeftOut("iphone") as left:  # the parts of the phone that weren't read this time: what they read before stays
+        for name in failed:
+            left.add("part_of_the_phone_not_read", PLAIN.get(name, name), detail=f"{name}.py failed: see the log")
     if failed:
         print("FAILED:", ", ".join(failed))
         sys.exit(f"The backup was read, except {', '.join(PLAIN.get(n, n) for n in failed)}: what was read is in your "

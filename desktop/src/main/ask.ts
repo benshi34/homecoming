@@ -9,8 +9,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { addEvent, answerOf, explainError, followupPrompt, isLocalAddress, PROVIDER, streams, titleOf, type AskConversation, type AskEvent, type AskProvider,
-  type AskSettings, type AskSummary, type AskTurn, type LocalStatus, type SignIn } from '../shared/ask.ts';
+import { addEvent, answerOf, explainError, followupPrompt, isLocalAddress, keyCompany, PROVIDER, streams, titleOf, type AskConversation, type AskEvent,
+  type AskProvider, type AskSettings, type AskSummary, type AskTurn, type KeyKind, type LocalStatus, type SignIn } from '../shared/ask.ts';
 import { lineSplitter } from './bridge.ts';
 import { NO_HOOKS, runDir, runRoot } from './run_dirs.ts';
 import { childEnv, type Paths } from './paths.ts';
@@ -41,6 +41,12 @@ interface Run {
   question: string;
   history: AskTurn[];
   tools: boolean; // false: text in, text out (making sense of a download), with no lookups and no instructions
+  // Text in, text out as someone else: these instructions in place of the agent's own, and nothing it can run (Text
+  // Yourself: the model answers as you, so "you are a coding agent" can't be what it's told first).
+  system?: string;
+  // The question in parts that join to it (Text Yourself: cut where each round of lookups began). Claude Code sends them as
+  // one block apiece, so the API's prompt cache has the earlier rounds; the text is the same. Every other agent, whole.
+  parts?: string[];
 }
 
 const CLIP = 4000; // characters of a tool result kept in the saved conversation
@@ -108,6 +114,7 @@ export class Ask {
 
   constructor(host: AskHost) {
     this.host = host;
+    this.forgetRetiredKeys();
   }
 
   private get toolsPath() {
@@ -384,8 +391,12 @@ export class Ask {
 
   // Text in, text out, with the agent, sign-in and model Ask uses, and none of its tools: for making sense of a
   // download. Errors come back in plain words (Error.message), with the agent's own under detail.
-  async complete(prompt: string, timeoutMs = 300_000): Promise<string> {
-    const s = this.host.settings();
+  // opts.system: instructions of its own, in place of the agent's (see Run.system). opts.signal: stops it. opts.parts:
+  // the prompt in parts (see Run.parts).
+  // provider: another than the one picked (Text Yourself's, your model), signed in as set up for it.
+  async complete(prompt: string, timeoutMs = 300_000, opts: { system?: string; signal?: AbortSignal; parts?: string[]; provider?: AskProvider } = {}): Promise<string> {
+    const picked = this.host.settings();
+    const s = opts.provider ? { ...picked, provider: opts.provider } : picked;
     const model = s.models[s.provider] || PROVIDER[s.provider].models[0] || '';
     const ctl = new AbortController();
     let late = false;
@@ -394,10 +405,14 @@ export class Ask {
       ctl.abort();
     }, timeoutMs);
     this.completing.add(ctl);
-    const turn: AskTurn = { question: prompt, provider: s.provider, model, startedAt: new Date().toISOString(), events: [], answer: '' };
-    const run: Run = { turn, emit: (e) => addEvent(turn, e), signal: ctl.signal, model, question: prompt, history: [], tools: false };
+    const stop = () => ctl.abort();
+    if (opts.signal?.aborted) stop();
+    opts.signal?.addEventListener('abort', stop, { once: true });
+    let turn: AskTurn = { question: prompt, provider: s.provider, model, startedAt: '', events: [], answer: '' };
     try {
-      await this.runWith(s, run);
+      turn = { question: prompt, provider: s.provider, model, startedAt: new Date().toISOString(), events: [], answer: '' };
+      const t = turn;
+      await this.runWith(s, { turn: t, emit: (e) => addEvent(t, e), signal: ctl.signal, model, question: prompt, history: [], tools: false, system: opts.system, parts: opts.parts });
     } catch (e) {
       const raw = (e as Error).message;
       const x = explainError(s.provider, raw, { localUrl: s.localUrl, localServer: s.localServer, model });
@@ -405,7 +420,9 @@ export class Ask {
     } finally {
       clearTimeout(timer);
       this.completing.delete(ctl);
+      opts.signal?.removeEventListener('abort', stop);
     }
+    if (opts.signal?.aborted) throw new Error('Stopped.');
     if (late) throw new Error(`${PROVIDER[s.provider].name} took longer than ${Math.round(timeoutMs / 60_000)} minutes, so it was stopped.`);
     if (ctl.signal.aborted) throw new Error('Stopped: AI was turned off.');
     const text = turn.answer || answerOf(turn.events);
@@ -427,11 +444,11 @@ export class Ask {
     }
   }
 
-  hasKey(kind: 'anthropic' | 'openai'): boolean {
+  hasKey(kind: KeyKind): boolean {
     return !!this.keys()[kind] || !!process.env[`UMP_ASK_${kind.toUpperCase()}_KEY`];
   }
 
-  setKey(kind: 'anthropic' | 'openai', key: string | null) {
+  setKey(kind: KeyKind, key: string | null) {
     const k = this.keys();
     if (!key) delete k[kind];
     else {
@@ -443,11 +460,24 @@ export class Ask {
     fs.chmodSync(this.keysFile(), 0o600); // the mode above applies only to a new file
   }
 
-  private key(kind: 'anthropic' | 'openai'): string {
+  // A key for an AI that's no longer offered (Tinker's, until 2026-12-11) isn't kept.
+  private forgetRetiredKeys() {
+    const k = this.keys();
+    const gone = Object.keys(k).filter((x) => x !== 'anthropic' && x !== 'openai');
+    if (!gone.length) return;
+    for (const x of gone) delete k[x];
+    try {
+      fs.writeFileSync(this.keysFile(), JSON.stringify(k), { mode: 0o600 });
+    } catch (e) {
+      this.host.log(`Couldn't forget an old key: ${(e as Error).message}`);
+    }
+  }
+
+  private key(kind: KeyKind): string {
     const env = process.env[`UMP_ASK_${kind.toUpperCase()}_KEY`]; // tests
     if (env) return env;
     const k = this.keys()[kind];
-    if (!k) throw new Error(`Add your ${kind === 'anthropic' ? 'Anthropic' : 'OpenAI'} API key first.`);
+    if (!k) throw new Error(`Add your ${keyCompany(kind)} API key first.`);
     return this.host.crypt.decrypt(Buffer.from(k, 'base64'));
   }
 
@@ -665,27 +695,34 @@ export class Ask {
     }
   }
 
-  // Claude Code: signed in with your claude.ai account, or (bare) with an Anthropic API key and nothing else of yours:
-  // no claude.ai login, hooks, plugins or CLAUDE.md.
+  // Claude Code: signed in with your claude.ai account, or (bare) with an Anthropic API key and nothing else of
+  // yours: no claude.ai login, hooks, plugins or CLAUDE.md.
   private async claudeCode(run: Run, s: AskSettings) {
     const bin = findClaude(this.host.paths.home);
     if (!bin) throw new Error('Claude Code isn\'t on this Mac. Install it, or pick another way to answer.');
     const withKey = s.provider === 'anthropic';
     // Only the model calls leave this Mac: no telemetry or error reports.
     const env: Record<string, string> = { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', ...(withKey ? { ANTHROPIC_API_KEY: this.key('anthropic') } : {}) };
-    if (withKey && process.env.UMP_ANTHROPIC_URL) env.ANTHROPIC_BASE_URL = process.env.UMP_ANTHROPIC_URL; // tests
+    if (s.provider === 'anthropic' && process.env.UMP_ANTHROPIC_URL) env.ANTHROPIC_BASE_URL = process.env.UMP_ANTHROPIC_URL; // tests
     const instructions = run.tools ? await this.instructions() : null;
     // What it said went wrong, if it did (a result marked as an error): never taken for the answer.
     let failed: string | null = null;
+    // The question in its parts, a text block apiece (Run.parts): the request is the same text, cut where the rounds
+    // began, and the API's cache has each round's beginning.
+    const blocks = run.parts?.length && !run.history.length && run.parts.join('') === run.question ? run.parts : null;
+    const input = blocks ? `${JSON.stringify({ type: 'user', message: { role: 'user', content: blocks.map((text) => ({ type: 'text', text })) } })}\n`
+      : followupPrompt(run.question, run.history);
     await this.withRunDir(run, async (dir, box) => {
       const mcp = { command: this.host.paths.python, args: [this.toolsPath, 'mcp', '--box', box] };
       // think: its thinking, summarized, to show as it works (the API leaves it out unless asked).
       const args = (think: boolean) => [...(withKey ? ['--bare'] : []), '-p', '--model', run.model, '--output-format', 'stream-json', '--verbose',
-        '--include-partial-messages', '--no-session-persistence', '--strict-mcp-config', ...(instructions !== null ? ['--max-turns', '40'] : []),
+        '--include-partial-messages', '--no-session-persistence', '--strict-mcp-config', ...(blocks ? ['--input-format', 'stream-json'] : []),
+        ...(instructions !== null ? ['--max-turns', '40'] : []),
         ...(instructions !== null ? ['--mcp-config', JSON.stringify({ mcpServers: { corpus: mcp } })] : []),
         '--setting-sources', 'project', '--tools', '', '--permission-mode', 'dontAsk', ...(think ? ['--thinking-display=summarized'] : []),
         '--settings', JSON.stringify({ ...NO_HOOKS, ...(instructions !== null ? { permissions: { allow: ['mcp__corpus'] } } : {}) }),
-        ...(instructions !== null ? ['--append-system-prompt', instructions] : [])];
+        ...(instructions !== null ? ['--append-system-prompt', instructions] : []),
+        ...(run.system !== undefined ? ['--system-prompt', run.system] : [])];
       let streamed = false;
       let thought = false;
       const onLine = (ev: Record<string, unknown>): void | 'stop' => {
@@ -726,7 +763,7 @@ export class Ask {
       };
       // Its own tools are off and the sandbox makes sure: the data is reachable only through the corpus tools.
       const go = (think: boolean) => this.agent('Claude Code', '/usr/bin/sandbox-exec', ['-p', agentProfile(this.host.paths, this.host.dir, dir), bin, ...args(think)],
-        followupPrompt(run.question, run.history), run, onLine, dir, env);
+        input, run, onLine, dir, env);
       // Its thinking is shown in Ask only. A Claude Code from before it could be asked for says so at once: asked again without.
       const think = instructions !== null && !this.thinkless.has(bin);
       try {
@@ -799,10 +836,20 @@ export class Ask {
       // config, which these runs don't read otherwise).
       const shown = s.provider === 'codex' && (!run.model || run.model === 'default') ? codexModels(this.host.paths.home)?.[0] : undefined;
       const model = run.model && run.model !== 'default' ? run.model : shown && shown !== 'default' ? shown : '';
+      // Answering as someone else (Run.system): the instructions replace Codex's own, nothing about its workspace is
+      // added to them, and the features that give it tools are off, as the evaluations call it (training/facts.py).
+      const own: string[] = [];
+      if (run.system !== undefined) {
+        fs.writeFileSync(path.join(dir, 'system.txt'), run.system, { mode: 0o600 });
+        own.push('-c', `model_instructions_file=${toml(path.join(dir, 'system.txt'))}`, '-c', `model_reasoning_effort=${toml(OWN_EFFORT)}`,
+          ...['include_permissions_instructions', 'include_apps_instructions', 'include_collaboration_mode_instructions', 'include_environment_context', 'skills.include_instructions']
+            .flatMap((k) => ['-c', `${k}=false`]),
+          ...CODEX_TOOLS_OFF.flatMap((f) => ['-c', `features.${f}=false`]));
+      }
       const args = ['--ask-for-approval', 'never', 'exec', '--json', '--ephemeral', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules',
         '--color', 'never', ...how, '-c', 'analytics.enabled=false', '-c', 'web_search="disabled"', '-c', 'shell_environment_policy.inherit="none"', '-c', 'project_doc_max_bytes=0',
         '-c', 'features.multi_agent=false', '-c', 'features.apps=false', ...codexPermissions(this.host.paths, this.toolsPath),
-        ...(instructions !== null ? ['-c', `developer_instructions=${toml(instructions)}`] : []),
+        ...(instructions !== null ? ['-c', `developer_instructions=${toml(instructions)}`] : []), ...own,
         ...(model ? ['--model', model] : []), '-'];
       const answer: string[] = [];
       const going = this.agent('Codex', bin, args, followupPrompt(run.question, run.history), run, (ev) => {
@@ -839,6 +886,13 @@ export class Ask {
     if (failed) throw new Error([failed, ...said].join('\n'));
   }
 }
+
+// Codex's features that add tools or instructions of its own to a call: off when it answers as someone else (the list
+// training/facts.py turns off for the evaluations). And how hard it thinks then: as the evaluations ran.
+const CODEX_TOOLS_OFF = ['shell_tool', 'unified_exec', 'plugins', 'multi_agent_v2', 'collaboration_modes', 'image_generation', 'browser_use', 'browser_use_external',
+  'computer_use', 'in_app_browser', 'view_image', 'goals', 'sleep_tool', 'skill_search', 'tool_suggest', 'hooks', 'shell_snapshot', 'workspace_dependencies',
+  'code_mode_host', 'remote_plugin'];
+const OWN_EFFORT = 'medium';
 
 const CODEX_TOOLS = `# How to run the tools here
 

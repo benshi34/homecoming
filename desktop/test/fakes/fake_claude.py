@@ -7,7 +7,11 @@ thinking, streamed as Claude Code does: its words only when asked for with --thi
 leaves them out otherwise) or {"sleep": seconds}. With no --mcp-config (text in, text out) there are no tools.
 {"error": text, "exit": n} fails as Claude Code does when it isn't signed in (the error as its last message and as an
 error result); {"crash": true} dies with a traceback; {"old": true} is a Claude Code from before --thinking-display.
-$FAKE_CLAUDE_LOG gets the arguments, the prompt, and which sign-in variables it was given (never their values)."""
+$FAKE_CLAUDE_LOG gets the arguments, the prompt, and which sign-in variables it was given (never their values).
+"when": [{"has": text, "answer": text}] answers by what it was given: the first whose text is in its instructions
+(--system-prompt) or its prompt, else "answer" (Text Yourself asks several times for one reply). $FAKE_CALLS gets a
+line for every call: who, its instructions, its prompt, the prompt's blocks (with --input-format stream-json) and its
+arguments."""
 
 import json
 import os
@@ -48,6 +52,12 @@ if args[:2] == ["auth", "status"]:
                      else {"loggedIn": False, "authMethod": "none"}))
     sys.exit(0 if signed_in else 1)
 prompt = sys.stdin.read()
+# With --input-format stream-json (Text Yourself's rounds, a text block apiece), a user message on a line: the prompt is
+# its blocks' text, joined, as the API reads it.
+blocks = None
+if "--input-format" in args and args[args.index("--input-format") + 1] == "stream-json":
+    blocks = [b["text"] for line in prompt.splitlines() if line.strip() for b in json.loads(line)["message"]["content"] if b.get("type") == "text"]
+    prompt = "".join(blocks)
 if os.environ.get("FAKE_CLAUDE_PLAN"):
     plan = json.load(open(os.environ["FAKE_CLAUDE_PLAN"]))
 else:
@@ -55,7 +65,17 @@ else:
 log = os.environ.get("FAKE_CLAUDE_LOG")
 if log:
     with open(log, "w") as f:
-        json.dump({"args": args, "prompt": prompt, "env": sorted(k for k in os.environ if k.startswith(("ANTHROPIC", "CLAUDE", "CODEX", "OPENAI")))}, f)
+        json.dump({"args": args, "prompt": prompt, "blocks": blocks, "env": sorted(k for k in os.environ if k.startswith(("ANTHROPIC", "CLAUDE", "CODEX", "OPENAI"))),
+                   # where its model calls would go, and how (the tests' keys are made up)
+                   "values": {k: os.environ[k] for k in ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "CLAUDE_CODE_EFFORT_LEVEL") if k in os.environ}}, f)
+system = args[args.index("--system-prompt") + 1] if "--system-prompt" in args else ""
+for rule in plan.get("when", []):
+    if rule["has"] in system + "\n" + prompt:
+        plan = {**plan, "answer": rule["answer"]}
+        break
+if os.environ.get("FAKE_CALLS"):
+    with open(os.environ["FAKE_CALLS"], "a") as f:
+        f.write(json.dumps({"who": "claude", "system": system, "prompt": prompt, "blocks": blocks, "args": args}) + "\n")
 # An older Claude Code stops at an option it doesn't know, before anything else.
 if plan.get("old") and any(a.startswith("--thinking-display") for a in args):
     print(f"error: unknown option '{next(a for a in args if a.startswith('--thinking-display'))}'", file=sys.stderr)

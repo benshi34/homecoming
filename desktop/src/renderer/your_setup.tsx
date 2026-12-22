@@ -41,7 +41,7 @@ export function YourSetupPage({ snap, toolbar, onSource, editing, onEdited }: { 
       <div className="scroll">
         <div className="ai-page">
           <div className="ai-hero"><GlyphTile glyph="laptop" color="gray" size={40} /><h2>Your Setup</h2>
-            <p>Who you are, and what's on this Mac that Homecoming uses: your iPhone, your browsers, Mail and your files. Change anything that's wrong; the rest stays as found.</p></div>
+            <p>What Homecoming found about you and this Mac. Fix anything that's wrong.</p></div>
           <You snap={snap} editing={editing} onEdited={onEdited} />
           <Phone snap={snap} />
           <Browsers snap={snap} />
@@ -188,8 +188,7 @@ function Files({ snap }: { snap: Snapshot }) {
 function Email({ snap, onSource }: { snap: Snapshot; onSource: (id: string) => void }) {
   const accounts = snap.setup.mail.accounts;
   return (
-    <Group title="Email" testId="setup-email"
-      footer="Looking in Mail for &quot;your data is ready&quot; is in General; the inboxes Claude may look in, in AI Settings.">
+    <Group title="Email" testId="setup-email">
       <GroupRow icon={<GlyphTile glyph="envelope" color="blue" />} title="Mail on this Mac" testId="setup-mail" onClick={() => onSource('apple_mail')}
         subtitle={accounts.length ? `${accounts.join(', ')}: read into your library` : 'No accounts in Mail. Add one in System Settings → Internet Accounts to have it read.'} />
     </Group>

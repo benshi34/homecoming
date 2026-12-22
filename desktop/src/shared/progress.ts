@@ -2,7 +2,7 @@
 // derived from the per-source views, so they move as soon as anything changes. Pure, for the tests.
 
 import { BY_ID, CATALOG, isAccount } from './catalog.ts';
-import type { FoundService, SourceView } from './types.ts';
+import type { Discovery, FoundService, SourceView } from './types.ts';
 
 const HOUR = 3600_000;
 
@@ -96,7 +96,7 @@ export function progress(views: SourceView[], now: Date): Progress {
 
 // ---------------------------------------------------------------- Setup Assistant
 
-export type StepKind = 'welcome' | 'identity' | 'access' | 'library' | 'keep' | 'mac' | 'iphone' | 'accounts' | 'notifications' | 'ai' | 'exports' | 'export' | 'done' | 'added';
+export type StepKind = 'welcome' | 'identity' | 'access' | 'library' | 'keep' | 'iphone' | 'accounts' | 'notifications' | 'ai' | 'exports' | 'export' | 'done' | 'added';
 
 export interface Step {
   id: string;
@@ -159,9 +159,16 @@ export function recommended(found: FoundService[], n = RECOMMENDED): FoundServic
   return [...found].sort((a, b) => weight(b) - weight(a) || Number(!!b.export?.url) - Number(!!a.export?.url) || a.name.localeCompare(b.name)).slice(0, n);
 }
 
-// The default answer to "which of these do you use?": every account that isn't optional or already skipped.
-export function defaultChosen(views: SourceView[]): string[] {
-  return accountChoices(views).filter((v) => !v.optional && v.section !== 'unavailable').map((v) => v.id);
+// Suggestions, not requests: the person confirms the list before anything is added. Plain marketing mail alone
+// isn't evidence of an account. Large optional exports stay off unless already started or explicitly added.
+export const accountEvidence = (f: FoundService) => !!(f.apps.length || f.automated || f.visits);
+export function defaultChosen(views: SourceView[], discovery?: Discovery | null): string[] {
+  const known = accountChoices(views).filter((v) => {
+    if (v.section === 'unavailable' || v.deferred) return false;
+    if (v.records > 0 || v.requestedAt || v.section === 'working' || BY_ID[v.id]?.custom) return true;
+    return !v.optional && (v.signIn?.state === 'in' || !!v.signIn?.elsewhere || discovery?.accounts?.[v.id]?.some(accountEvidence));
+  }).map((v) => v.id);
+  return [...known, ...(discovery?.found ?? []).filter(accountEvidence).map((f) => `found:${f.slug}`)];
 }
 
 // An export is handled once it's asked for, collected or skipped (for now or for good).
@@ -188,8 +195,10 @@ export function assistantSteps(views: SourceView[], chosen?: string[], part: Par
     return [
       { id: 'welcome', kind: 'welcome', group: 'Welcome' },
       { id: 'access', kind: 'access', group: 'Access', sourceId: 'fda' },
-      { id: 'library', kind: 'library', group: 'Library' },
-      { id: 'mac', kind: 'mac', group: 'Mac' },
+      // Keep pending checks until their result is known, so resuming here cannot skip an unseen problem.
+      // A healthy library disappears automatically; collection needs no page of its own.
+      ...(views.some((v) => LIBRARY_SOURCES.includes(v.id) && (v.section === 'todo' || v.section === 'working' || v.needsYou))
+        ? [{ id: 'library', kind: 'library' as const, group: 'Library' }] : []),
       // Once this Mac is being read, so there's data to look at: recognizing yourself in a list beats remembering
       // every address.
       { id: 'identity', kind: 'identity', group: 'You', sourceId: 'identity' },
@@ -224,7 +233,11 @@ export function stepIndex(steps: Step[], id: string | undefined): number {
   if (i >= 0) return i;
   // None chosen, or one dropped; or a page that's gone (Outlook and other email, and Extras: export pages now).
   if (id === 'exports' || id.startsWith('export:') || id === 'mail' || id === 'extras') return Math.max(0, steps.findIndex((s) => s.id === 'keep'));
-  if (id === 'history') return Math.max(0, steps.findIndex((s) => s.id === 'library')); // the page before it was split
+  if (id === 'library' || id === 'mac' || id === 'history') {
+    // Resume older setups, or a library problem that has just been fixed, at the next decision.
+    const library = steps.findIndex((s) => s.id === 'library');
+    return library >= 0 && id !== 'mac' ? library : Math.max(0, steps.findIndex((s) => s.id === 'identity'));
+  }
   return 0;
 }
 

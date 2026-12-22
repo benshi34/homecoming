@@ -1,7 +1,8 @@
-import type { AskConversation, AskEvent, AskProvider, AskSettings, AskSummary } from '../shared/ask.ts';
+import type { AskConversation, AskEvent, AskProvider, AskSettings, AskSummary, KeyKind } from '../shared/ask.ts';
 import type { ExploreProgress } from '../shared/explore.ts';
 import type { AskView, DirectoryEntry, ExportPart, LibrarySizes, Onboarding, Settings, Snapshot } from '../shared/types.ts';
 import type { Release } from '../shared/version.ts';
+import type { YConversation, YFaceless, YIdea, YOpened, YPerson, YPortrait, YPortraits, YPush } from '../shared/yourself.ts';
 
 export interface Api {
   snapshot(): Promise<Snapshot>;
@@ -28,6 +29,8 @@ export interface Api {
   // away how an update ended.
   update(op: 'check' | 'start' | 'clear'): Promise<{ ok?: boolean; error?: string }>;
   onAsk(cb: (channel: 'ask-event' | 'ask-done', payload: AskPush) => void): () => void;
+  yourself: YourselfApi;
+  onYourself(cb: (channel: 'yourself-event' | 'yourself-done', payload: YPush) => void): () => void;
 }
 
 // Export Your Library (main.ts "library-export").
@@ -35,6 +38,25 @@ export interface LibraryExportApi {
   (op: 'sizes'): Promise<LibrarySizes | { error: string }>;
   (op: 'start', parts: ExportPart[]): Promise<{ ok?: boolean; canceled?: boolean; error?: string }>; // the save dialog first
   (op: 'stop' | 'clear' | 'reveal'): Promise<{ ok: boolean }>;
+}
+
+// Text Yourself (main.ts yourselfOp). A failed op answers { error }.
+type YFailed = { error: string; provider?: AskProvider };
+export interface YourselfApi {
+  (op: { op: 'versions' }): Promise<string[] | YFailed>;
+  (op: { op: 'people'; version: string }): Promise<YPerson[] | YFailed>;
+  (op: { op: 'open'; person: YPerson; version: string }): Promise<YOpened | YFailed>;
+  (op: { op: 'ideas'; person: YPerson; version: string }): Promise<YIdea[] | YFailed>; // what to text as them, for that you
+  (op: { op: 'status' }): Promise<{ state: 'ready' | 'stale' | 'missing' | 'no-library' } | YFailed>; // the lookup file: a quick look
+  (op: { op: 'prepare' }): Promise<{ ready: boolean } | YFailed>;
+  (op: { op: 'portraits'; versions: string[] }): Promise<YPortraits | YFailed>; // photos of you for each you, the one shown first
+  (op: { op: 'pictures'; photos: YPortrait[] }): Promise<Record<string, string> | YFailed>; // each as a square picture, by its row
+  (op: { op: 'faces'; people: YPerson[] }): Promise<Record<string, string> | YFailed>; // a picture of each person there is one of, by their id
+  (op: { op: 'faceless' }): Promise<YFaceless | YFailed>; // with no photo of you: why, and how to get one
+  (op: { op: 'in-photos'; name: string | null; versions: string[] }): Promise<YPortraits | YFailed>; // your face's name in Photos; the photos again
+  (op: { op: 'pick-portrait'; version: string; photo: string }): Promise<{ ok: true } | YFailed>; // photo: its id
+  (op: { op: 'send'; person: YPerson; version: string; text: string } | { op: 'simulate'; person: YPerson; version: string; topic: string; exchanges?: number } | { op: 'retry'; id: string }): Promise<{ conversation: YConversation; error?: undefined } | YFailed>;
+  (op: { op: 'stop' | 'reset'; id: string }): Promise<unknown>;
 }
 
 export type AskPush = { id: string; turn: number; event?: AskEvent; conversation?: AskConversation };
@@ -52,7 +74,7 @@ export interface AskApi {
   (op: { op: 'stop' | 'remove'; id: string }): Promise<unknown>;
   (op: { op: 'settings'; patch: Partial<AskSettings> }): Promise<AskSettings>;
   (op: { op: 'confirm-retention'; provider: AskProvider }): Promise<AskSettings>;
-  (op: { op: 'set-key'; kind: 'anthropic' | 'openai'; key: string | null }): Promise<{ ok?: boolean; error?: string }>;
+  (op: { op: 'set-key'; kind: KeyKind; key: string | null }): Promise<{ ok?: boolean; error?: string }>;
   (op: { op: 'models'; provider: AskProvider }): Promise<string[]>;
   (op: { op: 'record'; rowid: number }): Promise<AskRecord | null>;
   (op: { op: 'open-link'; url: string }): Promise<null>;

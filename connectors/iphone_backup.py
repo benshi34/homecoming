@@ -54,7 +54,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap, aes_key_unwrap
 
-from common import HOME, IPHONE as FILES, RAW, phone, read_json, write_atomic
+from common import HOME, IPHONE as FILES, RAW, LeftOut, phone, read_json, write_atomic
 
 BACKUPS = HOME / "Library/Application Support/MobileSync/Backup"
 OUT = RAW / "iphone"
@@ -334,26 +334,55 @@ def same_name(domain, rel):
     return unicodedata.normalize("NFC", f"{domain}/{rel}").casefold()
 
 
-def take_out(root, rewritten, fresh, listed, everything):
+def take_out(root, rewritten, fresh, listed, everything, left=None):
     """Files of the copy the backup doesn't have now, taken out: with everything, any of them (an encrypted backup has
     all the phone has); else only the -wal/-shm/-journal beside a database copied anew this time, which SQLite would
-    read as part of it. A log the backup has unchanged stays with it. Returns how many went."""
+    read as part of it. A log the backup has unchanged stays with it. Returns how many went. `left` (a LeftOut) records
+    them, a line for each domain."""
     gone = 0
+
+    def record(p, detail=None):
+        if left is None:
+            return
+        try:
+            size = p.stat().st_size
+        except OSError:
+            size = 0
+        left.add("no_longer_in_the_backup", p.relative_to(root).parts[0], detail=detail, tally=True, bytes=size)
     if everything:
         for dirpath, _, names in os.walk(root):
             for name in names:
                 p = Path(dirpath, name)
                 domain, *rest = p.relative_to(root).parts
                 if not rest or same_name(domain, "/".join(rest)) not in listed:
+                    record(p)
                     p.unlink(missing_ok=True)
                     gone += 1
     for dest in rewritten:
         for suffix in SIDECARS:
             side = dest.with_name(dest.name + suffix)
             if side not in fresh and side.exists():
+                record(side, "an old database log beside a database copied anew")
                 side.unlink()
                 gone += 1
     return gone
+
+
+def other_backups(chosen):
+    """The other backups in the backups folder, which aren't read (an older one, another device's, one unfinished):
+    (folder name, why in a few words)."""
+    try:
+        folders = sorted(d for d in BACKUPS.iterdir() if d.is_dir() and d.resolve() != Path(chosen).resolve())
+    except OSError:
+        return []
+    out = []
+    for d in folders:
+        try:
+            why = "not finished, damaged or too old to read" if problem(d) else "an older backup, or another device's"
+        except OSError:
+            why = "couldn't be looked at"
+        out.append((d.name, why))
+    return out
 
 
 def main(argv=None, password=None):
@@ -396,57 +425,77 @@ def main(argv=None, password=None):
         print(f"A different device from last time ({before.get('device')}): copying this one from the start")
         shutil.rmtree(FILES, ignore_errors=True)
         state = {}
-    t, done, skipped, failed, written = time.time(), 0, 0, list(bk.unreadable), 0
-    rewritten, fresh = set(), set()  # mirror paths copied anew this time; those plus the ones unchanged
-    for file_id, domain, rel, n, mtime, key in rows:
-        if domain in NEVER or NEVER_FILES.search(rel) or (not a.all and domain == DERIVED[0] and rel.startswith(DERIVED[1])):
-            continue
-        if not safe_rel(rel) or not safe_rel(domain):
-            failed.append((domain, rel, "unsafe path"))
-            continue
-        dest = phone(domain, rel)
-        stored = (bk.dir / file_id[:2] / file_id).stat().st_size if (bk.dir / file_id[:2] / file_id).exists() else -1
-        if dest.exists() and state.get(file_id) == [stored, int(mtime)]:
-            skipped += 1
-            fresh.add(dest)
-            continue
-        try:
-            bk.extract(file_id, key, n, dest)
-            os.utime(dest, (mtime, mtime))
-            state[file_id] = [stored, int(mtime)]
-            done += 1
-            written += n
-            rewritten.add(dest)
-            fresh.add(dest)
-        except (OSError, KeyError, ValueError, InvalidUnwrap) as e:
-            if isinstance(e, OSError) and e.errno == errno.ENOSPC:
-                write_atomic(state_file, json.dumps(state))  # what's copied stays copied
-                sys.exit(f"The disk is full: {written / 1e9:.1f} GB of the backup copied. Free some space and read it again.")
-            failed.append((domain, rel, type(e).__name__))  # its copy from before, if any, stays
-        if done and done % 5000 == 0:
-            print(f"  {done:,} files, {written / 1e9:.1f} GB, {time.time() - t:.0f}s")
-    listed = {same_name(d, r) for d, r in bk.listed()} if bk.encrypted else set()
-    gone = take_out(FILES, rewritten, fresh, listed, everything=bk.encrypted)
-    if bk.encrypted:
-        ids = {f[0] for f in rows}
-        state = {k: v for k, v in state.items() if k in ids}
-    write_atomic(state_file, json.dumps(state))
-    print(f"Decrypted {done:,} files ({written / 1e9:.1f} GB), {skipped:,} unchanged, {len(failed)} failed "
-          f"in {time.time() - t:.0f}s → {FILES}")
-    if gone:
-        print(f"{gone:,} no longer in the backup, taken out of the copy")
-    if failed:
-        (OUT / "extract_failures.json").write_text(json.dumps(failed, indent=1))
-        print("Failures by reason:", dict(Counter(f[2] for f in failed)), "(listed in extract_failures.json)")
-    else:
-        (OUT / "extract_failures.json").unlink(missing_ok=True)
-    shutil.copy2(bk.dir / "Info.plist", OUT / "Info.plist")  # unencrypted device + installed-apps metadata
-    write_atomic(OUT / "backup.json", json.dumps({
-        "backup": bk.dir.name, "udid": this, "device": bk.info.get("Device Name"), "product": bk.info.get("Product Type"),
-        "ios": bk.info.get("Product Version"), "backed_up": str(bk.info.get("Last Backup Date")),
-        "encrypted": bk.encrypted, "decrypted_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "derivatives_included": a.all}, indent=1))
-
+    with LeftOut("iphone_backup") as left:  # every file of the backup that isn't copied, and why
+        for name, why in other_backups(bk.dir):
+            left.add("another_backup_not_read", name, detail=why)
+        if not bk.encrypted:
+            left.add("backup_not_encrypted", bk.dir.name,
+                     detail="Finder leaves Health, call history, Safari history and saved Wi-Fi networks out of it")
+        if before and (before.get("udid") or before.get("backup")) not in (this, bk.dir.name):
+            left.add("copy_of_another_device_removed", before.get("udid") or before.get("backup"))
+        for domain, rel, why in bk.unreadable:
+            left.add("could_not_be_read", f"{domain}/{rel}", detail=why)
+        t, done, skipped, failed, written, kept = time.time(), 0, 0, list(bk.unreadable), 0, 0
+        rewritten, fresh = set(), set()  # mirror paths copied anew this time; those plus the ones unchanged
+        for file_id, domain, rel, n, mtime, key in rows:
+            if domain in NEVER or NEVER_FILES.search(rel) or (not a.all and domain == DERIVED[0] and rel.startswith(DERIVED[1])):
+                if domain in NEVER:
+                    left.add("saved_passwords_never_copied", f"{domain}/{rel}", bytes=n)
+                elif NEVER_FILES.search(rel):
+                    left.add("saved_login_never_copied", f"{domain}/{rel}", bytes=n)
+                else:  # tens of thousands of thumbnails: a line for each folder of them
+                    left.add("photo_copies_not_copied", domain, detail=next(d for d in DERIVED[1] if rel.startswith(d)),
+                             tally=True, bytes=n)
+                continue
+            if not safe_rel(rel) or not safe_rel(domain):
+                failed.append((domain, rel, "unsafe path"))
+                left.add("unsafe_path", f"{domain}/{rel}", bytes=n)
+                continue
+            dest = phone(domain, rel)
+            stored = (bk.dir / file_id[:2] / file_id).stat().st_size if (bk.dir / file_id[:2] / file_id).exists() else -1
+            if dest.exists() and state.get(file_id) == [stored, int(mtime)]:
+                skipped += 1
+                kept += n
+                fresh.add(dest)
+                continue
+            try:
+                bk.extract(file_id, key, n, dest)
+                os.utime(dest, (mtime, mtime))
+                state[file_id] = [stored, int(mtime)]
+                done += 1
+                written += n
+                rewritten.add(dest)
+                fresh.add(dest)
+            except (OSError, KeyError, ValueError, InvalidUnwrap) as e:
+                if isinstance(e, OSError) and e.errno == errno.ENOSPC:
+                    write_atomic(state_file, json.dumps(state))  # what's copied stays copied
+                    sys.exit(f"The disk is full: {written / 1e9:.1f} GB of the backup copied. Free some space and read it again.")
+                failed.append((domain, rel, type(e).__name__))  # its copy from before, if any, stays
+                left.add("could_not_be_read", f"{domain}/{rel}", detail=type(e).__name__, bytes=n)
+            if done and done % 5000 == 0:
+                print(f"  {done:,} files, {written / 1e9:.1f} GB, {time.time() - t:.0f}s")
+        listed = {same_name(d, r) for d, r in bk.listed()} if bk.encrypted else set()
+        gone = take_out(FILES, rewritten, fresh, listed, everything=bk.encrypted, left=left)
+        if bk.encrypted:
+            ids = {f[0] for f in rows}
+            state = {k: v for k, v in state.items() if k in ids}
+        write_atomic(state_file, json.dumps(state))
+        print(f"Decrypted {done:,} files ({written / 1e9:.1f} GB), {skipped:,} unchanged, {len(failed)} failed "
+              f"in {time.time() - t:.0f}s → {FILES}")
+        if gone:
+            print(f"{gone:,} no longer in the backup, taken out of the copy")
+        if failed:
+            (OUT / "extract_failures.json").write_text(json.dumps(failed, indent=1))
+            print("Failures by reason:", dict(Counter(f[2] for f in failed)), "(listed in extract_failures.json)")
+        else:
+            (OUT / "extract_failures.json").unlink(missing_ok=True)
+        shutil.copy2(bk.dir / "Info.plist", OUT / "Info.plist")  # unencrypted device + installed-apps metadata
+        write_atomic(OUT / "backup.json", json.dumps({
+            "backup": bk.dir.name, "udid": this, "device": bk.info.get("Device Name"), "product": bk.info.get("Product Type"),
+            "ios": bk.info.get("Product Version"), "backed_up": str(bk.info.get("Last Backup Date")),
+            "encrypted": bk.encrypted, "decrypted_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "derivatives_included": a.all}, indent=1))
+        left.kept = {"files": done + skipped, "bytes": written + kept}
 
 if __name__ == "__main__":
     main()

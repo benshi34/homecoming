@@ -28,16 +28,16 @@ export function GeneralPage({ snap, toolbar, onAssistant, onExport, onWhatsNew, 
       <div className="scroll">
         <div className="ai-page">
           <div className="ai-hero"><GlyphTile glyph="gear" color="gray" size={40} /><h2>General</h2>
-            <p>How Homecoming works: reading this Mac, bringing your exports home, telling you what's happening, and your library. Who you are and what's on this Mac are in Your Setup; what AI does, in AI Settings.</p></div>
+            <p>How Homecoming runs day to day. Who you are is in <b>Your Setup</b>, and AI is in <b>AI Settings</b>.</p></div>
 
           <Group title="This Mac" footer="Screen Time, Chrome and the call log forget history, so Homecoming reads them every day. Each run keeps what it saw.">
             <GroupRow icon={<GlyphTile glyph="laptop" color="blue" />} title="Read this Mac every day" chevron={false} testId="general-daily"
               trailing={<Toggle checked={s.autoRefresh} onChange={(v) => set({ autoRefresh: v })} label="Read this Mac every day" testId="toggle-daily" />} />
-            <GroupRow icon={<GlyphTile glyph="reload" color="blue" />} title="Read this Mac now" chevron={false} subtitle="Every source on this Mac, read again now."
+            <GroupRow icon={<GlyphTile glyph="reload" color="blue" />} title="Read this Mac now" chevron={false}
               trailing={<Button size="small" onClick={() => void api.action('*', 'run-all-mac')} disabled={locked} title={locked ? READ_ONLY_NOTE : undefined} testAction="run-all-mac">Read Now</Button>} />
           </Group>
 
-          <Group title="Exports coming home" footer="While an export is on its way, Homecoming looks for the file, and for the service's &quot;your data is ready&quot; email and notification. It reads a private copy of each, kept on this Mac; nothing else from them goes into your library. Turning one off removes its copy.">
+          <Group title="Exports coming home" footer="It reads only the export and the &quot;your data is ready&quot; message.">
             <GroupRow icon={<GlyphTile glyph="tray" color="indigo" />} title="Watch Downloads for exports" chevron={false} testId="general-watch"
               subtitle={s.watchDownloads ? 'An export you asked for is imported as it lands in Downloads. Any other waits on its page for you to say yes.'
                 : 'Off: add each download on its page. What Claude downloads for you is still read.'}
@@ -50,7 +50,7 @@ export function GeneralPage({ snap, toolbar, onAssistant, onExport, onWhatsNew, 
               trailing={<Toggle checked={su.mail.notifications} onChange={(v) => set({ notificationChecks: v })} label="Look in notifications" testId="toggle-notification-checks" />} />
           </Group>
 
-          <Group title="Notifications" testId="settings-notifications" footer="How Homecoming tells you an export is ready, one came home, or Claude needs you.">
+          <Group title="Notifications" testId="settings-notifications">
             <NotificationsRow snap={snap} />
           </Group>
 
@@ -60,7 +60,7 @@ export function GeneralPage({ snap, toolbar, onAssistant, onExport, onWhatsNew, 
               trailing={<Toggle checked={!!s.background} onChange={(v) => set({ background: v })} label="Keep working when closed" testId="toggle-background" />} />
             {/* Only the installed app can: one run from Terminal would add Electron itself, so it says so instead. */}
             <GroupRow icon={<GlyphTile glyph="play" color="gray" />} title="Open at login" chevron={false}
-              subtitle={snap.packaged === false ? 'Only the installed app opens at login (npm run install-app). Run from Terminal, open it yourself.'
+              subtitle={snap.packaged === false ? 'Only the installed app opens at login.'
                 : s.background ? 'Starts in the menu bar when you log in.' : 'Opens Homecoming when you log in.'}
               trailing={snap.packaged === false ? <span className="tag">Installed app only</span>
                 : <Toggle checked={!!s.openAtLogin} onChange={(v) => set({ openAtLogin: v })} label="Open at login" testId="toggle-login" />} />
@@ -74,7 +74,7 @@ export function GeneralPage({ snap, toolbar, onAssistant, onExport, onWhatsNew, 
           </Group>
 
           <Group>
-            <GroupRow icon={<GlyphTile glyph="signpost" color="blue" />} title="Setup Assistant" subtitle="Go through setting up again, step by step." onClick={onAssistant} testId="general-assistant" />
+            <GroupRow icon={<GlyphTile glyph="signpost" color="blue" />} title="Setup Assistant" onClick={onAssistant} testId="general-assistant" />
           </Group>
 
           {snap.build && (
@@ -96,7 +96,7 @@ function Updates({ snap, onUpdate }: { snap: Snapshot; onUpdate: () => void }) {
   const when = u.checking ? 'Looking now…' : u.checkedAt ? `Last looked ${ago(u.checkedAt, new Date())}.` : 'Not looked yet.';
   return (
     <Group title="Updates" testId="general-updates"
-      footer="It fetches one public file, Homecoming's list of versions (CHANGELOG.md on github.com/benshi34/homecoming). GitHub sees that this Mac asked, from its internet address, and nothing about you or your library. Nothing is installed until you click Update.">
+      footer="Checks GitHub for a new version. GitHub sees only that this Mac asked. Nothing installs until you click Update.">
       <GroupRow icon={<GlyphTile glyph="sync" color="blue" />} title="Look for updates every day" chevron={false}
         subtitle={off ? 'Not in the demo or read-only mode.' : 'Homecoming tells you when there\'s a newer version, and what\'s new in it.'}
         trailing={<Toggle checked={u.checks} onChange={(v) => set({ updateChecks: v })} label="Look for updates every day" testId="toggle-updates" />} />

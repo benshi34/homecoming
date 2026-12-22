@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('api', {
   icons: () => ipcRenderer.invoke('icons'),
   onboarding: (patch: unknown) => ipcRenderer.invoke('onboarding', patch),
   ask: (op: unknown) => ipcRenderer.invoke('ask', op),
+  yourself: (op: unknown) => ipcRenderer.invoke('yourself', op),
   explore: (op: string, args?: unknown[]) => ipcRenderer.invoke('explore', { op, args }),
   exploreStatus: () => ipcRenderer.invoke('explore-status'),
   exploreFirst: (key: string) => ipcRenderer.invoke('explore-first', key),
@@ -39,6 +40,15 @@ contextBridge.exposeInMainWorld('api', {
   // The assistant's answers as they stream ("ask-event") and when each is done ("ask-done").
   onAsk: (cb: (channel: string, payload: unknown) => void) => {
     const hs = ['ask-event', 'ask-done'].map((ch) => {
+      const h = (_e: unknown, p: unknown) => cb(ch, p);
+      ipcRenderer.on(ch, h);
+      return [ch, h] as const;
+    });
+    return () => hs.forEach(([ch, h]) => ipcRenderer.removeListener(ch, h));
+  },
+  // Text Yourself: a reply as it's made ("yourself-event") and when it's done ("yourself-done").
+  onYourself: (cb: (channel: string, payload: unknown) => void) => {
+    const hs = ['yourself-event', 'yourself-done'].map((ch) => {
       const h = (_e: unknown, p: unknown) => cb(ch, p);
       ipcRenderer.on(ch, h);
       return [ch, h] as const;

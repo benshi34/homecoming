@@ -4,7 +4,9 @@ Codex's shell would) and prints Codex's JSON events. The plan is JSON {"steps": 
 $FAKE_CODEX_PLAN (or $FAKE_CODEX_SCRIPT and $FAKE_CODEX_ANSWER). A step is {"tool", "input"}, {"shell": command},
 {"think": text} (a summary of its reasoning, as a whole item) or {"sleep": seconds}. {"fail": message, "reconnects": n} fails as Codex does when its sign-in has expired (reconnecting
 first, then a failed turn). Its own permission profile isn't applied here. $FAKE_CODEX_LOG gets the arguments, the prompt, the
-working folder and which sign-in variables it was given (never their values)."""
+working folder and which sign-in variables it was given (never their values). "when": [{"has": text, "answer": text}]
+answers by what it was given: the first whose text is in its instructions (model_instructions_file) or its prompt, else
+"answer". $FAKE_CALLS gets a line for every call: who, its instructions, its prompt and its arguments."""
 
 import json
 import os
@@ -36,6 +38,15 @@ if log:
         json.dump({"args": args, "prompt": prompt, "cwd": os.getcwd(), "codex_home": os.environ.get("CODEX_HOME"),
                    "oss_base_url": os.environ.get("CODEX_OSS_BASE_URL"),
                    "env": sorted(k for k in os.environ if k.startswith(("ANTHROPIC", "CLAUDE", "CODEX", "OPENAI")))}, f)
+
+system = next((open(json.loads(a.split("=", 1)[1])).read() for a in args if a.startswith("model_instructions_file=")), "")
+for rule in plan.get("when", []):
+    if rule["has"] in system + "\n" + prompt:
+        plan = {**plan, "answer": rule["answer"]}
+        break
+if os.environ.get("FAKE_CALLS"):
+    with open(os.environ["FAKE_CALLS"], "a") as f:
+        f.write(json.dumps({"who": "codex", "system": system, "prompt": prompt, "args": args}) + "\n")
 
 
 def out(o):

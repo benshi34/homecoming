@@ -1,5 +1,5 @@
 """Photos library metadata: when and where each photo/video was taken, who is in it (named
-faces), and Apple's on-device labels (scenes, places, businesses, events, text in the image).
+faces, and where in the picture each is), and Apple's on-device labels (scenes, places, businesses, events, text in the image).
 Each record links the best image of it already on disk in meta.files (no copies): the library's own previews
 (resources/derivatives/<X>/<UUID>_1_105_c.jpeg ~1-2k px, else masters/<X>/<UUID>_4_5005_c.jpeg thumbnails, else
 the original when it's downloaded), so a model can look at the photo; with iCloud "Optimize Mac Storage" most
@@ -10,6 +10,7 @@ shared albums (yours there are copies of photos already in your library), photos
 You from Messages, and what others added to an iCloud Shared Library. What you added to a Shared Library is yours."""
 
 import collections
+import math
 import plistlib
 import sqlite3
 import uuid
@@ -22,7 +23,10 @@ DB = LIBRARY / "database"
 AVENUE = ("Local SQLite, read in place (Photos.sqlite is multi-GB, so no snapshot): "
           "Photos libraries in ~/Pictures and the configured system library (UMP_PHOTOS_LIBRARY to select one): "
           "database/Photos.sqlite for dates, GPS, named faces "
-          "(ZDETECTEDFACE -> ZPERSON), moments, captions, albums; database/search/psi.sqlite for Apple's "
+          "(ZDETECTEDFACE -> ZPERSON; where each face is, ZCENTERX/ZCENTERY from the picture's bottom left as it's "
+          "displayed and ZSIZE as a share of its longer side, kept in meta.faces from the top left, with how far the face "
+          "is turned from upright, ZROLL, in degrees, and how clearly Photos says it shows, ZQUALITY, 0 to 1; meta.face_count is "
+          "every face Photos found, named or not), moments, captions, albums; database/search/psi.sqlite for Apple's "
           "on-device labels (groups.category codes: 1-14 place hierarchy, 1500s scenes, 1700 businesses, "
           "1203 OCR text, 1600/1800 events and concerts, 2300 camera model; ga maps group -> asset; asset "
           "uuid_0/uuid_1 are the UUID's two little-endian int64 halves). Needs Full Disk Access. "
@@ -39,11 +43,18 @@ SHARED_SCOPES = {1: "icloud_link", 2: "shared_album", 3: "shared_with_you"}
 PLACE_ORDER = (1700, 1520, 6, 5, 10, 12, 14)
 BUCKETS = {"scenes": {1500, 1510}, "events": {1600, 1601, 1611, 1800, 1402}, "text": {1203},
            "app": {2200}, "camera": {2300}, "type": {1903, 1905, 1907, 1908, 1909, 1910, 1912, 1914, 1915, 1919, 2800}}
+MAX_LABELS = 25  # of a photo's scenes, events or apps
+MAX_TEXTS = 60  # of the pieces of text Photos read in one image
+# What the readers below left out before any Writer was open, written to the left-out record once one is:
+# (reason, what, detail) -> rows. LABELS_LEFT is one library's search index; MADE_LEFT is Memories and titled days.
+LABELS_LEFT = collections.Counter()
+MADE_LEFT = collections.Counter()
 
 
 def index_labels():
     """asset UUID -> {bucket: [strings]} from the Photos search index; none while Photos hasn't built one."""
     labels = collections.defaultdict(lambda: collections.defaultdict(list))
+    LABELS_LEFT.clear()
     if not (DB / "search/psi.sqlite").exists():
         return labels
     try:
@@ -51,7 +62,8 @@ def index_labels():
         groups = {r[0]: (r[1], r[2]) for r in con.execute("select rowid, category, content_string from groups")}
         rows = con.execute("select rowid, uuid_0, uuid_1 from assets").fetchall()
         pairs = con.execute("select groupid, assetid from ga").fetchall()
-    except sqlite3.Error:  # an index of another shape, or one being rebuilt
+    except sqlite3.Error as e:  # an index of another shape, or one being rebuilt
+        LABELS_LEFT[("could_not_be_read", str(DB / "search/psi.sqlite"), f"Photos' labels for every photo: {type(e).__name__}")] = 0
         return labels
     assets = {}
     for rowid, a, b in rows:
@@ -69,6 +81,8 @@ def index_labels():
             for bucket, cats in BUCKETS.items():
                 if cat in cats:
                     labels[u][bucket].append(s)
+            if not any(cat in cats for cats in BUCKETS.values()):  # a kind of label that isn't written (dates, seasons, people, ...)
+                LABELS_LEFT[("label_kind_not_kept", "search/psi.sqlite", f"category {cat}")] += 1
     return labels
 
 
@@ -168,6 +182,9 @@ def memories(con):
     cols = table_columns(con, "ZMEMORY")
     opt = lambda c: c if c in cols else f"null as {c}"  # noqa: E731
     try:
+        for why, where in (("memory_without_title", "ZTITLE is null"),
+                           ("memory_you_turned_down", f"ZTITLE is not null and coalesce({'ZREJECTED' if 'ZREJECTED' in cols else 0}, 0) != 0")):
+            MADE_LEFT[(why, "ZMEMORY", None)] += con.execute(f"select count(*) from ZMEMORY where {where}").fetchone()[0]
         rows = con.execute(f"""select ZUUID, ZTITLE, {", ".join(map(opt, ("ZSUBTITLE", "ZSTARTDATE", "ZENDDATE", "ZCREATIONDATE", "ZFAVORITE",
                                                                          "ZPLAYCOUNT", "ZVIEWCOUNT", "ZSHARECOUNT")))}
                                from ZMEMORY where ZTITLE is not null and coalesce({"ZREJECTED" if "ZREJECTED" in cols else 0}, 0) = 0""").fetchall()
@@ -186,6 +203,9 @@ def highlights(con):
     cols = table_columns(con, "ZPHOTOSHIGHLIGHT")
     opt = lambda c: c if c in cols else f"null as {c}"  # noqa: E731
     try:
+        for why, where in (("month_or_year_summary", "ZKIND is null or ZKIND not in (0, 3)"),
+                           ("titled_day_without_title", "ZKIND in (0, 3) and ZTITLE is null")):
+            MADE_LEFT[(why, "ZPHOTOSHIGHLIGHT", None)] += con.execute(f"select count(*) from ZPHOTOSHIGHLIGHT where {where}").fetchone()[0]
         rows = con.execute(f"""select ZUUID, ZKIND, ZTITLE, {", ".join(map(opt, ("ZSUBTITLE", "ZSTARTDATE", "ZENDDATE", "ZVERBOSESMARTDESCRIPTION")))}
                                from ZPHOTOSHIGHLIGHT where ZKIND in (0, 3) and ZTITLE is not null""").fetchall()
     except sqlite3.Error:
@@ -201,6 +221,7 @@ def main():
     # is written once for all of them, and only when one was read: a drive that isn't plugged in loses nothing.
     global LIBRARY, DB
     made = None
+    MADE_LEFT.clear()
     for LIBRARY in photos_libraries(HOME):
         DB = LIBRARY / "database"
         got = read_library()
@@ -211,9 +232,14 @@ def main():
     # As Photos has them now: one you turned down, or that Photos dropped, isn't kept from an earlier read. A library
     # copied from another has the same ones: once each.
     with Writer("photos_memories", AVENUE, parser="connectors/photos.py:memories", accumulate=False) as wm:
+        for (why, table, detail), n in MADE_LEFT.items():
+            if n:
+                wm.left_out(why, table, detail=detail, rows=n)
         for m in made:
             if not wm.has(m["id"]):
                 wm.add(**m)
+            else:
+                wm.left_out("same_as_another", m["id"], detail="in two libraries")
 
 
 def read_library():
@@ -232,15 +258,29 @@ def read_library():
     moments = {r["Z_PK"]: ", ".join(x for x in (r["ZTITLE"], r["ZSUBTITLE"]) if x)
                for r in con.execute("select Z_PK, ZTITLE, ZSUBTITLE from ZMOMENT" if "ZMOMENT" in have else "select 1 where 0")}
     people = collections.defaultdict(set)
+    faces = collections.defaultdict(list)  # where each named face is in the picture
+    found = collections.Counter()  # how many faces Photos found in it, named or not
     # Who is in each: ZDETECTEDFACE.ZASSETFORFACE and .ZPERSONFORFACE since macOS 14, .ZASSET and .ZPERSON before.
     fcols = table_columns(con, "ZDETECTEDFACE")
     fa, fp = ("ZASSETFORFACE", "ZPERSONFORFACE") if "ZASSETFORFACE" in fcols else ("ZASSET", "ZPERSON")
     if {fa, fp} <= fcols and "ZPERSON" in have:
-        for r in con.execute(f"""select f.{fa} a, coalesce(nullif(p.ZFULLNAME, ''), nullif(p.ZDISPLAYNAME, '')) name
-                                 from ZDETECTEDFACE f join ZPERSON p on p.Z_PK = f.{fp}
+        placed = {"ZCENTERX", "ZCENTERY", "ZSIZE"} <= fcols
+        for r in con.execute(f"""select f.{fa} a, coalesce(nullif(p.ZFULLNAME, ''), nullif(p.ZDISPLAYNAME, '')) name,
+                                        {"f.ZCENTERX x, f.ZCENTERY y, f.ZSIZE size" if placed else "null x, null y, null size"},
+                                        {"f.ZROLL" if "ZROLL" in fcols else "null"} roll, {"f.ZQUALITY" if "ZQUALITY" in fcols else "null"} quality
+                                 from ZDETECTEDFACE f left join ZPERSON p on p.Z_PK = f.{fp}
                                  where f.{fa} is not null"""):
+            # A face with a place in the picture (a person known only by their body has none: size 0).
+            seen = all(isinstance(r[k], (int, float)) for k in ("x", "y", "size")) and r["size"] > 0 and 0 <= r["x"] <= 1 and 0 <= r["y"] <= 1
+            found[r["a"]] += bool(seen)
             if r["name"]:
                 people[r["a"]].add(r["name"])
+                if seen:  # its centre from the top left, as the picture is displayed; its width as a share of the longer side
+                    turned = round(math.degrees(r["roll"])) if isinstance(r["roll"], (int, float)) else None  # 0 upright, 180 upside down
+                    faces[r["a"]].append({"name": r["name"], "x": round(r["x"], 3), "y": round(1 - r["y"], 3), "size": round(r["size"], 3),
+                                          **({"roll": turned} if turned else {}),
+                                          # how clearly it shows, as Photos scores it (blur, light, pose); -1 is not scored
+                                          **({"quality": round(r["quality"], 2)} if isinstance(r["quality"], (int, float)) and r["quality"] > 0 else {})})
     # How often each was looked at, played and shared (and last looked at), where Photos counts it; each column only if
     # this version of Photos has it.
     acols = table_columns(con, "ZADDITIONALASSETATTRIBUTES")
@@ -281,6 +321,9 @@ def read_library():
         for key, n in (("hidden_left_out", hidden), ("in_trash_left_out", trashed)):
             if n:
                 w.notes[key] = n
+                w.left_out("hidden_photo" if key == "hidden_left_out" else "in_the_trash", asset, rows=n)
+        for (why, what, detail), n in LABELS_LEFT.items():
+            w.left_out(why, what, detail=detail, **({"rows": n} if n else {}), cut=True)
         for r in con.execute(f"""select Z_PK, ZUUID, ZDATECREATED, ZLATITUDE, ZLONGITUDE, ZFILENAME, ZKIND, ZFAVORITE,
                                        ZHIDDEN, ZTRASHEDSTATE, ZDURATION, ZMOMENT, {opt("ZBUNDLESCOPE")}, {opt("ZCLOUDISMYASSET")},
                                        {opt("ZLIBRARYSCOPE")}, {opt("ZKINDSUBTYPE")}, {opt("ZHASADJUSTMENTS")}
@@ -291,7 +334,11 @@ def read_library():
             # Yours: your own library, and what you added to a Shared Library (who added it unknown counts as you).
             others = shared and not (shared == "shared_library" and added_by_me.get(r["Z_PK"], True))
             mine = not others or (shared == "shared_album" and r["ZCLOUDISMYASSET"] == 1)
+            out = ws if others else w
             lab = labels.get(r["ZUUID"], {})
+            more = sum(len(set(lab[("place", c)])) - 1 for c in PLACE_ORDER if lab.get(("place", c)))
+            if more:  # several places of one kind (two businesses, two streets): the first of each is written
+                out.left_out("list_cut", asset, cut=True, tally=True, detail="place names after the first of each kind", rows=more)
             place = [next(iter(lab[("place", c)])) for c in PLACE_ORDER if lab.get(("place", c))]
             place = list(dict.fromkeys(place)) or ([moments[r["ZMOMENT"]]] if moments.get(r["ZMOMENT"]) else [])
             who = sorted(people.get(r["Z_PK"], set()))
@@ -307,10 +354,16 @@ def read_library():
             for key, label in (("scenes", "Scenes"), ("events", "Events"), ("app", "App")):
                 vals = list(dict.fromkeys(lab.get(key, [])))
                 if vals:
-                    lines.append(f"{label}: " + ", ".join(vals[:25]))
+                    lines.append(f"{label}: " + ", ".join(vals[:MAX_LABELS]))
+                if len(vals) > MAX_LABELS:
+                    out.left_out("list_cut", asset, cut=True, tally=True, detail=f"{label.lower()} after the first {MAX_LABELS}",
+                                 rows=len(vals) - MAX_LABELS, chars=len(", ".join(vals)) - len(", ".join(vals[:MAX_LABELS])))
             text_in_image = list(dict.fromkeys(lab.get("text", [])))
             if text_in_image:
-                lines.append("Text in image: " + " ".join(text_in_image[:60]))
+                lines.append("Text in image: " + " ".join(text_in_image[:MAX_TEXTS]))
+            if len(text_in_image) > MAX_TEXTS:
+                out.left_out("text_cut", asset, cut=True, tally=True, detail=f"text in the image after its first {MAX_TEXTS} pieces",
+                             chars=len(" ".join(text_in_image)) - len(" ".join(text_in_image[:MAX_TEXTS])))
             if x is not None and (x["ZTITLE"] or x["ZLONGDESCRIPTION"]):
                 lines.append("Caption: " + " ".join(v for v in (x["ZTITLE"], x["ZLONGDESCRIPTION"]) if v))
             if albums.get(r["Z_PK"]):
@@ -325,11 +378,15 @@ def read_library():
                     "views": (x["ZVIEWCOUNT"] or None) if x is not None else None, "plays": (x["ZPLAYCOUNT"] or None) if x is not None else None,
                     "shares": (x["ZSHARECOUNT"] or None) if x is not None else None,
                     "last_viewed": from_apple(x["ZLASTVIEWEDDATE"]) if x is not None else None, "album": (albums.get(r["Z_PK"]) or [None])[0] if shared == "shared_album" else None,
-                    "posted_by": posted_by.get(r["Z_PK"]), "edited": bool(r["ZHASADJUSTMENTS"]) or None}
+                    "posted_by": posted_by.get(r["Z_PK"]), "edited": bool(r["ZHASADJUSTMENTS"]) or None,
+                    "faces": sorted(faces[r["Z_PK"]], key=lambda f: (f["name"], f["x"])) if r["Z_PK"] in faces else None,
+                    "face_count": found.get(r["Z_PK"]) or None}
             # As it looks now: an edited one's edited version, else the best image of it there is.
             best = (edited_images.get(r["ZUUID"]) if r["ZHASADJUSTMENTS"] else None) or images.get(r["ZUUID"])
             if best:
                 meta["files"] = [best]
+            else:  # only in iCloud, with no preview here: described, but there is no picture of it to look at
+                out.left_out("no_picture_on_this_mac", asset, cut=True, tally=True, detail=media)
             if shared:
                 meta["shared"] = shared
             if others and mine:
@@ -338,7 +395,7 @@ def read_library():
                 said = f'In the shared album "{meta["album"]}"' if shared == "shared_album" and meta.get("album") else SHARED_WORDS[shared]
                 lines.insert(1, said + (" (one you posted)" if mine else f", posted by {posted_by[r['Z_PK']]}" if r["Z_PK"] in posted_by else ""))
                 w.skip(r["ZUUID"])  # an earlier run may have kept it with your own photos
-            (ws if others else w).add(
+            out.add(
                 id=r["ZUUID"], kind="photo", ts=from_apple(r["ZDATECREATED"]),
                 author="me" if mine else posted_by.get(r["Z_PK"]) or "someone else", is_me=bool(mine),
                 thread=moments.get(r["ZMOMENT"]), thread_name=moments.get(r["ZMOMENT"]),

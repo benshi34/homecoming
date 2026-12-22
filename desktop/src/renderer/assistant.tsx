@@ -5,6 +5,7 @@
 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { BY_ID } from '../shared/catalog.ts';
+import { type AskProvider, recommendedProvider } from '../shared/ask.ts';
 import { READ_ONLY_NOTE, READ_ONLY_OK } from '../shared/status.ts';
 import { count, waitRange } from '../shared/format.ts';
 import { accountChoices, assistantSteps, commonAccounts, defaultChosen, exportHandled, KEEP_GROUPS, LIBRARY_SOURCES, nextExportStep, type Part, partOf, progress, readyIn, recommended, STEP_GROUPS, type Step, stepIndex } from '../shared/progress.ts';
@@ -55,10 +56,28 @@ export function Assistant({ snap, more, onFinish, onExit, onLater }: {
     return steps[stepIndex(steps, partOf(saved) === part ? saved : undefined)].id;
   });
   // What you last chose, plus services added since (from the hub, or the main window) that you haven't turned down.
-  const [draft, setDraft] = useState<Set<string>>(() => new Set([...(snap.onboarding.chosen ?? defaultChosen(views)),
-    ...views.filter((x) => BY_ID[x.id]?.custom && x.section !== 'unavailable').map((x) => x.id)]));
+  const [draft, setDraft] = useState<Set<string>>(() => new Set([...(snap.onboarding.chosen ?? defaultChosen(views, snap.discovery)),
+    ...views.filter((x) => BY_ID[x.id]?.custom && x.section !== 'unavailable' && !x.deferred).map((x) => x.id)]));
+  const touchedAccounts = useRef(new Set<string>());
+  const suggestions = defaultChosen(views, snap.discovery);
+  const suggestionKey = JSON.stringify(suggestions);
+  useEffect(() => {
+    if (snap.onboarding.chosen !== undefined) return;
+    setDraft((was) => new Set([...was, ...suggestions.filter((id) => !touchedAccounts.current.has(id))]));
+  }, [suggestionKey, snap.onboarding.chosen]);
+  const chooseAccounts = (chosen: Set<string>) => {
+    for (const id of new Set([...draft, ...chosen])) if (draft.has(id) !== chosen.has(id)) touchedAccounts.current.add(id);
+    setDraft(chosen);
+  };
+  const [aiChoice, setAiChoice] = useState<AskProvider | null>(null);
+  const aiProvider = aiChoice ?? (snap.settings.aiAgreedAt ? snap.ask.settings.provider : recommendedProvider(snap.ask));
   const i = stepIndex(steps, at);
   const step = steps[i];
+  useEffect(() => {
+    if (at === step.id) return;
+    setAt(step.id);
+    void api.onboarding({ step: step.id });
+  }, [at, step.id]);
   const v = (id: string) => views.find((x) => x.id === id)!;
   // The export pages shown so far: Continue doesn't send you back to one you've been past.
   const seen = useRef(new Set<string>());
@@ -107,7 +126,8 @@ export function Assistant({ snap, more, onFinish, onExit, onLater }: {
       then();
     }, reducedMotion() ? 150 : 750);
   };
-  const page = renderStep(step, { snap, v, next, jump, onFinish, toMore, steps, index: i, draft, setDraft, justAsked, confirmed, seen: seen.current, doIt });
+  const page = renderStep(step, { snap, v, next, jump, onFinish, toMore, steps, index: i, draft, setDraft: chooseAccounts,
+    aiProvider, setAiProvider: setAiChoice, justAsked, confirmed, seen: seen.current, doIt });
   return (
     <div className="assistant" data-testid="assistant" data-step={step.id}>
       <StepsBar steps={steps} index={i} />
@@ -181,6 +201,8 @@ interface Ctx {
   index: number;
   draft: Set<string>;
   setDraft: (s: Set<string>) => void;
+  aiProvider: AskProvider;
+  setAiProvider: (p: AskProvider) => void;
   justAsked: string | null; // the export just marked requested: its button shows a checkmark for a beat
   confirmed: (id: string, then: () => void) => void;
   seen: ReadonlySet<string>; // the export pages shown so far
@@ -194,7 +216,6 @@ function renderStep(step: Step, ctx: Ctx): PageSpec {
     case 'access': return access(ctx);
     case 'library': return { body: <LibraryPage ctx={ctx} />, primary: { label: 'Continue', onClick: ctx.next } };
     case 'keep': return { body: <KeepPage ctx={ctx} />, primary: { label: 'Continue', onClick: ctx.next } };
-    case 'mac': return mac(ctx);
     // While the page has something to do (read it, unlock it, allow access), that's its blue button.
     case 'iphone': return { body: <IphonePage ctx={ctx} />, primary: { label: 'Continue', onClick: ctx.next, quiet: iphoneToDo(ctx.v('iphone_backup')) } };
     case 'accounts': {
@@ -415,41 +436,6 @@ function KeepPage({ ctx }: { ctx: Ctx }) {
   );
 }
 
-function mac(ctx: Ctx): PageSpec {
-  const list = ctx.snap.sources.filter((s) => s.group === 'mac');
-  const counted = list.filter((s) => s.section !== 'unavailable');
-  const isRead = (s: SourceView) => s.section === 'done' || s.stage === 'read'; // read this run, saved when the run ends
-  const read = counted.filter(isRead).length;
-  const busy = list.some((s) => s.section === 'working');
-  const ready = list.filter((s) => s.status === 'Ready to read');
-  return {
-    primary: { label: 'Continue', onClick: ctx.next },
-    secondary: busy ? <span className="where" style={{ display: 'flex', gap: 6, alignItems: 'center' }}><Spinner size={12} />Keeps reading in the background</span> : undefined,
-    body: (
-      <>
-        <Hero icon={<SourceIcon id="imessage" group="mac" size={64} />} title="Reading your Mac">
-          Each source is copied into your library as it's read. You don't need to wait here: it carries on while you go through the next steps.
-        </Hero>
-        <div style={{ margin: '22px 2px 6px', display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div style={{ flex: 1 }}><ProgressBar value={counted.length ? read / counted.length : 0} /></div>
-          <span className="where" data-testid="mac-count">{read} of {counted.length} read</span>
-        </div>
-        {ready.length > 0 && !busy && (
-          <div style={{ margin: '10px 0' }}>
-            <Banner kind="info">{ready.length} {ready.length === 1 ? 'source is' : 'sources are'} ready to read. <Button kind="plain" onClick={() => void api.action('*', 'run-all-mac')}>Read Everything Now</Button></Banner>
-          </div>
-        )}
-        <div className="group-box" data-testid="mac-sources">
-          {list.map((s) => (
-            <GroupRow key={s.id} testId={`mac-${s.id}`} icon={<SourceIcon id={s.id} size={26} />} title={s.name}
-              subtitle={<>{s.status}<ContentsLines view={s} /></>} trailing={isRead(s) ? <Checkmark size={17} /> : s.stage === 'waiting' ? <Glyph name="clock" size={15} className="waiting-glyph" /> : <StatusGlyph section={s.section} needsYou={s.needsYou} />} />
-          ))}
-        </div>
-      </>
-    ),
-  };
-}
-
 // The iPhone page has something for you to do: not read yet, a newer backup to read, or a read to try again.
 const iphoneToDo = (v: SourceView) => v.section === 'todo' || !!v.needsYou || (v.section === 'done' && !!v.actions.find((a) => a.id === 'iphone-run')?.primary);
 
@@ -538,8 +524,13 @@ function AccountsPage({ ctx }: { ctx: Ctx }) {
   const HOW: Record<string, string> = { other_mail: 'Through Mail on this Mac, no waiting', maps_timeline: 'Exported from your phone, no waiting',
     slack: 'Exported by a workspace admin', zoom: 'Downloaded from Zoom\'s web portal' };
   const wait = (id: string) => (BY_ID[id]?.waitHours ? `Takes ${waitRange(BY_ID[id].waitHours!)}` : HOW[id] ?? '');
-  const common: Account[] = commonAccounts(ctx.snap.sources).map((x, k) => ({ id: x.id, name: x.name, rank: k,
-    subtitle: `${wait(x.id)}${x.optional ? ' · Can be hundreds of GB, so it isn\'t on your list unless you add it' : ''}`, tag: x.section === 'done' ? 'Collected' : undefined }));
+  const common: Account[] = commonAccounts(ctx.snap.sources).map((x, k) => {
+    const evidence = ctx.snap.discovery?.accounts?.[x.id]?.[0];
+    const why = x.signIn?.state === 'in' ? 'Signed in on this Mac' : x.signIn?.elsewhere
+      ? `Signed in in ${x.signIn.elsewhere}` : evidence ? evidenceLine(evidence) : '';
+    return { id: x.id, name: x.name, rank: k,
+      subtitle: `${why ? `${why} · ` : ''}${wait(x.id)}${x.optional ? ' · Can be hundreds of GB, so it isn\'t on your list unless you add it' : ''}`, tag: x.section === 'done' ? 'Collected' : undefined };
+  });
   const added: Account[] = accountChoices(ctx.snap.sources).filter((x) => BY_ID[x.id]?.custom)
     .map((x, k) => ({ id: x.id, name: x.name, rank: 100 + k, subtitle: wait(x.id), tag: x.section === 'done' ? 'Collected' : undefined }));
   const fromData = (list: FoundService[]): Account[] => list.map((f, k) => ({ id: `found:${f.slug}`, name: f.name, rank: 1000 + k,
@@ -578,15 +569,16 @@ function AccountsPage({ ctx }: { ctx: Ctx }) {
         page with the steps to ask for your data, which arrives anywhere from an hour to 30 days later.
       </Hero>
       <h3 className="page-sub">Your accounts</h3>
-      <p className="page-sub-lede">The ones most people use, to start with. Remove any you don't use.</p>
+      <p className="page-sub-lede">Suggested from your apps, browsing, account emails and sign-ins, plus accounts you've already added. Remove any you don't want to collect.</p>
+      {!ctx.snap.discovery && <div className="note"><Spinner size={12} /><span>Looking for your accounts… You can also add them below.</span></div>}
       <div className="group-box" data-testid="accounts" style={vt('acct-mine')}>
         {mine.length ? mine.map((a) => row(a, true)) : <div className="grow"><div className="grow-main"><div className="grow-sub">None yet: add the ones you use from below.</div></div></div>}
       </div>
       {locked && <div className="note" data-testid="accounts-locked"><Glyph name="info" size={13} /><span>{READ_ONLY_NOTE}</span></div>}
       {rec.length > 0 && (
         <div style={vt('acct-rec')}>
-          <h3 className="page-sub">Recommended</h3>
-          <p className="page-sub-lede">Not added yet: common ones you haven't kept, then the ones your mail, the sites you visit and your apps point to, the ones you seem to use most first.</p>
+          <h3 className="page-sub">Other accounts</h3>
+          <p className="page-sub-lede">Add anything we missed. These stay off your collection list until you add them.</p>
           <div className="group-box" data-testid="recommended">{rec.map((a) => row(a, false))}</div>
           {allFound > picks.length && <div className="group-footer">The {picks.length} you seem to use most, of {count(allFound)} found in your data.</div>}
         </div>
@@ -875,17 +867,25 @@ function notifications(ctx: Ctx): PageSpec {
 function ai(ctx: Ctx): PageSpec {
   const s = ctx.snap.settings;
   const decided = s.aiOn !== undefined && !!s.aiAgreedAt;
-  const decide = (on: boolean) => void api.settings(on ? { aiOn: true, aiAgreedAt: s.aiAgreedAt ?? new Date().toISOString() } : { aiOn: false }).then(ctx.next);
+  const enabled = decided && s.aiOn;
+  // Preview the recommendation without changing settings until the person accepts it or picks an alternative.
+  const preview = { ...ctx.snap, ask: { ...ctx.snap.ask, settings: { ...ctx.snap.ask.settings, provider: ctx.aiProvider } } };
+  const decide = (on: boolean) => {
+    if (!on) return void api.settings({ aiOn: false }).then(ctx.next);
+    void api.ask({ op: 'settings', patch: { provider: ctx.aiProvider } })
+      .then(() => api.settings({ aiOn: true, aiAgreedAt: s.aiAgreedAt ?? new Date().toISOString() })).then(ctx.next);
+  };
   return {
-    primary: decided ? { label: 'Continue', onClick: ctx.next } : { label: 'Turn On AI', onClick: () => decide(true), ai: true },
-    secondary: decided ? undefined : <Button onClick={() => decide(false)} testAction="ai-not-now">Not Now</Button>,
+    primary: enabled ? { label: 'Continue', onClick: ctx.next } : { label: 'Turn On AI', onClick: () => decide(true), ai: true },
+    secondary: enabled ? undefined : <Button onClick={() => decide(false)} testAction="ai-not-now">Not Now</Button>,
     body: (
       <>
         <Hero icon={<AiMark size={64} />} title="AI in Homecoming">
           It's up to you. With it on, you can ask questions about your data, have Do It for Me request and download your exports, and make sense of downloads the app doesn't know yet. Everything that uses AI has this mark.
         </Hero>
         <div style={{ marginTop: decided ? 4 : 22 }}>
-          {decided ? <AiSettings snap={ctx.snap} /> : <><AiAgreement snap={ctx.snap} actions={false} /><AiSettings snap={ctx.snap} only="agents" /></>}
+          {!decided && <AiAgreement snap={preview} actions={false} />}
+          <AiSettings snap={preview} only="agents" compact onProviderChange={ctx.setAiProvider} />
         </div>
       </>
     ),

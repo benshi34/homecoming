@@ -21,13 +21,20 @@ AVENUE = ("Local: ~/Library/Mail/V*/<account>/<mailbox>.mbox/**/Messages/*.emlx 
 # What a message file held when it was last read: its size and time, the email's id, and what Mail said of it (read,
 # flagged, its category). Kept until the reader or the user's addresses (which decide what's theirs) change.
 READ = RAW / "mail" / "read.json"
-READER = "5"  # 5: one record shape with every route (email_parse.record): category "personal", category_by, route
+# 5: one record shape with every route (email_parse.record): category "personal", category_by, route. 6: what was cut is
+# recorded (left_out)
+READER = "6"
+
+
+def mail_roots():
+    """Mail's data folders, the newest last (V10 on macOS 14 and later)."""
+    root = LIB / "Mail"
+    return sorted(root.glob("V[0-9]*"), key=lambda p: int(re.sub(r"\D", "", p.name) or 0)) if root.exists() else []
 
 
 def mail_root():
-    """Mail's newest data folder (V10 on macOS 14 and later)."""
-    root = LIB / "Mail"
-    found = sorted(root.glob("V[0-9]*"), key=lambda p: int(re.sub(r"\D", "", p.name) or 0)) if root.exists() else []
+    """Mail's newest data folder: the one that's read."""
+    found = mail_roots()
     return found[-1] if found else None
 
 
@@ -90,8 +97,9 @@ def sorted_by_mail():
     return _SORTED["map"]
 
 
-def envelope(root):
-    """Message row id (an .emlx file's name) -> whether it was read, flagged, when last viewed, and Mail's category."""
+def envelope(root, unread=None):
+    """Message row id (an .emlx file's name) -> whether it was read, flagged, when last viewed, and Mail's category.
+    unread: a list that gets why, when Mail's index is there and can't be read."""
     db = root / "MailData/Envelope Index"
     if not db.exists():
         return {}
@@ -101,7 +109,9 @@ def envelope(root):
         cat = "g.model_category" if "model_category" in cols else "null"
         rows = con.execute(f"""select m.ROWID id, m.read, m.flagged, m.date_last_viewed viewed, {cat} category
                                from messages m left join message_global_data g on g.ROWID = m.global_message_id""").fetchall()
-    except sqlite3.Error:
+    except sqlite3.Error as e:
+        if unread is not None:
+            unread.append(type(e).__name__)
         return {}
     return {r["id"]: {"read": bool(r["read"]), "flagged": bool(r["flagged"]) or None, "viewed": from_unix(r["viewed"]),
                       "category": CATEGORIES.get(r["category"])} for r in rows}
@@ -141,7 +151,8 @@ class LastRun:
 
 def main():
     root = mail_root()
-    state = envelope(root) if root else {}
+    unread = []
+    state = envelope(root, unread) if root else {}
     names = account_names()
     found = []
     if root:
@@ -159,11 +170,16 @@ def main():
     files = {}
     try:
         with Writer("mail", AVENUE) as w:
+            for older in mail_roots()[:-1]:  # an earlier macOS's copy of Mail's folder, left behind: only the newest is read
+                w.left_out("older_mail_folder_not_read", older)
+            for why in unread:  # every message is kept, without whether it was read or flagged, or Mail's category
+                w.left_out("could_not_be_read", root / "MailData/Envelope Index", cut=True, detail=f"read, flagged and category: {why}")
             for path, account, mailbox in found:
                 rel = str(path.relative_to(root))
                 try:
                     st = path.stat()
-                except OSError:
+                except OSError as e:
+                    w.left_out("could_not_be_read", rel, detail=type(e).__name__)
                     continue
                 # As Mail has it: read or not, flagged, last viewed, and its own category (123.emlx is message row 123).
                 # Part of what the file is: a message read since is read again, though its file didn't change.
@@ -171,6 +187,7 @@ def main():
                 seen = state.get(int(row)) if row.isdigit() else None
                 now = [st.st_size, st.st_mtime_ns, None, hashlib.sha1(json.dumps(seen, sort_keys=True).encode()).hexdigest()[:8]]
                 was = before.get(rel)
+                copy_in = f"{names.get(account) or account}/{mailbox or ''}"  # where a copy that isn't kept was: the account and mailbox
                 old = last.get(was[2]) if isinstance(was, list) and len(was) == 4 and [*was[:2], was[3]] == [*now[:2], now[3]] else None
                 if old is not None:
                     # Unchanged: its record carries over, here, in the same order as one read again (Sent first), so
@@ -178,20 +195,28 @@ def main():
                     files[rel] = was
                     if not w.has(old["id"]):
                         w.add(**old)
+                        w.still_left_out(old["id"])  # whatever was cut from it when it was read still is
+                    else:
+                        w.left_out("same_as_another", copy_in, tally=True, bytes=st.st_size)
                     continue
+                cuts = []  # what reading it cuts from it: recorded once it's known the mail is kept
                 seen = seen or {}
                 try:
                     data = path.read_bytes()
                     n, _, rest = data.partition(b"\n")
                     rec = record(rest[:int(n)] if n.strip().isdigit() else rest, route="mail_app", account=names.get(account) or account,
                                  folder=mailbox, read=seen.get("read"), flagged=seen.get("flagged"), category=seen.get("category"),
-                                 extra={"viewed": seen.get("viewed")})
-                except (OSError, ValueError):
+                                 extra={"viewed": seen.get("viewed")}, left_out=lambda *a, **k: cuts.append((a, k)))
+                except (OSError, ValueError) as e:
+                    w.left_out("could_not_be_read", rel, detail=type(e).__name__, bytes=st.st_size)
                     continue
                 now[2] = rec["id"]
                 files[rel] = now
-                if w.has(rec["id"]):
+                if w.has(rec["id"]):  # a copy of one already kept (in Sent and in All Mail; in two accounts)
+                    w.left_out("same_as_another", copy_in, tally=True, bytes=st.st_size)
                     continue
+                for a, k in cuts:
+                    w.left_out(*a, **k)
                 w.add(kind="email", **rec)
             w.notes["read_again"] = len(files) - sum(1 for r, v in files.items() if before.get(r) == v)
     finally:

@@ -11,7 +11,13 @@ import html
 import re
 from xml.etree import ElementTree
 
+import common
 from identity import is_me_email
+
+MAX_TEXT = 40_000  # of a mail's text in all: its subject, its body, a mail forwarded inside it
+MAX_BODY = 30_000  # of one body
+MAX_PEOPLE = 30  # of the people a mail is to (participants, meta.to)
+MAX_ATTACHMENTS = 20  # of its attachments' names
 
 # Mail folders, by name (Mail.app's own and a mailbox export's): mail in these is the user's own...
 SENT_FOLDERS = {"sent", "sent items", "sent messages", "sent mail"}
@@ -47,7 +53,10 @@ def decode(b):
         return b.decode("cp1252", "replace")
 
 
-def body_text(msg):
+def body_text(msg, what=None, record=None):
+    """A mail's own words: its plain text (else its HTML's), without what it quotes of earlier mail. what: the mail's
+    id, for the record of what was cut (record(reason, what, ...), common.left_out when not given; no id, no record)."""
+    record = (record or common.left_out) if what else (lambda *a, **k: None)
     try:
         part = msg.get_body(preferencelist=("plain", "html"))
         if part is None:
@@ -65,27 +74,39 @@ def body_text(msg):
         text = decode(payload) if isinstance(payload, bytes) else str(payload)
     if part.get_content_type() == "text/html":
         text = html_to_text(text)
+    whole = len(text.strip())
     m = QUOTE_START.search(text)
     if m and m.start() > 0:
         text = text[:m.start()]
-    text = "\n".join(l for l in text.splitlines() if not l.startswith(">"))
-    return text.strip()[:30_000]
+    text = "\n".join(l for l in text.splitlines() if not l.startswith(">")).strip()
+    if len(text) < whole:  # the earlier mail it quotes ("On ... wrote:" and after, lines starting ">"): not kept with this one
+        record("quoted_earlier_mail_cut", what, cut=True, chars=whole - len(text))
+    if len(text) > MAX_BODY:
+        record("text_cut", what, cut=True, chars=len(text) - MAX_BODY, detail="body")
+    return text[:MAX_BODY]
 
 
-def forwarded(msg):
+def forwarded(msg, what=None, record=None):
     """A mail forwarded as an attachment (message/rfc822, what Outlook and Mail's "Forward as Attachment" send): who
-    wrote it, its subject and its words, which are in no other part. Not a bounce's copy of the mail that bounced."""
+    wrote it, its subject and its words, which are in no other part. Not a bounce's copy of the mail that bounced.
+    what, record: as body_text's."""
+    record = (record or common.left_out) if what else (lambda *a, **k: None)
+    inside = [p for p in msg.walk() if p.get_content_type() == "message/rfc822"] if msg.is_multipart() else []
     if msg.get_content_type() == "multipart/report":
+        if inside:
+            record("bounced_mail_copy_not_kept", what, cut=True, files=len(inside))
         return ""
-    for p in msg.walk() if msg.is_multipart() else ():
-        if p.get_content_type() != "message/rfc822":
-            continue
+    for n, p in enumerate(inside):
         try:
             inner = p.get_content()
             head = [f"Forwarded: {inner.get('From') or ''} {inner.get('Subject') or ''}".strip()]
-            return "\n".join([*head, body_text(inner)]).strip()
-        except (KeyError, LookupError, ValueError, AssertionError, AttributeError, TypeError, IndexError):
+            text = "\n".join([*head, body_text(inner, what, record)]).strip()
+        except (KeyError, LookupError, ValueError, AssertionError, AttributeError, TypeError, IndexError) as e:
+            record("could_not_be_read", what, cut=True, detail=f"a mail forwarded inside it: {type(e).__name__}")
             continue
+        if len(inside) > n + 1:  # only the first one that can be read is kept
+            record("more_forwarded_mails_not_kept", what, cut=True, files=len(inside) - n - 1)
+        return text
     return ""
 
 
@@ -146,6 +167,20 @@ def eight_bit_headers(raw):
         return head.decode("cp1252", "replace").encode("utf-8") + raw[end:]
 
 
+EMPTIED = "X-Homecoming-Left-Out"  # on an attachment a synced mail's store emptied (mail_store.slim): the bytes it held
+
+
+def held(part):
+    """How many bytes an attachment holds as it is in the mail (encoded): what its header says, for one emptied since."""
+    said = re.match(r"\d+", str(part.get(EMPTIED, "") or ""))
+    payload = part.get_payload()
+    return int(said.group()) if said else len(payload) if isinstance(payload, (str, bytes)) else 0
+
+
+def unrecorded(*a, **k):
+    """parse's record, for a caller that reads a mail only to know which it is and isn't writing it: nothing is recorded."""
+
+
 def mail_time(msg):
     """When a mail was sent, in UTC: its Date, else when it arrived (the first Received line). A Date at -0000 is UTC
     (RFC 5322); one with no zone at all stays as written."""
@@ -164,30 +199,50 @@ def mail_time(msg):
     return when(received.rsplit(";", 1)[-1]) if received else None
 
 
-def parse(raw):
-    """bytes -> dict of record fields (id, ts, author, is_me, participants, title, text, thread, meta)."""
+def parse(raw, record=None):
+    """bytes -> dict of record fields (id, ts, author, is_me, participants, title, text, thread, meta).
+
+    What is cut from the mail on the way (text past the caps, quoted earlier mail, attachments' contents, people past
+    the first 30) is recorded as record(reason, the mail's id, ...): Writer.left_out's arguments. Not given, that's
+    common.left_out (the source being written now). A caller that may yet drop the mail (a copy of one it has) passes
+    its own and keeps what it's told until it knows."""
+    record = record or common.left_out
     msg = email.message_from_bytes(eight_bit_headers(raw), policy=email.policy.default)
+    mid = str(msg.get("Message-ID", "") or "").strip() or hashlib.sha1(raw[:4096]).hexdigest()
     try:
         frm = email.utils.getaddresses([str(msg.get("From", ""))])
         to = email.utils.getaddresses([str(msg.get("To", "")), str(msg.get("Cc", ""))])
-    except (TypeError, ValueError, IndexError):
+    except (TypeError, ValueError, IndexError) as e:
         frm, to = [], []
+        record("could_not_be_read", mid, cut=True, detail=f"who it's from and to: {type(e).__name__}")
     sender_name, sender = (frm[0] if frm else ("", ""))
     ts = mail_time(msg)
     subject = str(msg.get("Subject", "") or "").strip()
     labels = str(msg.get("X-Gmail-Labels", "") or "")
-    mid = str(msg.get("Message-ID", "") or "").strip() or hashlib.sha1(raw[:4096]).hexdigest()
     thread = str(msg.get("X-GM-THRID", "") or "") or re.sub(r"^(re|fwd?|aw):\s*", "", subject, flags=re.I).lower()
     me = is_me_email(sender) or bool(SENT_LABELS & set(gmail_labels(labels)))
     to = [(n, a) for n, a in to if a]
     people = [n or a for n, a in to]
+    if len(to) > MAX_PEOPLE:
+        record("list_cut", mid, cut=True, detail=f"people it's to: only the first {MAX_PEOPLE} kept", rows=len(to) - MAX_PEOPLE)
+    attached, named = (list(msg.iter_attachments()) if msg.is_multipart() else []), []
+    if attached:  # an attachment is kept as its name: what's in it isn't read (its size as it is in the mail, encoded)
+        named = [p.get_filename() for p in attached if p.get_filename()]
+        size = sum(held(p) for p in attached)
+        record("attachment_contents_not_kept", mid, cut=True, files=len(attached), bytes=size,
+               **({"detail": f"{len(attached) - len(named)} with no name: not listed either"} if len(attached) > len(named) else {}))
+        if len(named) > MAX_ATTACHMENTS:
+            record("list_cut", mid, cut=True, detail=f"attachments' names: only the first {MAX_ATTACHMENTS} kept",
+                   files=len(named) - MAX_ATTACHMENTS)
+    text = "\n".join(x for x in (subject, body_text(msg, mid, record), forwarded(msg, mid, record)) if x)
+    if len(text) > MAX_TEXT:
+        record("text_cut", mid, cut=True, chars=len(text) - MAX_TEXT, detail="subject, body and forwarded mail together")
     return {
         "id": mid, "ts": ts, "author": "me" if me else (sender_name or sender), "is_me": me,
-        "participants": people[:30] or None, "title": subject, "thread": thread, "thread_name": subject,
-        "text": "\n".join(x for x in (subject, body_text(msg), forwarded(msg)) if x)[:40_000],
-        "meta": {k: v for k, v in (("from", sender), ("to", [a for _, a in to][:30]), ("labels", labels or None),
-                                    ("attachments", [p.get_filename() for p in msg.iter_attachments() if p.get_filename()][:20]
-                                     if msg.is_multipart() else None)) if v},
+        "participants": people[:MAX_PEOPLE] or None, "title": subject, "thread": thread, "thread_name": subject,
+        "text": text[:MAX_TEXT],
+        "meta": {k: v for k, v in (("from", sender), ("to", [a for _, a in to][:MAX_PEOPLE]), ("labels", labels or None),
+                                    ("attachments", named[:MAX_ATTACHMENTS] if msg.is_multipart() else None)) if v},
         "_labels": labels,
     }
 
@@ -216,7 +271,7 @@ def message_key(mid):
 
 
 def record(raw, *, route, account=None, provider=None, folder=None, role=None, labels=None, read=None, flagged=None,
-           focused=None, thread=None, gone=False, category=None, sorted_by_mail=None, extra=None):
+           focused=None, thread=None, gone=False, category=None, sorted_by_mail=None, extra=None, left_out=None):
     """One mail's record, the same fields whatever brought it: a sync with the service (mail_sync.py: gmail_api, graph,
     imap), Mail on this Mac (mail_app) or a mailbox file (export). raw is the message; the rest is what its route
     knows about it and the message doesn't say:
@@ -232,10 +287,11 @@ def record(raw, *, route, account=None, provider=None, folder=None, role=None, l
       category            Apple Mail's sorting of this very message (mail_app.py, which knows its row)
       sorted_by_mail      Message-ID -> Apple Mail's category (mail_app.sorted_by_mail), for mail whose service has none
       extra               anything else its route knows, into meta as it is (Mail's last viewed time)
+      left_out            what's told each thing cut from the mail (parse's record); not given, the source being written
 
     Yours: sent from one of your addresses, labeled Sent, or in a sent, drafts or outbox folder. meta.tier: spam or
     deleted by label, else by folder. meta.category: Gmail's own when the mail has one, else Apple Mail's."""
-    rec = parse(raw)
+    rec = parse(raw, record=left_out)
     header = rec.pop("_labels")
     names = gmail_labels(header) if labels is None else [str(x) for x in labels if x]
     meta = rec["meta"]
@@ -276,6 +332,7 @@ def iter_mbox(fobj):
     always quoted (">From "): only one like a separator starts a message, or one after a blank line that headers
     follow."""
     buf, pending, blank = None, None, True
+    before = 0  # bytes ahead of the first "From " line: no message's
     for line in fobj:
         if pending is not None:  # an undated "From " line after a blank one: a separator if headers follow it
             if FIRST_HEADER.match(line):
@@ -296,7 +353,11 @@ def iter_mbox(fobj):
                 continue
         if buf is not None:
             buf.append(line[1:] if line.startswith(b">") and QUOTED_FROM.match(line) else line)
+        elif not line.isspace():
+            before += len(line)
         blank = line.isspace()
+    if before:
+        common.left_out("mbox_lines_before_first_message", getattr(fobj, "name", None) or "a mailbox file", bytes=before)
     if pending is not None:
         buf.append(pending)
     if buf:

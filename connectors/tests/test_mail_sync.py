@@ -576,10 +576,11 @@ class RunTests(unittest.TestCase):
             return (f"From: {frm}\\nTo: Ada <ada@outlook.test>\\nMessage-ID: <{mid}@example.test>\\nSubject: {mid}\\n"
                     f"Date: Mon, 01 Jan 2024 00:00:00 +0000\\n\\nWords.\\n").encode()
         def fake(acct, store, log):
-            store.put("g-deal", msg("deal"), {"folder": "Inbox", "read": False, "focused": False})
-            store.put("g-sent", msg("sent", frm="Someone <x@example.test>"), {"folder": "Gesendete Elemente", "role": "sent", "read": True})
+            put = lambda key, *a: store.has(key) or store.put(key, *a)  # as a service does: only what the store doesn't have yet
+            put("g-deal", msg("deal"), {"folder": "Inbox", "read": False, "focused": False})
+            put("g-sent", msg("sent", frm="Someone <x@example.test>"), {"folder": "Gesendete Elemente", "role": "sent", "read": True})
             for mid in EXTRA:
-                store.put("g-" + mid, msg(mid), {"folder": "Inbox"})
+                put("g-" + mid, msg(mid), {"folder": "Inbox"})
             return {"came": 2}
         mail_sync.FETCHERS["graph"] = fake
     ''')
@@ -625,6 +626,44 @@ class RunTests(unittest.TestCase):
         # The same messages, the same facts: every record comes from the store's copy (reading one would fail here).
         self.run_py(self.FAKE + "\nEXTRA = []\ndef no(*a, **k): raise AssertionError('read again')\nmail_sync.record = no\nmail_sync.run()")
         self.assertEqual((self.corpus / "normalized/hotmail.jsonl").read_text(), before)
+        self.assertNotIn("unreadable", json.loads((self.corpus / "manifest.json").read_text())["hotmail"]["notes"])
+
+    def test_what_a_sync_cuts_or_doesnt_write_is_recorded_and_again_when_not_read_again(self):
+        code = textwrap.dedent('''
+            import mail_sync
+            HEAD = ("From: Shop <deals@shop.test>\\nTo: Ada <ada@outlook.test>\\nMessage-ID: <{0}@example.test>\\nSubject: {0}\\n"
+                    "Date: Mon, 01 Jan 2024 00:00:00 +0000\\n")
+            def plain(mid):
+                return (HEAD.format(mid) + "\\nWords.\\n").encode()
+            def with_file(mid):
+                return (HEAD.format(mid) + 'MIME-Version: 1.0\\nContent-Type: multipart/mixed; boundary="b"\\n\\n--b\\n'
+                        'Content-Type: text/plain\\n\\nSee attached.\\n--b\\nContent-Type: application/pdf\\n'
+                        'Content-Disposition: attachment; filename="plan.pdf"\\nContent-Transfer-Encoding: base64\\n\\n'
+                        + "QUJD" * 1000 + "\\n--b--\\n").encode()
+            def fake(acct, store, log):  # as a service does: only what the store doesn't have yet
+                for key, raw, folder in (("g-plan", with_file("plan"), "Inbox"), ("g-note", plain("note"), "Inbox"),
+                                         ("g-note-again", plain("note"), "Archive")):
+                    if not store.has(key):
+                        store.put(key, raw, {"folder": folder})
+                return {"came": 3}
+            mail_sync.FETCHERS["graph"] = fake
+        ''')
+
+        def left():
+            lines = map(json.loads, (self.corpus / "left_out/hotmail.jsonl").read_text().splitlines())
+            return sorted((x for x in lines if "reason" in x), key=lambda x: x["reason"])
+
+        self.run_py(code + "\nmail_sync.run()")
+        self.assertEqual(set(self.records()), {"<plan@example.test>", "<note@example.test>"})
+        cut, copy = left()
+        # The attachment's contents: taken out of the store's copy of the mail, and still counted at the size they came.
+        self.assertEqual({k: cut.get(k) for k in ("reason", "what", "cut", "files")},
+                         {"reason": "attachment_contents_not_kept", "what": "<plan@example.test>", "cut": True, "files": 1})
+        self.assertGreaterEqual(cut["bytes"], 4000)
+        self.assertEqual(copy, {"reason": "same_as_another", "what": "hotmail/Archive", "detail": "a message", "n": 1})
+        # Nothing changed: no message is read again (reading one would fail here), and the record of what was cut is the same.
+        self.run_py(code + "\ndef no(*a, **k): raise AssertionError('read again')\nmail_sync.record = no\nmail_sync.run()")
+        self.assertEqual(left(), [cut, copy])
 
     def test_exports_of_accounts_not_synced_get_their_category_too(self):
         (self.corpus / "raw/mail_sync/accounts.json").write_text("[]")
@@ -642,6 +681,29 @@ class RunTests(unittest.TestCase):
         self.assertEqual((trip["category"], trip["category_by"], trip["route"], trip["provider"]), ("travel", "gmail", "export", "gmail"))
         deal = self.records("work")["<deal@example.test>"]["meta"]
         self.assertEqual((deal["category"], deal["category_by"], deal["folder"]), ("promotions", "apple_mail", "Inbox"))
+
+
+    def test_what_an_export_cuts_is_recorded_under_the_source_its_mail_goes_to(self):
+        def box(path, *mids):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"".join(
+                b"From x@example.test Mon Jan  1 00:00:00 2024\nFrom: Grace <grace@example.test>\nTo: Ada <ada@example.test>\n"
+                b"Message-ID: <" + m.encode() + b"@example.test>\nSubject: Plan\nDate: Mon, 01 Jan 2024 00:00:00 +0000\n"
+                b"MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"b\"\n\n--b\nContent-Type: text/plain\n\nSee attached.\n"
+                b"--b\nContent-Type: application/pdf\nContent-Disposition: attachment; filename=\"plan.pdf\"\n"
+                b"Content-Transfer-Encoding: base64\n\n" + b"QUJD" * 1000 + b"\n--b--\n\n" for m in mids))
+
+        def left(source):
+            lines = map(json.loads, (self.corpus / f"left_out/{source}.jsonl").read_text().splitlines())
+            return sorted(((x["reason"], x["what"]) for x in lines if "reason" in x))
+
+        box(self.corpus / "imports/aol/Inbox.mbox", "aol", "aol")  # not synced, and read first: an export, the second a copy
+        box(self.corpus / "imports/hotmail/Inbox.mbox", "home")  # the synced account's: into its store, and read from there
+        self.run_py("import imports; imports.main()")
+        self.assertEqual(left("aol"), [("attachment_contents_not_kept", "<aol@example.test>"), ("same_as_another", "aol/Inbox.mbox")])
+        self.assertEqual(left("hotmail"), [("attachment_contents_not_kept", "<home@example.test>")])
+        told = [p.stem for p in (self.corpus / "left_out").glob("*.jsonl") if "attachment_contents_not_kept" in p.read_text()]
+        self.assertEqual(sorted(told), ["aol", "hotmail"])
 
 
 if __name__ == "__main__":

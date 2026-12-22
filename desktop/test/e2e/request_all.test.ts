@@ -208,7 +208,7 @@ test('Sites at once, in AI Settings: one at a time, the rest waiting their turn;
   const p = run.page;
   await p.locator('[data-testid=nav-ai]').click();
   const row = p.locator('[data-testid=settings-at-once]');
-  assert.match(await row.innerText(), /Sites at once[\s\S]*How many sites Claude works on at the same time, each in a tab group of its own in (Chrome|your browser)\. More is faster, but uses more of your Claude usage at a time\./);
+  assert.match(await row.innerText(), /Sites at once[\s\S]*Each in its own tab group\. More is faster but uses more of your Claude usage\./);
   const pick = row.locator('[data-testid=setup-at-once-pick]');
   assert.equal(await pick.inputValue(), '3', 'as usual');
   assert.deepEqual(await pick.locator('option').allInnerTexts(), ['One at a time', '2 at once', '3 at once', '4 at once', '5 at once']);

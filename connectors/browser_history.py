@@ -3,6 +3,7 @@
 
 import datetime as dt
 import json
+import os
 import plistlib
 import re
 import sqlite3
@@ -82,18 +83,27 @@ def add_visit(w, rid, browser, profile, ts, url, title, meta, name):
           meta={"tag": tag, **meta} if tag else meta)
 
 
-def unreadable(w, profile):
+def unreadable(w, profile, e=None):
     """A profile whose history can't be read (a file never written, or not a database): the others are read, and the
     manifest names it."""
     w.notes["unreadable"] = sorted({*w.notes.get("unreadable", []), profile})
+    w.left_out("could_not_be_read", f"{profile} history", detail=type(e).__name__ if e else None)
+
+
+def absent(e):
+    """Whether an error says only that this browser's version has no such table or column: nothing was there to read."""
+    return isinstance(e, sqlite3.OperationalError) and "no such" in str(e)
 
 
 def add_chromium(w, bid, ws, renamed):
+    root = browsers.BY_ID[bid][5]
+    if (root / "History").is_file() and (root / "Default/History").is_file():  # browsers.chromium_profiles: Opera's old place
+        w.left_out("old_history_left_behind", root / "History")
     for pdir, pname, path in chromium_profiles(bid):
         try:
             add_chromium_profile(w, bid, ws, renamed, pdir, pname, path)
-        except (sqlite3.Error, OSError):
-            unreadable(w, f"{bid}:{pdir}")
+        except (sqlite3.Error, OSError) as e:
+            unreadable(w, f"{bid}:{pdir}", e)
 
 
 def add_chromium_profile(w, bid, ws, renamed, pdir, pname, path):
@@ -114,7 +124,8 @@ def add_chromium_profile(w, bid, ws, renamed, pdir, pname, path):
     for r in con.execute(f"""select v.id, v.visit_time, v.transition, v.visit_duration, u.id url_id,
                                     u.url, u.title, u.visit_count, {synced} synced
                              from visits v join urls u on u.id = v.url"""):
-        if ((r["transition"] or 0) & 0xFF) in SUBFRAME:
+        if ((r["transition"] or 0) & 0xFF) in SUBFRAME:  # a frame inside a page, not a page gone to
+            w.left_out("frame_inside_a_page", f"{bid}:{pdir} visits", tally=True)
             continue
         meta = {"seconds": round((r["visit_duration"] or 0) / 1e6) or None, "visit_count": r["visit_count"],
                 "other_device": True if r["synced"] else None}
@@ -133,8 +144,8 @@ def add_firefox(w, bid, ws):
     for pdir, path in browsers.history_files(bid):
         try:
             add_firefox_profile(w, bid, ws, pdir, path)
-        except (sqlite3.Error, OSError):
-            unreadable(w, f"{bid}:{pdir}")
+        except (sqlite3.Error, OSError) as e:
+            unreadable(w, f"{bid}:{pdir}", e)
 
 
 def add_firefox_profile(w, bid, ws, pdir, path):
@@ -145,6 +156,10 @@ def add_firefox_profile(w, bid, ws, pdir, path):
     for r in con.execute("""select v.id, v.visit_date, v.visit_type, p.url, p.title, p.visit_count
                             from moz_historyvisits v join moz_places p on p.id = v.place_id"""):
         if r["visit_type"] in FIREFOX_SKIP or not r["visit_date"]:
+            if r["visit_type"] in FIREFOX_SKIP:
+                w.left_out("download_not_a_visit" if r["visit_type"] == 7 else "frame_inside_a_page", f"{bid}:{pdir} visits", tally=True)
+            else:
+                w.left_out("row_without_time", f"{bid}:{pdir} visits", tally=True)
             continue
         ts = (dt.datetime(1970, 1, 1, tzinfo=UTC) + dt.timedelta(microseconds=r["visit_date"])).isoformat().replace("+00:00", "Z")
         add_visit(w, f"{bid}:{pdir}:{r['id']}", bid, pname, ts, r["url"], r["title"],
@@ -160,7 +175,9 @@ def chromium_bookmarks(ws, bid, pdir, pname, path, name):
     f = Path(path).parent / "Bookmarks"
     try:
         roots = json.loads(f.read_text()).get("roots", {})
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
+        if not isinstance(e, FileNotFoundError):  # there, and not read
+            ws.left_out("could_not_be_read", f"{bid}:{pdir} bookmarks", detail=type(e).__name__)
         return
     def walk(node, folder):
         if node.get("type") == "url":
@@ -187,11 +204,14 @@ def chromium_downloads(ws, con, bid, pdir, pname, name, renamed):
         guid = "guid" if "guid" in columns(con, "downloads") else "null guid"
         rows = con.execute(f"select id, {guid}, target_path, start_time, total_bytes, state, mime_type, referrer, tab_url "
                            "from downloads").fetchall()
-    except Exception:  # a browser without the tables
+    except Exception as e:  # a browser without the tables
+        if not absent(e):
+            ws.left_out("could_not_be_read", f"{bid}:{pdir} downloads", detail=type(e).__name__)
         return
     for r in rows:
         file = (r["target_path"] or "").rsplit("/", 1)[-1]
-        if not file:
+        if not file:  # a download with no file it was saved as
+            ws.left_out("download_without_a_file", f"{bid}:{pdir} downloads", tally=True)
             continue
         ts = from_webkit(r["start_time"])
         if r["guid"]:
@@ -206,7 +226,9 @@ def chromium_downloads(ws, con, bid, pdir, pname, name, renamed):
 def safari_saved(ws):
     try:
         root = plistlib.loads((browsers.BY_ID["safari"][5] / "Bookmarks.plist").read_bytes())
-    except (OSError, plistlib.InvalidFileException, ValueError):
+    except (OSError, plistlib.InvalidFileException, ValueError) as e:
+        if not isinstance(e, FileNotFoundError):  # there, and not read (no Full Disk Access, or not a plist)
+            ws.left_out("could_not_be_read", "safari bookmarks and reading list", detail=type(e).__name__)
         root = None
     def walk(node, folder):
         if node.get("WebBookmarkType") == "WebBookmarkTypeLeaf":
@@ -234,8 +256,9 @@ def safari_saved(ws):
                        thread=f"safari:{device}", thread_name=f"Safari on {device}", title=r["title"],
                        text="\n".join(x for x in (r["title"], r["url"]) if x), url=r["url"],
                        meta={k: v for k, v in (("device", device), ("pinned", bool(r["is_pinned"]) or None)) if v})
-        except Exception:  # an older Safari's database
-            pass
+        except Exception as e:  # an older Safari's database
+            if not absent(e):
+                ws.left_out("could_not_be_read", "safari tabs open on other devices", detail=type(e).__name__)
 
 
 def firefox_bookmarks(ws, bid, pdir, con, name):
@@ -247,11 +270,14 @@ def firefox_bookmarks(ws, bid, pdir, con, name):
         # A tag is a folder under the tags root holding an entry for each page tagged with it: not a bookmark.
         tags = {r[0] for r in con.execute("select id from moz_bookmarks where guid = 'tags________' "
                                           "or (parent = 1 and type = 2 and title = 'tags')")}
-    except Exception:
+    except Exception as e:
+        if not absent(e):
+            ws.left_out("could_not_be_read", f"{bid}:{pdir} bookmarks", detail=type(e).__name__)
         return
     for r in rows:
         if r["grandparent"] in tags:
             ws.skip(f"{bid}:{pdir}:bookmark:{r['id']}")  # and an earlier run's copy of it goes too
+            ws.left_out("tag_entry_not_a_bookmark", f"{bid}:{pdir} bookmarks", tally=True)
             continue
         ts = (dt.datetime(1970, 1, 1, tzinfo=UTC) + dt.timedelta(microseconds=r["dateAdded"])).isoformat().replace("+00:00", "Z") if r["dateAdded"] else None
         ws.add(id=f"{bid}:{pdir}:bookmark:{r['id']}", kind="bookmark", ts=ts, author="me", is_me=True, thread=f"{bid}:{pname}",
@@ -286,11 +312,26 @@ def add_safari(w, pid, pname, path):
     for r in con.execute("""select v.id, v.visit_time, v.title, v.origin, v.load_successful,
                                    v.redirect_destination, i.url, i.visit_count
                             from history_visits v join history_items i on i.id = v.history_item"""):
-        if r["redirect_destination"] is not None:
+        if r["redirect_destination"] is not None:  # a page that only sent you on to another: that one is kept
+            w.left_out("redirect_to_another_page", f"safari:{pid} visits", tally=True)
             continue
         add_visit(w, f"safari:{r['id']}" if pid == "default" else f"safari:{pid}:{r['id']}", "safari", pname,
                   from_apple(r["visit_time"]), r["url"], r["title"],
                   {"other_device": r["origin"] == 1 or None, "visit_count": r["visit_count"]}, "Safari")
+
+
+def closed_to_us(w, bid):
+    """A browser's folder that is there and can't be looked into (Safari's, without Full Disk Access): browsers.py finds
+    no history in it, so nothing is read, and here it is said."""
+    roots = browsers.SAFARI_DIRS if bid == "safari" else (browsers.BY_ID[bid][5],)
+    for root in roots:
+        try:
+            os.listdir(root)
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError as e:
+            w.left_out("could_not_be_read", f"{bid} history", detail=type(e).__name__)
+            return
 
 
 def main():
@@ -300,18 +341,24 @@ def main():
     def forget(rec):
         """Not kept from an earlier run: the tabs open on another device then (how things were, not history: only
         today's count), and a download kept by Chrome's row number that is now kept by its guid."""
-        return rec.get("kind") == "open_tab" or (rec.get("kind") == "download" and bool(rec.get("ts"))
-                                                 and renamed.get(rec.get("id")) == rec.get("ts"))
+        if rec.get("kind") == "open_tab":
+            if not ws.has(rec.get("id")):  # open on another device at an earlier run, and since closed
+                ws.left_out("tab_no_longer_open", "safari tabs open on other devices", tally=True)
+            return True
+        return rec.get("kind") == "download" and bool(rec.get("ts")) and renamed.get(rec.get("id")) == rec.get("ts")
     with Writer("browser_history", AVENUE) as w, \
             Writer("browser_saved", AVENUE, parser="connectors/browser_history.py:main", forget=forget) as ws:
+        for bid in browsers.BY_ID:
+            if bid not in skip:
+                closed_to_us(w, bid)
         if "safari" not in skip:
             safari_saved(ws)
             names = safari_profile_names()
             for pid, path in browsers.history_files("safari"):
                 try:
                     add_safari(w, pid, names.get(pid) or pid, path)
-                except (sqlite3.Error, OSError):
-                    unreadable(w, f"safari:{pid}")
+                except (sqlite3.Error, OSError) as e:
+                    unreadable(w, f"safari:{pid}", e)
         for bid, _, _, _, kind, _, _ in browsers.BROWSERS:
             if bid in skip:
                 continue
@@ -321,6 +368,10 @@ def main():
                 add_firefox(w, bid, ws)
         if skip:
             w.notes["not_read"] = sorted(skip)
+        for bid in sorted(skip & set(browsers.BY_ID)):  # turned off in Your Setup: each profile it has here, not read
+            for pdir, _ in browsers.history_files(bid):
+                w.left_out("browser_turned_off", f"{bid}:{pdir} history")
+                ws.left_out("browser_turned_off", f"{bid}:{pdir} bookmarks and downloads")
 
 
 if __name__ == "__main__":

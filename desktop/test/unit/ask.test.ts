@@ -3,10 +3,30 @@ import { test } from 'node:test';
 import { agentProfile, codexPermissions } from '../../src/main/ask.ts';
 import { resolvePaths } from '../../src/main/paths.ts';
 import { addEvent, agentNeed, type AgentState, answerOf, type AskTurn, DEFAULT_ASK, describeTool, explainError, followupPrompt, isLocalAddress, modelLabel,
-  needText, PROVIDERS, RECHECK_DAYS, RETENTION, retentionOk, thoughtsOf, titleOf } from '../../src/shared/ask.ts';
+  needText, PROVIDERS, RECHECK_DAYS, recommendedProvider, RETENTION, retentionOk, thoughtsOf, titleOf } from '../../src/shared/ask.ts';
 import { blocks, type Embed, embedKey, embedOf, embedWords, partialEmbed } from '../../src/shared/markdown.ts';
 
 const turn = (question: string, answer: string): AskTurn => ({ question, answer, provider: 'anthropic', model: 'm', startedAt: '', events: [] });
+
+test('setup suggests an existing sign-in, preserves configured alternatives, and handles missing agents', () => {
+  const v: AgentState = { settings: { ...DEFAULT_ASK }, installed: { 'claude-code': true, codex: true }, keys: { anthropic: false, openai: false },
+    signIn: { 'claude-code': { state: 'out', at: '' }, codex: { state: 'in', how: 'ChatGPT', at: '' } } };
+  assert.equal(recommendedProvider(v), 'codex');
+  assert.equal(v.settings.provider, 'claude-code', 'a suggestion does not change saved settings');
+  v.settings.providerChosen = true;
+  assert.equal(recommendedProvider(v), 'claude-code', 'an explicit choice of the default also survives');
+  delete v.settings.providerChosen;
+  v.signIn!['claude-code'] = { state: 'in', how: 'claude.ai', at: '' };
+  assert.equal(recommendedProvider(v), 'claude-code');
+  v.settings.provider = 'local';
+  assert.equal(recommendedProvider(v), 'local', 'keep an explicit alternative even if it needs attention');
+  v.settings.provider = 'claude-code';
+  v.signIn = {};
+  v.keys.openai = true;
+  assert.equal(recommendedProvider(v), 'openai', 'a saved key beats an unverified account');
+  v.installed = { 'claude-code': false, codex: false };
+  assert.equal(recommendedProvider(v), 'claude-code', 'no available agent: offer setup without claiming one is ready');
+});
 
 test('every provider runs Claude Code or Codex; every cloud one says what it keeps and links to the setting', () => {
   assert.deepEqual(PROVIDERS.map((p) => `${p.id}:${p.harness}`), ['claude-code:claude-code', 'anthropic:claude-code', 'codex:codex', 'openai:codex', 'local:codex']);
@@ -154,6 +174,10 @@ test('names and one-line descriptions', () => {
   assert.equal(modelLabel('claude-sonnet-5-5'), 'Sonnet 5.5');
   assert.equal(modelLabel('claude-opus-5'), 'Opus 5');
   assert.equal(modelLabel('claude-haiku-4-5-20251001'), 'Haiku 4.5');
+  assert.equal(modelLabel('thinkingmachines/Inkling-2-Small'), 'Inkling 2 Small · Thinking Machines');
+  assert.equal(modelLabel('moonshotai/Kimi-K3.1-Pro:peft:262144'), 'Kimi K3.1 Pro · Moonshot');
+  assert.equal(modelLabel('nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16:peft:262144'), 'Nemotron 3 Ultra 550B A55B · NVIDIA');
+  assert.equal(modelLabel('acme/Thing-1'), 'acme/Thing-1', 'one it doesn\'t know: as typed');
   assert.equal(modelLabel('gpt-6'), 'gpt-6');
   assert.equal(modelLabel('default'), 'Default model');
   assert.equal(describeTool('sql', { query: 'select\n  count(*)\nfrom records' }), 'select count(*) from records');

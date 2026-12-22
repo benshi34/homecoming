@@ -17,6 +17,18 @@ next to the daily summaries, spam and deleted mail are kept with `meta.tier`, ph
 "device"`. True duplicates are merged, not dropped. Every exclusion is counted: per source in the manifest's `notes`,
 iLEAPP artifacts in `_ileapp_left_out`, export files no parser read in `_imports_unclaimed`.
 
+**What was left out, item by item:** every skip, cap and cut a collector makes is recorded as it runs, in
+`corpus/left_out/<source>.jsonl`: why (a short reason code), what it was (a path, id or title, never what it says) and
+how much was lost where that's known (bytes, characters, pages, rows). Collectors call one function for it,
+`Writer.left_out(reason, what, ...)` in `common.py` (`common.left_out` from a helper with no Writer in hand); a new
+skip or cap in a collector gets a call and a line in `REASONS` in `left_out.py`. To read it in plain words:
+
+```bash
+python3 connectors/left_out.py                 # every source: kept, left out, cut short, a few examples of each
+python3 connectors/left_out.py documents       # one source
+python3 connectors/left_out.py --list text_cut # every item left out for one reason
+```
+
 Siri voice samples and Wallet barcodes are out for good, not pending: neither is needed (decided 2026-10-09).
 
 Exports in `corpus/imports/` are complete snapshots, so their sources are rebuilt from scratch on every run. Local sources that delete their own history (screen time, Chrome, calls, Claude Code) instead keep records from earlier runs the source no longer has (`Writer(accumulate=True)`), except what a source says is no longer its own (`Writer(forget=...)`: the tabs open on another device then, documents that turned out not to be yours, Do It for Me's Claude Code sessions, Apple Notes never downloaded from iCloud). The manifest and every state file are written whole or not at all (`common.write_atomic`); one cut short by a crash is read as empty (`common.read_json`). Half an emoji (a lone surrogate) is written as U+FFFD instead of failing its source.

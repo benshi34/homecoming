@@ -479,7 +479,11 @@ export interface FoundService {
 // Mail from a domain no directory knows: an obscure service, a shop, a club.
 export interface UnknownSender { domain: string; name?: string; emails: number; automated: number; first?: string | null; last?: string | null; visits: number; apps: string[] }
 
-export interface Discovery { found: FoundService[]; unmatched: UnknownSender[]; services: number }
+export interface Discovery {
+  found: FoundService[]; unmatched: UnknownSender[]; services: number;
+  // Evidence for built-in accounts, kept separate from the hub's not-yet-added services.
+  accounts?: Record<string, FoundService[]>;
+}
 
 // An account the person added (by hand, or by ticking a found one). It becomes a web source: request, wait,
 // download, import. Files go to corpus/imports/<folder>/ and imports.py's catch-alls read whatever is there.

@@ -16,7 +16,7 @@ from collections import Counter
 from pathlib import Path
 
 from apple_notes import _fields, _varint
-from common import HOME, LIB, NORM, RAW, ROOT, Writer, cloud_only, from_unix, ids_in, read_json, write_atomic
+from common import HOME, LIB, NORM, RAW, ROOT, Writer, cloud_only, from_unix, ids_in, left_out, read_json, write_atomic
 from email_parse import html_to_text
 from identity import ME, is_me_name
 
@@ -69,6 +69,10 @@ BOILERPLATE = re.compile(r"^(readme|license|licence|changelog|contributing|code_
                          re.I)
 MAX_BYTES = 60 * 2**20
 MAX_CHARS = 200_000
+MAX_PAGES = 60  # of a PDF
+MAX_SHARED = 100_000  # of a spreadsheet's shared strings
+# Folders the walk doesn't go into because of how their names end (apps, libraries, projects that are folders).
+NOT_FOLDERS = (".app", ".photoslibrary", ".framework", ".bundle", ".xcodeproj", ".logicx")
 # A password manager's or an authenticator's export (Chrome's Passwords.csv, 1Password's, Google Authenticator's):
 # a header naming passwords, one-time codes or secrets. Only its name is kept, never what's in it.
 SECRET_COLUMNS = re.compile(r"pass(word|wd|code)|otpauth|secret|totp|\b2fa\b|\bmfa\b", re.I)
@@ -93,7 +97,7 @@ READ_CLOUD = os.environ.get("UMP_READ_CLOUD_FILES") == "1"
 CLOUD_BUDGET = int(os.environ.get("UMP_CLOUD_BUDGET", 4 * 2**30))  # at most this much is brought down in one run; the rest waits
 CLOUD_WAIT = 300  # seconds one file may take to come down
 GIVE_BACK_BATCH = 25  # files handed back to the cloud at a time
-READER = "2"  # 2: who made each file and where it came from (made_by, downloaded_from)
+READER = "3"  # 2: who made each file and where it came from (made_by, downloaded_from). 3: what was cut is recorded (left_out)
 # What an app writes as a file's maker when it doesn't know who you are: names no one.
 APP_DEFAULT = re.compile(r"^(?:microsoft office user|office user|user|author|admin(?:istrator)?|windows user|owner|"
                          r"unknown|un-?named|python-docx)$", re.I)
@@ -179,10 +183,14 @@ def pdf_text(path):
     from pypdf import PdfReader
     reader = PdfReader(str(path))
     parts = []
-    for page in reader.pages[:60]:
+    pages = len(reader.pages)
+    for page in reader.pages[:MAX_PAGES]:
         parts.append(page.extract_text() or "")
         if sum(map(len, parts)) > MAX_CHARS:
             break
+    if len(parts) < pages:  # stopped at page 60, or once there was more text than is kept: the rest was never read
+        left_out("pdf_pages_not_read", path, cut=True, pages=pages - len(parts),
+                 detail=f"stopped at page {MAX_PAGES}" if len(parts) == MAX_PAGES else "enough text already")
     return "\n".join(parts)
 
 
@@ -214,7 +222,8 @@ def xlsx_text(path):
                 if el.tag == XL + "si":
                     shared.append("".join(t.text or "" for t in el.iter(XL + "t")))
                     el.clear()
-                    if len(shared) > 100_000:  # far more than the text kept: a data table, not a document
+                    if len(shared) > MAX_SHARED:  # far more than the text kept: a data table, not a document
+                        left_out("spreadsheet_strings_cut", path, cut=True, detail=f"only its first {MAX_SHARED:,} texts are looked up")
                         break
         targets = {}
         if "xl/_rels/workbook.xml.rels" in names:
@@ -224,6 +233,8 @@ def xlsx_text(path):
         out, size = [], 0
         for sheet in ET.parse(z.open("xl/workbook.xml")).getroot().iter(XL + "sheet"):
             part = targets.get(sheet.get(XL_REL))
+            if part in names and size > MAX_CHARS:  # enough text already: this sheet isn't opened
+                left_out("spreadsheet_sheets_not_read", path, cut=True, tally=True)
             if part not in names or size > MAX_CHARS:
                 continue
             out.append(f"Sheet: {sheet.get('name')}")
@@ -249,7 +260,8 @@ def xlsx_text(path):
                 if line:
                     out.append(line)
                     size += len(line)
-                if size > MAX_CHARS:
+                if size > MAX_CHARS:  # the rest of this sheet's rows aren't read (how many isn't known without reading them)
+                    left_out("spreadsheet_rows_not_read", path, cut=True, detail=str(sheet.get("name"))[:80])
                     break
         return "\n".join(out)
 
@@ -472,6 +484,7 @@ def roots(notes=None):
         r = Path(os.path.realpath(p))
         if label == "Obsidian" and r.parts[1:2] == ("Volumes",):  # another disk: macOS would ask first
             notes["vaults_on_other_disks"] = notes.get("vaults_on_other_disks", 0) + 1
+            left_out("vault_on_another_disk", p)
             continue
         if not r.is_dir() or any(r == q or q in r.parents for q in real):
             continue
@@ -489,15 +502,32 @@ def walk(root, skip=SKIP_DIRS, others=(), notes=None, left=None, downloads=False
     left = [] if left is None else left
     if cloud_only(root) and not READ_CLOUD:
         notes["folders_in_the_cloud_only"] = notes.get("folders_in_the_cloud_only", 0) + 1
+        left_out("folder_only_in_the_cloud", root)
         return
     for dp, dns, fns in os.walk(root):
         if dp != str(root) and looks_like_export(dp, dns, fns, downloads):
             left.append(dp)
             notes["unzipped_exports"] = notes.get("unzipped_exports", 0) + 1
+            left_out("unzipped_export_folder", dp)
             dns[:] = []
             continue
+        for d in dns:  # folders not gone into, each with why (what's in them isn't counted: that would mean walking them)
+            if d in skip:
+                left_out("skipped_folder_name", os.path.join(dp, d), detail=d)
+            elif d.startswith("."):
+                left_out("hidden_folder", os.path.join(dp, d), detail=d)
+            elif d.endswith(NOT_FOLDERS):
+                if not d.endswith(".logicx"):  # a Logic project is kept, as a name (below)
+                    left_out("app_or_library_folder", os.path.join(dp, d), detail=os.path.splitext(d)[1].lower())
+            elif d.endswith("_files") and {d[:-6] + ".html", d[:-6] + ".htm"} & set(fns):
+                left_out("saved_web_page_parts", os.path.join(dp, d))
+            elif Path(dp, d) == ROOT / "corpus":
+                left_out("the_corpus_itself", os.path.join(dp, d))
+            elif Path(dp, d) in others and Path(dp, d).name in GOOGLE_NOT_MINE + ("Library",):
+                left_out("other_peoples_shared_folder" if Path(dp, d).name in GOOGLE_NOT_MINE else "library_folder_in_vault",
+                         os.path.join(dp, d))  # (any other folder in `others` is read as a root of its own: not left out)
         dns[:] = [d for d in dns if d not in skip and not d.startswith(".")
-                  and not d.endswith((".app", ".photoslibrary", ".framework", ".bundle", ".xcodeproj", ".logicx"))
+                  and not d.endswith(NOT_FOLDERS)
                   and not (d.endswith("_files") and {d[:-6] + ".html", d[:-6] + ".htm"} & set(fns))  # a saved page's parts
                   and not (Path(dp, d) == ROOT / "corpus") and Path(dp, d) not in others]
         for d in [d for d in dns if cloud_only(os.path.join(dp, d))]:
@@ -506,7 +536,9 @@ def walk(root, skip=SKIP_DIRS, others=(), notes=None, left=None, downloads=False
                 continue
             dns.remove(d)
             notes["folders_in_the_cloud_only"] = notes.get("folders_in_the_cloud_only", 0) + 1
+            left_out("folder_only_in_the_cloud", os.path.join(dp, d))
         if "package.json" in fns and len(Path(dp).relative_to(root).parts) > 1:
+            left_out("javascript_package_folder", dp, files=len(fns))
             dns[:] = []  # a JavaScript package: skip its docs and dependencies
             continue
         counts = Counter(os.path.splitext(f[:-len(".icloud")] if f.endswith(".icloud") else f)[1].lower() for f in fns)
@@ -532,6 +564,8 @@ def main():
     forget = lambda rec: any(str((rec.get("meta") or {}).get("path") or rec.get("id") or "").startswith(d.rstrip("/") + "/")  # noqa: E731
                              for d in left)
     with Writer("documents", AVENUE, forget=forget) as w:
+        for d in left:
+            w.left_out("other_peoples_shared_folder", d)
         give_back, budget = GiveBack(w.notes), CLOUD_BUDGET
         previous = signal.getsignal(signal.SIGTERM)
         if READ_CLOUD:
@@ -574,11 +608,17 @@ def read_all(w, before, was, files, left, give_back, budget):
                     w.add(id=str(path), kind="document", ts=from_unix(st.st_mtime), author="me", title=real_name,
                           text=f"{real_name} (in iCloud, not downloaded)", thread=label, thread_name=str(path.parent),
                           meta={"root": label, "path": str(path.parent / real_name), "downloaded": False, **vault})
+                    w.left_out("only_in_the_cloud_name_kept", path.parent / real_name, cut=True, detail=ext)
+                elif ext in FEW_PER_FOLDER:
+                    w.left_out("many_alike_in_one_folder", path.parent / real_name, detail=ext)
+                else:
+                    w.left_out("not_a_document_type", path.parent / real_name, detail=ext or "(no extension)")
                 continue
             ext = path.suffix.lower()
             try:
                 st = path.stat()  # only the file's details: this doesn't download it
-            except OSError:
+            except OSError as e:
+                w.left_out("could_not_be_read", path, detail=type(e).__name__)
                 continue
             if ext in ONLINE_EXT:  # the document itself is online: on disk, only a link to it (not opened)
                 w.add(id=str(path), kind="document", ts=from_unix(st.st_mtime), author="me", title=path.stem,
@@ -596,11 +636,14 @@ def read_all(w, before, was, files, left, give_back, budget):
                           and not (was.get(str(path)) == [st.st_size, st.st_mtime_ns] and str(path) in before))
                 if wanted and st.st_size > budget:
                     w.notes["waiting_in_the_cloud"] = w.notes.get("waiting_in_the_cloud", 0) + 1  # the next run's
+                    w.left_out("cloud_download_budget_used_up", path, cut=True, bytes=st.st_size)
                 elif wanted:
                     budget -= st.st_size  # asked for: it counts, whether or not it all came down in time
                     fetched = fetch(path)
                     key = "read_from_the_cloud" if fetched else "not_brought_down"
                     w.notes[key] = w.notes.get(key, 0) + 1
+                    if not fetched:
+                        w.left_out("cloud_download_failed", path, cut=True, bytes=st.st_size)
             if cloud_only(path) and not fetched:
                 if was.get(str(path)) == [st.st_size, st.st_mtime_ns]:
                     files[str(path)] = was[str(path)]  # read before and given back: still read
@@ -610,6 +653,15 @@ def read_all(w, before, was, files, left, give_back, budget):
                           text=f"{name} (in {away}, not downloaded)", thread=label, thread_name=str(path.parent),
                           meta={"root": label, "path": str(path), "downloaded": False, "bytes": st.st_size, **vault})
                 w.notes[only] = w.notes.get(only, 0) + 1
+                if was.get(str(path)) == [st.st_size, st.st_mtime_ns] and str(path) in before:
+                    w.still_left_out(path)  # read in full on an earlier run: whatever was cut then still is
+                elif ext in TEXT_EXT or ext in CREATIVE_EXT:
+                    if ext in FEW_PER_FOLDER and counts[ext] > 5:
+                        w.left_out("many_alike_in_one_folder", path, detail=ext, bytes=st.st_size)
+                    else:  # a name-only record, this run's or an earlier one's
+                        w.left_out("only_in_the_cloud_name_kept", path, cut=True, detail=ext, bytes=st.st_size)
+                else:
+                    w.left_out("not_a_document_type", path, detail=ext or "(no extension)", bytes=st.st_size)
                 continue
             if ext in CREATIVE_EXT:
                 w.add(id=str(path), kind="document", ts=from_unix(st.st_mtime), author="me", is_me=True,
@@ -618,28 +670,48 @@ def read_all(w, before, was, files, left, give_back, budget):
                       meta={"root": label, "path": str(path), "type": CREATIVE_EXT[ext], "bytes": st.st_size,
                             "created": from_unix(getattr(st, "st_birthtime", 0))})
                 continue
-            if ext not in TEXT_EXT or st.st_size > MAX_BYTES or st.st_size == 0:
+            if ext not in TEXT_EXT:
+                w.left_out("not_a_document_type", path, detail=ext or "(no extension)", bytes=st.st_size)
                 continue
-            if ext in FEW_PER_FOLDER and (counts[ext] > 5 or st.st_size > FEW_PER_FOLDER[ext]):
+            if st.st_size > MAX_BYTES:
+                w.left_out("file_too_big", path, detail=ext, bytes=st.st_size)
+                continue
+            if st.st_size == 0:
+                w.left_out("empty_file", path, detail=ext)
+                continue
+            if ext in FEW_PER_FOLDER and counts[ext] > 5:
+                w.left_out("many_alike_in_one_folder", path, detail=ext, bytes=st.st_size)
+                continue
+            if ext in FEW_PER_FOLDER and st.st_size > FEW_PER_FOLDER[ext]:
+                w.left_out("plain_text_or_table_too_big", path, detail=ext, bytes=st.st_size)
                 continue
             if ext in (".md", ".markdown", ".txt", ".rst") and BOILERPLATE.match(name) \
                     and label not in ("Documents", "Obsidian"):
+                w.left_out("readme_or_license_file", path, bytes=st.st_size)
                 continue
             sig = [st.st_size, st.st_mtime_ns]
             files[str(path)] = sig
             if was.get(str(path)) == sig and str(path) in before:
+                w.still_left_out(path)  # whatever was cut when it was read still is
                 continue  # unchanged since it was read: its record carries over
             try:
                 text = extract(path, ext) or ""
             except Exception as e:  # unreadable / encrypted / malformed file: keep metadata only
                 text, err = "", type(e).__name__
+                w.left_out("could_not_be_read_name_kept", path, cut=True, detail=f"{ext} {err}", bytes=st.st_size)
             else:
                 err = None
             secret = ext in (".csv", ".tsv", ".xlsx", ".xlsm") and secret_columns(text, ext)
             if secret:  # passwords or one-time codes: only that the file is there
+                w.left_out("passwords_or_codes_name_kept", path, cut=True, chars=len(text))
                 text = ""
                 w.notes["password_files"] = w.notes.get("password_files", 0) + 1
-            text = re.sub(r"[ \t]+", " ", text).strip()[:MAX_CHARS]
+            text = re.sub(r"[ \t]+", " ", text).strip()
+            if len(text) > MAX_CHARS:
+                w.left_out("text_cut", path, cut=True, chars=len(text) - MAX_CHARS, detail=ext)
+            elif not text and not err and not secret:
+                w.left_out("no_text_found_name_kept", path, cut=True, detail=ext, bytes=st.st_size)  # a scan, pictures only
+            text = text[:MAX_CHARS]
             who = made_by(path, ext)
             mine = yours(who)  # False: the file names only other people, so it isn't written as yours
             w.add(id=str(path), kind="document", ts=from_unix(st.st_mtime),

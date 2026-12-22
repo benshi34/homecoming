@@ -34,12 +34,14 @@ ROOT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT_DIR))
 
 from common import NORM, RAW, Writer, write_atomic  # noqa: E402
-from email_parse import message_key, parse, record  # noqa: E402
+from email_parse import message_key, parse, record, unrecorded  # noqa: E402
 from identity import ME  # noqa: E402
 
 SYNC = RAW / "mail_sync"  # in the corpus folder (CORPUS_DIR): a trial corpus has accounts and stores of its own
 ACCOUNTS = SYNC / "accounts.json"
-READER = "1"  # what a message is read as: a change here (or to your addresses) reads every message again
+# What a message is read as: a change here (or to your addresses) reads every message again (from the store on this Mac:
+# nothing is downloaded). 2: what was cut from each is recorded (left_out), and kept with the record it was read as.
+READER = "2"
 VENV = Path.home() / "Library/Application Support/q1_user_model/tools/mail-venv"
 REQUIREMENTS = ROOT_DIR / "mail-requirements.txt"
 PACKAGES = ("requests", "msal", "imapclient", "google_auth_oauthlib")
@@ -132,6 +134,9 @@ FETCHERS = {"gmail_api": gmail_fetch, "graph": graph_fetch, "imap": imap_fetch}
 
 
 # ---------------------------------------------------------------- records
+EXPORT = "a mailbox export"  # what a message an export held, which couldn't be read into the store, is recorded as
+
+
 def reading_key():
     return hashlib.sha1(json.dumps([READER, sorted(ME["emails_l"])]).encode()).hexdigest()[:12]
 
@@ -139,7 +144,9 @@ def reading_key():
 def write_records(acct, store, sorted_by_mail=None, notes=None):
     """Every message in the account's store as a record, in normalized/<account>.jsonl: the service's own first, then
     the ones it no longer has, then an export's it never had. A message read before whose facts haven't changed keeps
-    the record it was read as. Earlier records of the source that no message here gives now are kept (Writer)."""
+    the record it was read as, and what was cut from it then (text past the caps, attachments' contents) is recorded
+    again. Earlier records of the source that no message here gives now are kept (Writer). What isn't written is
+    recorded as left out: a second copy of a message, one that can't be read."""
     if sorted_by_mail is None:
         import mail_app
         sorted_by_mail = mail_app.sorted_by_mail()
@@ -149,26 +156,38 @@ def write_records(acct, store, sorted_by_mail=None, notes=None):
     counts = {"from_the_service": 0, "gone_from_the_service": 0, "only_in_an_export": 0, "unreadable": 0}
     with Writer(acct["name"], AVENUE[acct["route"]], parser="connectors/mail_sync.py:write_records") as w:
         for key, mid, facts, gone, rec_key in rows:
+            where = "/".join(x for x in (acct["name"], facts.get("folder")) if x)  # where a message that isn't written was
             if mid and w.has(mid):
+                w.left_out("same_as_another", where, tally=True, detail="a message")
                 continue
             want = hashlib.sha1(json.dumps([base, facts, gone, sorted_by_mail.get(message_key(mid))],
                                            sort_keys=True).encode()).hexdigest()[:16]
             rec = store.record(key) if rec_key == want else None
+            cuts = rec.pop("_cuts", []) if rec else []  # what reading it cut from it: recorded once the mail is written
             if rec is None:
                 try:
                     f = dict(facts)
                     route = f.pop("route", acct["route"])
                     rec = record(store.raw(key), route=route, account=acct.get("address") or acct["name"],
                                  provider=f.pop("provider", None) or acct.get("provider"), gone=gone, sorted_by_mail=sorted_by_mail,
+                                 left_out=lambda *a, **k: cuts.append([a, k]),
                                  **{k: f.get(k) for k in ("folder", "role", "labels", "read", "flagged", "focused", "thread")})
-                except Exception:  # noqa: BLE001 - one message that can't be read: counted, the rest go on
+                except Exception as e:  # noqa: BLE001 - one message that can't be read: counted, the rest go on
                     counts["unreadable"] += 1
+                    w.left_out("could_not_be_read", where, tally=True, detail=f"a message: {type(e).__name__}")
                     continue
-                store.set_record(key, want, rec)
+                store.set_record(key, want, {**rec, "_cuts": cuts} if cuts else rec)
             if w.has(rec["id"]):
+                w.left_out("same_as_another", where, tally=True, detail="a message")
                 continue
             w.add(kind="email", **rec)
+            for a, k in cuts:
+                w.left_out(*a, **k)
             counts["only_in_an_export" if key.startswith("export:") else "gone_from_the_service" if gone else "from_the_service"] += 1
+        if "export_unreadable" not in (notes or {}):  # no export read this time: what the last one's reading left out still is
+            w.still_left_out(EXPORT)
+        for _ in range(int((notes or {}).get("export_unreadable") or 0)):
+            w.left_out("could_not_be_read", EXPORT, tally=True, detail="a message")
         w.notes.update({k: v for k, v in {**counts, **(notes or {})}.items() if v})
     store.commit()
     return counts
@@ -187,7 +206,7 @@ class ExportFeed:
 
     def add(self, raw, folder=None, takeout=False):
         try:
-            mid = parse(raw)["id"]
+            mid = parse(raw, record=unrecorded)["id"]
         except Exception:  # noqa: BLE001 - counted
             self.unreadable += 1
             return

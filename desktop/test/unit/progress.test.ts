@@ -100,11 +100,48 @@ describe('progress', () => {
 });
 
 describe('Setup Assistant steps', () => {
+  test('library problems stay visible until fixed; an old progress page resumes at identity', () => {
+    const pending = assistantSteps(views({ probe: null }));
+    assert.equal(pending[stepIndex(pending, 'library')].id, 'library', 'wait for a check before skipping its saved page');
+    const p = probe();
+    for (const broken of [
+      { ...p, corpus: { ...p.corpus, in_icloud: true } },
+      { ...p, corpus: { ...p.corpus, free_bytes: 1e9 } },
+      { ...p, python: { ...p.python, cryptography: false } },
+    ]) {
+      const steps = assistantSteps(views({ probe: broken }));
+      assert.ok(steps.some((s) => s.id === 'library'));
+      assert.equal(steps[stepIndex(steps, 'library')].id, 'library');
+      assert.ok(!steps.some((s) => s.id === 'mac'));
+    }
+    const fixed = assistantSteps(views());
+    assert.equal(fixed[stepIndex(fixed, 'library')].id, 'identity');
+  });
+
+  test('account defaults use evidence and prior collection, not popularity', () => {
+    const found = (slug: string, extra: Partial<FoundService> = {}): FoundService => ({
+      slug, name: slug, domains: [`${slug}.com`], emails: 0, automated: 0, visits: 0, apps: [], ...extra,
+    });
+    const vs = views({ state: state((s) => { s.sources.reddit = { skipped: 'Not now' }; }), stats: stats({ linkedin: { count: 3 } }) });
+    vs.find((v) => v.id === 'spotify')!.signIn = { state: 'in' };
+    const picks = defaultChosen(vs, {
+      services: 5, unmatched: [],
+      accounts: {
+        instagram: [found('instagram', { automated: 2 })],
+        reddit: [found('reddit', { visits: 20 })],
+        google_photos_drive: [found('google', { visits: 40 })],
+      },
+      found: [found('duolingo', { apps: ['Duolingo'] }), found('newsletter', { emails: 100 }), found('strava', { visits: 5 })],
+    });
+    assert.deepEqual(new Set(picks), new Set(['spotify', 'instagram', 'linkedin', 'found:duolingo', 'found:strava']));
+    assert.deepEqual(defaultChosen(views()), []);
+  });
+
   test('setting up ends once this Mac is being read; the iPhone and accounts are a part of their own, for later', () => {
     const setup = assistantSteps(views());
-    assert.deepEqual(setup.map((s) => s.id), ['welcome', 'access', 'library', 'mac', 'identity', 'ai', 'done'],
+    assert.deepEqual(setup.map((s) => s.id), ['welcome', 'access', 'identity', 'ai', 'done'],
       'who you are once there is data on this Mac; AI for Ask; nothing to request or back up');
-    const more = assistantSteps(views(), undefined, 'more');
+    const more = assistantSteps(views(), ['other_mail', 'maps_timeline'], 'more');
     assert.deepEqual(more.slice(0, 3).map((s) => s.id), ['iphone', 'accounts', 'notifications'], 'notifications asked for before anything waits on them');
     assert.deepEqual(more.slice(-2).map((s) => s.id), ['keep', 'added'], 'keeping history going last');
     assert.ok(![...setup, ...more].some((s) => s.id === 'mail' || s.id === 'extras'), 'no Extras section');
@@ -131,8 +168,9 @@ describe('Setup Assistant steps', () => {
     const vs = views();
     const exports = assistantSteps(vs, undefined, 'more').filter((s) => s.kind === 'export').map((s) => s.sourceId);
     assert.deepEqual(exports, defaultChosen(vs));
-    assert.ok(exports.indexOf('spotify') < exports.indexOf('google_takeout'));
-    assert.ok(!exports.includes('google_photos_drive'), 'optional accounts start off');
+    assert.deepEqual(exports, [], 'no evidence: no accounts assumed');
+    const ordered = assistantSteps(vs, ['google_takeout', 'spotify'], 'more').map((s) => s.sourceId);
+    assert.ok(ordered.indexOf('spotify') < ordered.indexOf('google_takeout'));
     const picked = assistantSteps(vs, ['instagram', 'discord'], 'more').filter((s) => s.kind === 'export').map((s) => s.sourceId);
     assert.deepEqual(picked, ['discord', 'instagram']);
     assert.deepEqual(assistantSteps(vs, [], 'more').filter((s) => s.kind === 'export'), []);
@@ -213,7 +251,7 @@ describe('Setup Assistant steps', () => {
     assert.equal(steps[stepIndex(steps, 'mail')].id, 'keep', 'a page that is gone (Outlook and other email): carry on there');
     assert.equal(steps[stepIndex(steps, 'extras')].id, 'keep');
     const setup = assistantSteps(views());
-    assert.equal(setup[stepIndex(setup, 'history')].id, 'library', 'a step saved before the History page was split');
+    for (const id of ['history', 'library', 'mac']) assert.equal(setup[stepIndex(setup, id)].id, 'identity', 'resume at the next decision');
     assert.equal(stepIndex(setup, undefined), 0);
     assert.equal(stepIndex(setup, 'nonsense'), 0);
   });

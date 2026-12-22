@@ -18,9 +18,11 @@ def main():
             for f in sorted((LIB / "Application Support" / folder / "User/History").glob("*/entries.json")):
                 try:
                     d = json.loads(f.read_text())
-                except (ValueError, OSError):
+                except (ValueError, OSError) as e:
+                    w.left_out("could_not_be_read", f, detail=type(e).__name__)
                     continue
                 if not isinstance(d, dict):  # not a history of a file
+                    w.left_out("not_a_file_history", f)
                     continue
                 resource = d.get("resource") if isinstance(d.get("resource"), str) else ""
                 uri = urlparse(resource)
@@ -34,7 +36,10 @@ def main():
                         ts = None
                     rid = f"{editor}:{f.parent.name}:{e.get('id') if isinstance(e, dict) else None}"
                     if not ts or w.has(rid):  # and a version listed twice is one
+                        w.left_out("same_as_another" if ts else "row_without_time", f"{editor} local history", tally=True)
                         continue
+                    # the copy of the file the editor saved then isn't read: only that it was saved, and when
+                    w.left_out("saved_copy_not_kept", f"{editor} local history", cut=True, tally=True)
                     w.add(id=rid, kind="file_edit", ts=ts,
                           author="me", is_me=True, title=name, thread=path, thread_name=name, text=f"Edited {path}",
                           meta={"editor": editor, "path": path, "how": e.get("source")})

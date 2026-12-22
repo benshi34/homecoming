@@ -76,6 +76,9 @@ KINDS = {"post", "message", "comment", "note", "event", "reminder", "visit", "se
          "trip", "media", "listen", "watch", "read", "review", "contact", "follow", "like", "photo", "document",
          "activity", "saved", "record"}
 FIELDS = ("time", "title", "text", "author", "thread", "thread_name", "url", "id")
+MAX_TITLE = 300  # characters of a title
+MAX_FIELDS = 40  # of an item's fields kept with it (meta.fields)
+MAX_VALUES = 30  # of a field's values, when it's a list of them
 
 
 def folder_key(folder):
@@ -186,7 +189,7 @@ def unpacked(e):
     return out.decode("utf-8-sig", "replace")
 
 
-def xml_data(text):
+def xml_data(text, left=None):
     """An XML file as dicts and lists: an element's children by tag (a repeated tag a list), a leaf its text."""
     # A DOCTYPE that only names its DTD (Evernote's <!DOCTYPE en-export SYSTEM "...dtd">) is fine: it isn't fetched.
     # One with declarations of its own ([...]) or any entity isn't read: no billion laughs.
@@ -194,7 +197,10 @@ def xml_data(text):
     if re.search(r"<!DOCTYPE[^>]*\[|<!ENTITY", text[:root.start() if root else len(text)], re.I):
         raise ValueError("XML that declares entities isn't read")
 
+    attributes = set()
+
     def conv(el):
+        attributes.update(el.keys())
         if not len(el):
             return (el.text or "").strip()
         out = {}
@@ -202,9 +208,12 @@ def xml_data(text):
             out.setdefault(c.tag, []).append(conv(c))
         return {k: v[0] if len(v) == 1 else v for k, v in out.items()}
     try:
-        return conv(ET.fromstring(text.lstrip("\ufeff").encode("utf-8")))
+        data = conv(ET.fromstring(text.lstrip("\ufeff").encode("utf-8")))
     except ET.ParseError as x:
         raise ValueError(str(x)) from x
+    if attributes and left:  # only elements and their text are read: <note id="7"> keeps no id
+        left("xml_attributes_not_read", cut=True, detail=", ".join(sorted(attributes)[:8]))
+    return data
 
 
 # Where an OFX file's transactions are: (message set, its statements, the account they're of).
@@ -245,7 +254,7 @@ def ofx_time(v):
     return t + f"{sign or '+'}{int(oh):02}:{int(om or 0):02}"  # [-5:EST], [0:GMT], [+5.30:IST], [+5.45:NPT]
 
 
-def ofx_data(text):
+def ofx_data(text, left=None):
     """An OFX, QFX or QBO file's transactions, by message set (see the top). The header before <OFX> (OFXHEADER:100
     and its lines, or <?xml?><?OFX?>) is passed over. In 1.x's SGML a leaf's value runs to the next tag and its end
     tag may be left out; an aggregate's end tag isn't. A tag with no value that's never closed (a bank's empty <MEMO>)
@@ -291,7 +300,10 @@ def ofx_data(text):
     tree, out = conv(top), {}
     for msgs, statements, acct in OFX_STATEMENTS:
         for st in under(tree, f"OFX.{msgs}.{statements}"):
-            last4 = re.sub(r"\D", "", str(get(st, f"{acct}.ACCTID") or ""))[-4:]
+            digits = re.sub(r"\D", "", str(get(st, f"{acct}.ACCTID") or ""))
+            last4 = digits[-4:]
+            if len(digits) > 4 and left:
+                left("account_number_last_four_digits_kept", cut=True, tally=True)
             for t in under(st, "BANKTRANLIST.STMTTRN"):
                 out.setdefault(msgs, []).append({**{k: ofx_time(v) if k.startswith("DT") else v for k, v in t.items()},
                                                  **({"CURDEF": st["CURDEF"]} if st.get("CURDEF") else {}),
@@ -299,24 +311,33 @@ def ofx_data(text):
     return out
 
 
-def parse(e, header=None):
+def parse(e, header=None, left=None, tables=None):
+    """An export file as data. left(reason, ...): told what of the file isn't read. tables: a dict that gets, for a CSV
+    read by its header, its lines and the places of the ones read (so the lines in no table can be counted)."""
     name = e.path.lower()
     text = None
     if name.endswith(".gz"):
         name, text = name[:-3], unpacked(e)
     if name.endswith((".ofx", ".qfx", ".qbo")):
-        return ofx_data(text if text is not None else ofx_text(e))
+        return ofx_data(text if text is not None else ofx_text(e), left)
     if name.endswith((".xml", ".enex")):
-        return xml_data(text if text is not None else e.text())
+        return xml_data(text if text is not None else e.text(), left)
     if name.endswith(".csv"):
         text = (text if text is not None else csv_text(e)).lstrip("\ufeff")
         if header:  # one table of several: from its header line to the next blank line
             lines = text.splitlines()
             start = next((i for i, x in enumerate(lines) if x.replace('"', "").lstrip().startswith(header.replace('"', "").lstrip())), None)
+            if tables is not None:
+                tables.setdefault("lines", lines)
+                tables.setdefault("read", set())
             if start is None:
                 return []
             end = next((i for i in range(start + 1, len(lines)) if not lines[i].strip()), len(lines))
+            if tables is not None:
+                tables["read"].update(range(start, end))
             text = "\n".join(lines[start:end])
+        elif tables is not None:
+            tables["whole"] = True
         return list(csv.DictReader(io.StringIO(text)))
     text = text if text is not None else e.text()
     if name.endswith(".js"):  # window.YTD.x.part0 = [...] and friends
@@ -328,7 +349,7 @@ def scalar(v):
     if isinstance(v, (str, int, float, bool)):
         return v
     if isinstance(v, list) and all(isinstance(x, (str, int, float)) for x in v):
-        return ", ".join(str(x) for x in v[:30])
+        return ", ".join(str(x) for x in v[:MAX_VALUES])
     if isinstance(v, list) and v and all(isinstance(x, str) or isinstance(x, dict) and isinstance(x.get("text"), str) for x in v):
         return "".join(x if isinstance(x, str) else x["text"] for x in v)  # Telegram's text: plain parts and {type, text} ones
     return None
@@ -448,29 +469,42 @@ def utc(v):
     return v
 
 
-def records(mapping, entries, when=None, is_me=None):
+def records(mapping, entries, when=None, is_me=None, left=None):
     """(rule index, entry, record) for every item a mapping finds. when(value) -> ISO time or None;
-    is_me(value) -> whether an author value is the export's owner."""
+    is_me(value) -> whether an author value is the export's owner. left(file, reason, what, ...): told what a file's
+    rules leave out of it or cut short (Writer.left_out's arguments after the file's path). It's lost only if the
+    mapping takes the file, which the caller knows: a file that gives no record is left to imports.py's catch-all."""
     when = when or (lambda v: None)
     is_me = is_me or (lambda v: False)
+    left = left or (lambda *a, **k: None)
     for e in entries:
         rules = [(i, r) for i, r in enumerate(mapping["items"]) if matches(r, e.path)]
         if not rules:
             continue
         parsed = {}
         deleted = any(fnmatch(e.path, g) for g in mapping.get("deleted", []))
+        tables = {}  # a CSV read by its headers: its lines, and which of them were in a table that was read
+        lists = {}  # (path, header) -> [items in that list, the places of the ones a rule took]
         for i, r in rules:
             try:
                 if r.get("header") not in parsed:
-                    parsed[r.get("header")] = parse(e, r.get("header"))
-            except Exception:  # noqa: BLE001 - not what its name says, damaged, too deep (RecursionError) or a CSV field
-                break              # too long (csv.Error): the catch-all has it, and no other export is stopped by it
+                    parsed[r.get("header")] = parse(e, r.get("header"), tables=tables,
+                                                    left=lambda reason, **how: left(e.path, reason, e.path, **how))
+            except Exception as x:  # noqa: BLE001 - not what its name says, damaged, too deep (RecursionError) or a CSV field
+                # too long (csv.Error): the catch-all has it, and no other export is stopped by it
+                left(e.path, "could_not_be_read", e.path, detail=f"by its mapping: {type(x).__name__}")
+                break
             data = parsed[r.get("header")]
             here = {}  # (overlap) how many items this file has given each id so far
+            part = r["path"] or r.get("header", "")
+            seen = lists.setdefault((r["path"], r.get("header")), [0, set()])
+            named = {f.split(".")[0] for k in FIELDS for f in strings(r.get(k))}  # the fields its rule reads into (a.b reads a)
             for n, (it, ctx) in enumerate(items_at(data, r["path"])):
+                seen[0] = max(seen[0], n + 1)
                 it = it if isinstance(it, dict) else {"value": it}
                 if not picked(r, it, e.path, ctx):
                     continue
+                seen[1].add(n)
                 one = lambda k: first(it, r.get(k), e.path, ctx, r)
                 text = "\n".join(str(v) for f in r.get("text", []) for v in [value(it, f, e.path, ctx, r)] if v not in (None, ""))
                 title, ident = one("title"), one("id")
@@ -481,18 +515,45 @@ def records(mapping, entries, when=None, is_me=None):
                     rid += f"#{here[rid]}" if here[rid] > 1 else ""
                 author = "me" if r.get("author") == "me" else one("author")
                 fields = {k: scalar(v) for k, v in it.items() if k is not None and k not in r.get("omit", ()) and scalar(v) not in (None, "")}
+                ts = when(time_of(r, it, e.path, ctx)) if r.get("time") else None
+                # What of this item isn't kept. By the thousand, so counted by file and field, not listed by item.
+                for k, v in it.items():
+                    if k is None:  # a CSV row with more cells than its header has columns
+                        left(e.path, "cells_past_the_header", e.path, cut=True, tally=True, detail=part)
+                    elif k in r.get("omit", ()):
+                        if scalar(v) not in (None, ""):
+                            left(e.path, "field_left_out_by_mapping", e.path, cut=True, tally=True, detail=str(k)[:80])
+                    elif scalar(v) is None and v not in (None, "", [], {}) and str(k) not in named:
+                        left(e.path, "nested_value_not_kept", e.path, cut=True, tally=True, detail=str(k)[:80])
+                    elif isinstance(v, list) and len(v) > MAX_VALUES and all(isinstance(x, (str, int, float)) for x in v):
+                        left(e.path, "list_cut", e.path, cut=True, tally=True, rows=len(v) - MAX_VALUES,
+                             detail=f"{str(k)[:60]}: only its first {MAX_VALUES} values kept")
+                if len(fields) > MAX_FIELDS:
+                    left(e.path, "list_cut", e.path, cut=True, tally=True, rows=len(fields) - MAX_FIELDS,
+                         detail=f"{part}: only an item's first {MAX_FIELDS} fields kept")
+                if title not in (None, "") and len(str(title)) > MAX_TITLE:
+                    left(e.path, "text_cut", rid, cut=True, chars=len(str(title)) - MAX_TITLE, detail="title")
+                if r.get("time") and ts is None and any(field(it, f, e.path, ctx) not in (None, "") for f in strings(r["time"])):
+                    left(e.path, "time_not_understood", e.path, cut=True, tally=True, detail=part)
                 rec = {"id": rid, "kind": r["kind"],
-                       "ts": when(time_of(r, it, e.path, ctx)) if r.get("time") else None,
-                       "title": str(title)[:300] if title not in (None, "") else None,
+                       "ts": ts,
+                       "title": str(title)[:MAX_TITLE] if title not in (None, "") else None,
                        "text": text or (str(title) if title else "; ".join(f"{k}: {v}" for k, v in list(fields.items())[:20])),
                        "author": str(author) if author not in (None, "") else None,
                        "is_me": author == "me" or picked(r, it, e.path, ctx, ("mine",)) or (author is not None and is_me(str(author))),
                        "thread": str(one("thread")) if one("thread") is not None else None,
                        "thread_name": str(one("thread_name")) if one("thread_name") is not None else None,
                        "url": str(one("url")) if one("url") else None,
-                       "meta": {"file": e.path, "mapped": r["describe"], "fields": dict(list(fields.items())[:40]),
+                       "meta": {"file": e.path, "mapped": r["describe"], "fields": dict(list(fields.items())[:MAX_FIELDS]),
                                 **({"tier": "deleted"} if deleted else {})}}
                 yield i, e, {k: v for k, v in rec.items() if v is not None}
+        for (path, header), (n, took) in lists.items():
+            if took and n > len(took):  # rows no rule on this list wanted (its needs, where and unless)
+                left(e.path, "row_not_picked_by_mapping", e.path, rows=n - len(took), detail=path or header or "")
+        if tables.get("read") and not tables.get("whole"):
+            outside = sum(1 for j, line in enumerate(tables["lines"]) if line.strip() and j not in tables["read"])
+            if outside:  # a file of several tables, read by their headers: the lines in none of the ones read
+                left(e.path, "csv_lines_outside_the_tables_read", e.path, rows=outside)
 
 
 def mapped_exports(es, W, used):
@@ -511,15 +572,39 @@ def mapped_exports(es, W, used):
         SOURCES.add(source)
         AV.setdefault(source, f"The {m['service'] or folder} export in corpus/imports/{folder}/, read with the mapping in "
                               f"corpus/mappings/{folder}.json. {DROP}")
-        for i, e, rec in records(m, mine, when=leftover_time, is_me=lambda a: is_me_name(a) or is_me_email(a)):
+        # What the rules leave out of a file is lost only once the mapping has taken the file (a record came of it:
+        # until then the catch-all still has it whole), so it waits here until that's known.
+        waiting, w = [], None
+        whole = set()  # files taken whole for a rule that reads one list of them: said once each
+
+        def tell(w, *a, **k):  # (a stand-in for a Writer, as the tests have, may keep no such record)
+            getattr(w, "left_out", lambda *a, **k: None)(*a, **k)
+
+        def settle(w):
+            for file, a, k in waiting:
+                if file in used or file in MAPPED:
+                    tell(w, *a, **k)
+            waiting[:] = [x for x in waiting if not (x[0] in used or x[0] in MAPPED)]
+        for i, e, rec in records(m, mine, when=leftover_time, is_me=lambda a: is_me_name(a) or is_me_email(a),
+                                 left=lambda file, *a, **k: waiting.append((file, a, k))):
             w = W(source)
+            path = m["items"][i]["path"].split("*")[0].rstrip(".")  # chats.list.*.messages: the catch-all leaves chats.list
             if w.has(rec["id"]):
                 note = "in_another_file" if m["items"][i].get("overlap") else "same_id_as_another"
                 w.notes[note] = w.notes.get(note, 0) + 1
+                # in_another_file: the same item, kept once. same_id_as_another: the mapping's id field isn't unique,
+                # so this is another item, and it's lost.
+                tell(w, "same_as_another" if note == "in_another_file" else "same_id_as_another_item", e.path, tally=True,
+                     detail=m["items"][i]["path"] or m["items"][i].get("header", ""))
             else:
                 w.add(**rec)
-            path = m["items"][i]["path"].split("*")[0].rstrip(".")  # chats.list.*.messages: the catch-all leaves chats.list
             if path and e.path.lower().endswith((".json", ".csv", ".js")):
                 MAPPED.setdefault(e.path, set()).add(path)
             else:  # the whole file ("", or "*": every list in it), or one the catch-all can't read (XML)
                 used.add(e.path)
+                if path and (e.path, path) not in whole:  # an XML or OFX file: the rest of it is read by nothing
+                    whole.add((e.path, path))
+                    tell(w, "only_the_mapped_list_kept", e.path, cut=True, detail=path)
+            settle(w)
+        if w is not None:
+            settle(w)
