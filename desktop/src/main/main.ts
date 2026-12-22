@@ -30,7 +30,7 @@ import { exploreRunner } from './explore.ts';
 import { agentPrompt, type AgentOutcome, type AgentRun, runAgent, visitPrompt } from './export_agent.ts';
 import { dailyRead, loginItemWanted, trayNeeds } from './background.ts';
 import { FolderWatcher, importDirFor, moveInto } from './downloads.ts';
-import { errorsBySource, JobQueue, labelFor, type Runner } from './jobs.ts';
+import { errorsBySource, JobQueue, labelFor, type JobSpec, type Runner } from './jobs.ts';
 import { Pusher } from './push.ts';
 import { badPlace, exportName, LibraryExport } from './library_export.ts';
 import { adoptFolder, resolvePaths, urlOverrides, setSetupEnv } from './paths.ts';
@@ -1276,18 +1276,26 @@ let watcherOn = false;
 
 // A setting in Your Setup changed: the connectors hear of it, and what it changes is read again. A browser turned on
 // or off: browsing history. The phone region: the probe (identity's numbers), and the sources that put names to
-// numbers (Messages, calls).
+// numbers (Messages, calls). Documents only in the cloud turned on: documents, to read them (off: nothing to do;
+// what was read stays).
 function setupChanged(was: Snapshot['settings'], now: Snapshot['settings']) {
   applySetupEnv();
   if ((was.agentBrowser ?? '') !== (now.agentBrowser ?? '')) void checkBrowserSignIns().then(push); // another browser's sign-ins
   if (READONLY) return;
   const same = (a?: string[], b?: string[]) => JSON.stringify([...(a ?? [])].sort()) === JSON.stringify([...(b ?? [])].sort());
-  const run = (ids: string[]) => {
+  const spec = (ids: string[]): JobSpec | null => {
     // Not one you skipped ("I don't use it"), as the daily read leaves it.
     const srcs = ids.map((id) => BY_ID[id]).filter((x) => x?.connector && probe?.sources[x.connector] === 'ok' && !store.state.sources[x.id]?.skipped);
-    if (srcs.length) queue.add({ kind: 'connectors', label: labelFor({ kind: 'connectors', connectors: srcs.map((x) => x.connector!) }), sourceIds: srcs.map((x) => x.id), connectors: srcs.map((x) => x.connector!) });
+    return srcs.length ? { kind: 'connectors', label: labelFor({ kind: 'connectors', connectors: srcs.map((x) => x.connector!) }), sourceIds: srcs.map((x) => x.id), connectors: srcs.map((x) => x.connector!) } : null;
+  };
+  const run = (ids: string[]) => {
+    const s = spec(ids);
+    if (s) queue.add(s);
   };
   if (!same(was.historyOff, now.historyOff)) run(['browser_history']);
+  // documents.py reads the cloud switch when it starts: a read under the old setting starts over (turned off, it stops
+  // bringing files down and gives back what it read); turned on, the documents are read again after any read running now
+  if (!!was.cloudFiles !== !!now.cloudFiles) queue.restartFor('documents', now.cloudFiles ? spec(['documents']) ?? undefined : undefined);
   if ((was.phoneRegion ?? '') !== (now.phoneRegion ?? '')) {
     void refresh().then(() => refreshCandidates());
     run(['imessage', 'calls', 'whatsapp']); // whose number is whose: WhatsApp matches names by number too

@@ -3,6 +3,7 @@ maintained by the forensics community, plus an adapter from its output to our re
 
     python3 connectors/ileapp.py              # run iLEAPP on the latest Finder backup, then import its results
     python3 connectors/ileapp.py --skip-run   # re-import the last run
+    python3 connectors/ileapp.py --skip-run --only weChat Airbnb   # re-import these modules of it only
     python3 connectors/ileapp.py --install    # (re)install iLEAPP's packages from the bundled wheels
 
 Why: ~450 modules covering iOS versions and apps beyond this phone, with bugs reported and fixed upstream.
@@ -11,8 +12,9 @@ modules for apps it misses (connectors/ileapp_modules/, in iLEAPP's format so th
 adapter. Upstream bugs and gaps we've hit are tracked in connectors/ILEAPP.md.
 
 Offline: iLEAPP comes with the app (connectors/vendor/iLEAPP, the pinned release minus its tests and the modules
-we never run) and so do its packages (connectors/vendor/ileapp-wheels). Installing makes a virtualenv from those
-with pip --no-index: nothing is downloaded, ever. vendor/update_ileapp.sh rebuilds both, deliberately.
+we never run) and so do its packages (connectors/vendor/ileapp-wheels). From source, installing makes a virtualenv
+from those with pip --no-index: nothing is downloaded, ever. The app has them installed when it's built
+(vendor/ileapp-packages), so they're signed with it. vendor/update_ileapp.sh rebuilds both, deliberately.
 
 Run: iLEAPP reads our decrypted mirror (iphone_backup.py), not the encrypted backup: build_view() lays the
 mirror out as hard links in the phone's own layout (private/var/mobile/..., the mapping iLEAPP's iTunes reader
@@ -58,6 +60,11 @@ import whatsapp
 
 from common import CORPUS, HOME, IPHONE, NORM, Writer, ids_in, read_manifest, tables, write_manifest
 
+try:
+    from compression import zstd  # Python 3.14 on, in the standard library: nothing to vendor
+except ImportError:  # an older Python: compressed WeChat bodies keep their label
+    zstd = None
+
 ILEAPP_VERSION = "v2026.4.4"  # the vendored release; bump with vendor/update_ileapp.sh and re-check ILEAPP.md
 VENDOR = Path(__file__).resolve().parent / "vendor"
 ILEAPP = VENDOR / "iLEAPP"
@@ -66,6 +73,8 @@ REQUIREMENTS = VENDOR / "ileapp-requirements.txt"
 BASE = HOME / "Library/Application Support/q1_user_model"
 TOOLS = BASE / "tools"
 VENV_PY = TOOLS / f"ileapp-venv-{ILEAPP_VERSION}/bin/python"
+# In the app, iLEAPP's packages are installed when it's built (desktop/scripts/package_mac.mjs), not into VENV_PY.
+PACKAGES = VENDOR / "ileapp-packages"
 OUT = BASE / "ileapp"
 CUSTOM = Path(__file__).resolve().parent / "ileapp_modules"
 MIN_FREE = 15e9  # iLEAPP's working files for this backup peaked near 10 GB (vendored copy, 2026-10-12)
@@ -113,14 +122,22 @@ CONVERSATIONS = {
                        "textColumn": "message", "directionColumn": "direction_as_stored", "directionSentValue": "0",
                        "timeColumn": "sent", "typeColumn": "type_as_stored"},
 }
-# WeChat message types (MM.sqlite Type); WCDB compresses newer bodies with zstd and a dictionary iLEAPP doesn't
-# apply, so those keep only their type label.
+# WeChat message types (MM.sqlite Type). WCDB, WeChat's database layer, compresses bodies with zstd and a dictionary of
+# its own (frame dictionary id 5 on the phone read in 2026-10; 716 of 2,028 bodies, 50 of them text), which is in the
+# WeChat app, not in the backup: a body can't be read without it (ILEAPP.md #12). A dictionary put in WECHAT_DICTS as
+# <id>.dict is used; a frame with none (id 0) is read as it is; the rest keep their type label, and text says so.
+ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+WECHAT_DICTS = HOME / "Library/Application Support/q1_user_model/wechat-dicts"
 WECHAT_TYPES = {"1": "text", "3": "image", "34": "voice message", "42": "contact card", "43": "video",
                 "47": "sticker", "48": "location", "49": "link/file/mini-program", "50": "call", "62": "short video",
                 "10000": "system message", "10002": "recalled message"}
 # Exact duplicate rows are collapsed (iLEAPP joins can repeat a row, e.g. Airbnb ~3x), except where the module
 # exposes no message id and distinct messages can look identical (WhatsApp photo bursts in the same second).
 KEEP_DUPLICATES = {"whatsAppMessages"}
+# Columns a module's join repeats a row over, once with a value and once without: Airbnb's users table holds the account
+# twice, with and without a display name, so every sent message comes out twice (ILEAPP.md #11). Rows alike but for
+# these are one row, the one with a value.
+FAN_OUT = {"airbnb_messages": ("sender_display_name",)}
 # Rows that aren't the user's: Venmo's cached public and friends feeds are other people's payments.
 # Venmo's cached users are everyone who appeared in any feed; keep friends and requests (people the user paid are
 # named in their own transactions).
@@ -149,11 +166,24 @@ FIXED = {"private/var/db/": "DatabaseDomain", "private/var/installd/": "InstallD
 
 # ---------------------------------------------------------------------------------------------- running
 
+def python():
+    """The Python iLEAPP runs with, and its environment. In the app, the app's own Python with the packages built
+    into it: code installed after the app was signed wouldn't load under macOS's hardened runtime. From source, the
+    virtualenv install() makes."""
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    if PACKAGES.is_dir():
+        return Path(sys.executable), {**env, "PYTHONPATH": str(PACKAGES)}
+    return VENV_PY, env
+
+
 def install():
-    """A virtualenv with iLEAPP's packages, from the wheels that come with the app: --no-index, so pip never looks
-    online. Wheels are built for one Python (vendor/update_ileapp.sh); another one is told so, not served a download."""
+    """A virtualenv with iLEAPP's packages, from the wheels that come with the repository: --no-index, so pip never
+    looks online. Wheels are built for one Python (vendor/update_ileapp.sh); another one is told so, not served a
+    download. The app has them built in: nothing to install."""
     if not (ILEAPP / "ileapp.py").exists():
         sys.exit(f"[ileapp] the bundled iLEAPP is missing ({ILEAPP})")
+    if PACKAGES.is_dir():
+        return
     TOOLS.mkdir(parents=True, exist_ok=True)
     if not VENV_PY.exists():
         # Its Python can be gone (the app moved, from the disk image to Applications, or was replaced): start over.
@@ -182,8 +212,9 @@ def write_profile(path):
               "json.dump({'leapp': 'ileapp', 'format_version': 1, 'plugins': names}, open(sys.argv[1], 'w'))\n"
               "print(len(names))")
     extra = [str(CUSTOM)] if any(CUSTOM.glob("*.py")) else []
-    r = subprocess.run([str(VENV_PY), "-c", script, str(path), EXCLUDE_MODULES, *extra], cwd=ILEAPP,
-                       capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+    py, env = python()
+    r = subprocess.run([str(py), "-c", script, str(path), EXCLUDE_MODULES, *extra], cwd=ILEAPP,
+                       capture_output=True, text=True, env=env)
     try:
         return int(r.stdout.strip().splitlines()[-1])
     except (IndexError, ValueError):  # a module that doesn't load stops iLEAPP's plugin loader, and iLEAPP with it
@@ -235,7 +266,8 @@ def build_view(view):
 
 
 def run(backup=None, force=False):
-    if not (ILEAPP / "ileapp.py").exists() or not VENV_PY.exists():
+    py, env = python()
+    if not (ILEAPP / "ileapp.py").exists() or not py.exists():
         install()
     # The backup iphone.py has just copied (Finder may have started another since: only its name is needed here).
     bk = backup if isinstance(backup, iphone_backup.Backup) else iphone_backup.Backup(backup)
@@ -255,14 +287,13 @@ def run(backup=None, force=False):
     view = IPHONE.parent / "ileapp_view"
     linked = build_view(view)
     print(f"[ileapp] iLEAPP {installed_version()}, {n} plugins, {linked:,} files from the mirror of {bk.describe()}")
-    cmd = [str(VENV_PY), "-u", "ileapp.py", "-t", "fs", "-i", str(view), "-o", str(dest),
+    cmd = [str(py), "-u", "ileapp.py", "-t", "fs", "-i", str(view), "-o", str(dest),
            "--custom_output_folder", "run", "-m", str(profile)]
     if any(CUSTOM.glob("*.py")):
         cmd += ["--custom_artifacts_path", str(CUSTOM)]
     t = time.time()
     try:
-        p = subprocess.run(cmd, cwd=ILEAPP, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-                           timeout=TIMEOUT)
+        p = subprocess.run(cmd, cwd=ILEAPP, capture_output=True, text=True, env=env, timeout=TIMEOUT)
     except subprocess.TimeoutExpired as e:
         out = (e.stdout or b"") + (e.stderr or b"")
         (dest / "ileapp.log").write_text(out.decode("utf-8", "replace") if isinstance(out, bytes) else out)
@@ -373,19 +404,62 @@ def text_value(v):
     return v
 
 
-def wechat_message(r, conv, nicknames):
-    """(sender or None, text) for a WeChat row: group messages from others start with '<wxid>:\n'."""
+def zstd_dictionary_id(frame):
+    """The id of the dictionary a zstd frame was made with (0: none), from its header: the descriptor byte says how many
+    bytes the id takes and whether a window byte comes first."""
+    d = frame[4]
+    p = 5 if d & 0x20 else 6
+    n = (0, 1, 2, 4)[d & 3]
+    return int.from_bytes(frame[p:p + n], "little") if n else 0
+
+
+def wechat_dictionaries(folder=None):
+    """{id: ZstdDict} from the dictionaries at hand (WECHAT_DICTS/<id>.dict), none when there are none or no zstd."""
+    out = {}
+    if zstd is None:
+        return out
+    for f in sorted(Path(folder or WECHAT_DICTS).glob("*.dict")):
+        try:
+            out[int(f.stem)] = zstd.ZstdDict(f.read_bytes())
+        except (ValueError, OSError, zstd.ZstdError):
+            continue  # not a dictionary, or not one zstd can use
+    return out
+
+
+def inflate(blob, dicts, notes=None):
+    """A zstd-compressed WeChat body as text, or None: when it's made with a dictionary that isn't here (counted in
+    notes["compressed_bodies"] by dictionary id), when there's no zstd, or when it doesn't unpack."""
+    did = None
+    try:
+        did = zstd_dictionary_id(blob)
+        if zstd is None or (did and did not in dicts):
+            raise ValueError("no dictionary to unpack it with")
+        return zstd.decompress(blob, zstd_dict=dicts[did] if did else None).decode("utf-8")
+    except (IndexError, ValueError, UnicodeDecodeError, *((zstd.ZstdError,) if zstd else ())):
+        if notes is not None:
+            counts = notes.setdefault("compressed_bodies", {})
+            key = f"dictionary {did}" if did else "no dictionary"
+            counts[key] = counts.get(key, 0) + 1
+        return None
+
+
+def wechat_message(r, conv, nicknames, dicts=None, notes=None):
+    """(sender or None, text) for a WeChat row: group messages from others start with '<wxid>:\n'. A compressed body is
+    unpacked when its dictionary is here (see ZSTD_MAGIC), else the text says it's compressed."""
     kind = WECHAT_TYPES.get(str(r.get(conv["typeColumn"])), f"type {r.get(conv['typeColumn'])}")
     body = r.get(conv["textColumn"])
-    if isinstance(body, bytes):
-        body = None if body[:4] == b"\x28\xb5\x2f\xfd" else text_value(body)  # zstd, see WECHAT_TYPES
+    compressed = isinstance(body, bytes) and body[:4] == ZSTD_MAGIC
+    if compressed:
+        body = inflate(body, dicts or {}, notes)
+    elif isinstance(body, bytes):
+        body = text_value(body)
     sender = None
     m = re.match(r"^([\w-]+):\n", body or "")
     if m and str(r.get(conv["conversationDiscriminatorColumn"], "")).endswith("@chatroom"):
         sender, body = nicknames.get(m.group(1), m.group(1)), body[m.end():]
     if kind != "text":
         return sender, f"[{kind}]"
-    return sender, body or "[text, compressed]"
+    return sender, body or ("[compressed text; WeChat's dictionary isn't in the backup]" if compressed else "[text, compressed]")
 
 
 def media_refs(v):
@@ -416,6 +490,8 @@ def write_module(module, artifacts, con, media, version, nicknames, names):
         return last["ids"]
     with Writer(source, avenue, parser=f"iLEAPP {version}:scripts/artifacts/{module}.py + connectors/ileapp.py:write_module") as w:
         w.notes = {"artifacts": {}, "implausible_times": 0, "id_columns": {}}
+        if module == "weChat":
+            last["dicts"] = wechat_dictionaries()
         for category, a in artifacts:
             try:
                 write_artifact(w, module, category, a, con, media, nicknames, names, chosen, before, last)
@@ -475,8 +551,23 @@ def write_artifact(w, module, category, a, con, media, nicknames, names, chosen,
                     values[c].add(r[c])
         id_col = next((c for c in idlike if c in telling), None)
     w.notes["id_columns"][key] = id_col
+    fan_out = FAN_OUT.get(key, ())
+
+    def digest(r, without=()):
+        """What a row says, less what changes without the row being another (VOLATILE: read, delivered...), and `without`."""
+        return hashlib.sha1(json.dumps({c: r[c] for c in cols if not re.search(VOLATILE, c) and c not in without},
+                                       sort_keys=True, default=str).encode()).hexdigest()[:16]
+    valued = set()  # FAN_OUT: the rows with a value in those columns; a twin of one without it is left out
+    if fan_out:
+        for r in rows():
+            if any(r[c] not in (None, "") for c in fan_out):
+                valued.add(digest(r, fan_out))
     n, seen, content = 0, {}, {}
     for r in rows():
+        if fan_out and all(r[c] in (None, "") for c in fan_out) and digest(r, fan_out) in valued:
+            if not id_col:  # its id from an earlier import, so that one's record isn't kept as if the phone still had it
+                w.skip(f"{key}:{digest(r)}")
+            continue
         files = [m for c in cols if types.get(c) == "media" for ref in media_refs(r[c]) for m in [media.get(ref)] if m]
         fields, shown, source_file = {}, [], None
         for c in cols:
@@ -493,8 +584,7 @@ def write_artifact(w, module, category, a, con, media, nicknames, names, chosen,
             fields[label] = (iso(v) or v) if types.get(c) == "datetime" else v  # text it couldn't read as a time: kept
             if types.get(c) != "datetime":
                 shown.append(f"{label}: {v}")
-        stable = hashlib.sha1(json.dumps({c: r[c] for c in cols if not re.search(VOLATILE, c)}, sort_keys=True,
-                                         default=str).encode()).hexdigest()[:16]
+        stable = digest(r)
         rid = f"{key}:{r[id_col]}" if id_col and r[id_col] not in (None, "") else f"{key}:{stable}"
         if key in KEEP_DUPLICATES:
             seen[rid] = seen.get(rid, 0) + 1
@@ -514,7 +604,7 @@ def write_artifact(w, module, category, a, con, media, nicknames, names, chosen,
         if conv:
             sent = str(r.get(conv.get("directionColumn"))) == str(conv.get("directionSentValue"))
             if a["artifact_key"] == "weChatMessages":
-                sender, text = wechat_message(r, conv, nicknames)
+                sender, text = wechat_message(r, conv, nicknames, cache.get("dicts"), w.notes)
             else:
                 sender, text = text_value(r.get(conv.get("senderColumn"))), text_value(r.get(conv.get("textColumn"))) or ""
             chat = str(r.get(conv.get("conversationDiscriminatorColumn")) or "")
@@ -575,7 +665,9 @@ def installed_apps(apps):
                   meta={k: a[k] for k in ("bundle", "id", "developer", "genre", "released") if a[k]})
 
 
-def import_latest(latest=None):
+def import_latest(latest=None, only=()):
+    """Every module's artifacts from the last run into its phone_<module> source; with `only`, those modules alone (after
+    a change to how one is read), and the ledger of what's left out, which is about every module, stays as it is."""
     latest = Path(latest) if latest else max(OUT.glob("*/latest"), key=lambda p: p.stat().st_mtime, default=None)
     if not latest or not (latest / "_lava_artifacts.db").exists():
         print(f"[ileapp] no iLEAPP results under {OUT}; run connectors/ileapp.py first")
@@ -607,7 +699,10 @@ def import_latest(latest=None):
                 continue
             by_module.setdefault(a["module"], []).append((category, a))
     names, apps = app_names()
-    installed_apps(apps)
+    if only:
+        by_module = {m: arts for m, arts in by_module.items() if m in only}
+    else:
+        installed_apps(apps)
     nicknames = {}
     if con.execute("select 1 from sqlite_master where name = 'wechatcontacts'").fetchone():
         nicknames = {i: n for i, n in con.execute("select wechat_id, nickname from wechatcontacts") if n}
@@ -620,6 +715,9 @@ def import_latest(latest=None):
             unread = {str(a.get("name")): a.get("record_count") for _, a in arts}
         if unread:
             ledger.setdefault(UNREAD, {}).update(unread)
+    if only:
+        print(f"[ileapp] imported {sum(len(v) for v in by_module.values())} artifacts from {len(by_module)} modules ({', '.join(sorted(by_module))})")
+        return
     manifest = read_manifest()
     manifest["_ileapp_left_out"] = ledger
     write_manifest(manifest)
@@ -642,11 +740,12 @@ def main(argv=()):
     ap.add_argument("--install", action="store_true", help="(re)install the pinned iLEAPP and its dependencies")
     ap.add_argument("--backup", help="backup folder (default: the most recent finished one)")
     ap.add_argument("--force", action="store_true", help="run even if disk space looks short")
+    ap.add_argument("--only", nargs="+", default=(), metavar="MODULE", help="import these iLEAPP modules only (e.g. weChat Airbnb)")
     a = ap.parse_args(argv)
     if a.install:
         install()
     latest = None if a.skip_run else run(a.backup, force=a.force)  # decrypt first: iphone_backup.py
-    import_latest(latest)
+    import_latest(latest, only=tuple(a.only))
 
 
 if __name__ == "__main__":

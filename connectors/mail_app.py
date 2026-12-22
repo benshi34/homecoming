@@ -7,7 +7,7 @@ import re
 import sqlite3
 
 from common import ID_AT_START, LIB, NORM, RAW, Writer, connect, from_unix, snapshot_sqlite, write_atomic
-from email_parse import SENT_FOLDERS, SKIP_FOLDERS, TIER_OF_FOLDER, parse
+from email_parse import SENT_FOLDERS, SKIP_FOLDERS, message_key, record
 from identity import ME
 
 AVENUE = ("Local: ~/Library/Mail/V*/<account>/<mailbox>.mbox/**/Messages/*.emlx (first line = byte count, then the "
@@ -21,7 +21,7 @@ AVENUE = ("Local: ~/Library/Mail/V*/<account>/<mailbox>.mbox/**/Messages/*.emlx 
 # What a message file held when it was last read: its size and time, the email's id, and what Mail said of it (read,
 # flagged, its category). Kept until the reader or the user's addresses (which decide what's theirs) change.
 READ = RAW / "mail" / "read.json"
-READER = "4"  # 4: what Mail says of each message (read, flagged, category) is part of what a file is
+READER = "5"  # 5: one record shape with every route (email_parse.record): category "personal", category_by, route
 
 
 def mail_root():
@@ -59,10 +59,35 @@ def order(item):
     return (0 if base in SENT_FOLDERS else 2 if base in SKIP_FOLDERS else 1, str(item[0]))
 
 
-# Mail's own sorting of a message (message_global_data.model_category): Primary, then the ones it sorts as automatic.
-# 0 is Primary for certain (on one Mac: 81% read, no no-reply senders); the order of the other three is Mail's tabs'
-# (unconfirmed which is which, but all three are mail sent by machines).
-CATEGORIES = {0: "primary", 1: "transactions", 2: "updates", 3: "promotions"}
+# Mail's own sorting of a message (message_global_data.model_category): Primary (called personal, as Gmail calls it),
+# then the ones it sorts as automatic. 0 is Primary for certain (on one Mac: 81% read, no no-reply senders); the order
+# of the other three is Mail's tabs' (unconfirmed which is which, but all three are mail sent by machines).
+CATEGORIES = {0: "personal", 1: "transactions", 2: "updates", 3: "promotions"}
+_SORTED = {}
+
+
+def sorted_by_mail():
+    """Message-ID -> Mail's category, for every message Mail on this Mac holds, whatever account it's in: what mail
+    synced or exported from a service that doesn't sort it (Outlook.com, iCloud) is given. Empty without Mail (or
+    without Full Disk Access). Read once a run, from Mail's database as it is (read-only; Mail can stay open)."""
+    if "map" not in _SORTED:
+        _SORTED["map"] = {}
+        root = mail_root()
+        db = root / "MailData/Envelope Index" if root else None
+        if db and db.exists():
+            try:
+                con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+                try:
+                    cols = {r[1] for r in con.execute("pragma table_info(message_global_data)")}
+                    if {"model_category", "message_id_header"} <= cols:
+                        _SORTED["map"] = {message_key(h): CATEGORIES[c] for h, c in con.execute(
+                            "select message_id_header, model_category from message_global_data where message_id_header is not null")
+                            if c in CATEGORIES and message_key(h)}
+                finally:
+                    con.close()
+            except sqlite3.Error:
+                pass
+    return _SORTED["map"]
 
 
 def envelope(root):
@@ -154,25 +179,19 @@ def main():
                     if not w.has(old["id"]):
                         w.add(**old)
                     continue
+                seen = seen or {}
                 try:
                     data = path.read_bytes()
                     n, _, rest = data.partition(b"\n")
-                    rec = parse(rest[:int(n)] if n.strip().isdigit() else rest)
+                    rec = record(rest[:int(n)] if n.strip().isdigit() else rest, route="mail_app", account=names.get(account) or account,
+                                 folder=mailbox, read=seen.get("read"), flagged=seen.get("flagged"), category=seen.get("category"),
+                                 extra={"viewed": seen.get("viewed")})
                 except (OSError, ValueError):
                     continue
                 now[2] = rec["id"]
                 files[rel] = now
-                labels = rec.pop("_labels")
                 if w.has(rec["id"]):
                     continue
-                base = (mailbox or "").rsplit("/", 1)[-1].lower()
-                if base in SKIP_FOLDERS or "Spam" in labels.split(","):
-                    rec["meta"]["tier"] = TIER_OF_FOLDER.get(base, "spam")
-                if base in SENT_FOLDERS or base in ("drafts", "outbox"):
-                    rec["is_me"], rec["author"] = True, "me"
-                rec["meta"].update({"folder": mailbox, "account": names.get(account) or account})
-                if seen:
-                    rec["meta"].update({k: v for k, v in seen.items() if v is not None})
                 w.add(kind="email", **rec)
             w.notes["read_again"] = len(files) - sum(1 for r, v in files.items() if before.get(r) == v)
     finally:

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildNote, compareVersions, parseChangelog, whatsNewSince } from '../../src/shared/version.ts';
+import { inZone } from './helpers.ts';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const VERSION = JSON.parse(fs.readFileSync(path.join(REPO, 'desktop/package.json'), 'utf8')).version as string;
@@ -62,7 +63,9 @@ test('what\'s new: every version since the one you had, up to this one', () => {
 });
 
 test('the build, in words', () => {
-  assert.equal(buildNote({ version: '0.3.0', commit: 'a1b2c3d', date: '2026-10-20T18:00:00Z' }), 'a1b2c3d, built Oct 20, 2026');
+  const built = { version: '0.3.0', commit: 'a1b2c3d', date: '2026-10-20T18:00:00Z' };
+  assert.equal(inZone('America/Los_Angeles', () => buildNote(built)), 'a1b2c3d, built Oct 20, 2026');
+  assert.equal(inZone('Asia/Tokyo', () => buildNote(built)), 'a1b2c3d, built Oct 21, 2026', 'the day on this Mac');
   assert.equal(buildNote({ version: '0.3.0', commit: 'a1b2c3d', modified: true, date: null, source: true }), 'a1b2c3d with changes, run from source');
   assert.equal(buildNote({ version: '0.3.0', commit: null, date: null }), '', 'a copy from Download ZIP, built before builds were stamped');
 });

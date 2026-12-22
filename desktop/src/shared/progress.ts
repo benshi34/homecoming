@@ -38,8 +38,8 @@ export interface Progress {
 }
 
 // What the percentage is of: everything that applies, and an optional one once you've collected it. One set aside for
-// now (shown with the optional ones) still counts, as not collected yet.
-const counts = (v: SourceView) => v.section !== 'unavailable' && (!v.optional || v.section === 'done' || (!!v.deferred && !BY_ID[v.id]?.optional));
+// now (shown with the optional ones) still counts, as not collected yet; one not added yet (status.ts later) doesn't.
+const counts = (v: SourceView) => v.section !== 'unavailable' && !v.later && (!v.optional || v.section === 'done' || (!!v.deferred && !BY_ID[v.id]?.optional));
 // In progress counts (an import, say), but not Claude still asking for it (queued, or at it): that's asked once it's done.
 const claudeAsking = (v: SourceView) => !v.requestedAt && v.actions.some((a) => a.id === 'agent-stop');
 const requested = (v: SourceView) => !!v.requestedAt || v.section === 'done' || (v.section === 'working' && !v.needsYou && !claudeAsking(v)) || v.status.startsWith('Found');
@@ -56,16 +56,18 @@ function phase(id: PhaseId, title: string, members: SourceView[], isDone: (v: So
 }
 
 export function progress(views: SourceView[], now: Date): Progress {
-  const by = (g: string) => views.filter((v) => v.group === g && counts(v));
-  const web = by('web');
+  // The phases still to come show what's not added yet too (as not started), but setting up's checks don't wait on
+  // the settings that keep future history.
+  const by = (g: string, later = false) => views.filter((v) => v.group === g && (counts(v) || (later && !!v.later)));
+  const web = by('web', true);
   const asked = web.filter(requested);
   const phases: Phase[] = [
     phase('setup', 'Set up', by('setup'), (v) => v.section === 'done', (d, t) => `${d} of ${t} checks done`),
     phase('mac', 'Read this Mac', by('mac'), (v) => v.section === 'done', (d, t) => `${d} of ${t} sources read`),
-    phase('iphone', 'iPhone backup', by('iphone'), (v) => v.section === 'done', (d) => (d ? 'Read' : 'Not read yet')),
+    phase('iphone', 'iPhone backup', by('iphone', true), (v) => v.section === 'done', (d) => (d ? 'Read' : 'Not read yet')),
     phase('request', 'Ask for your data', web, requested, (d, t) => `${d} of ${t} exports requested`),
     phase('arrive', 'Exports arrive', asked, (v) => v.section === 'done', (d, t) => `${d} of ${t} requested exports imported`),
-    phase('extras', 'Everything else', by('guided'), (v) => v.section === 'done', (d, t) => `${d} of ${t} done`),
+    phase('extras', 'Everything else', by('guided', true), (v) => v.section === 'done', (d, t) => `${d} of ${t} done`),
   ];
   // Phases run side by side (the Mac reads while exports are pending), but the first unfinished one with
   // nothing started yet is still where to look next.
@@ -94,7 +96,7 @@ export function progress(views: SourceView[], now: Date): Progress {
 
 // ---------------------------------------------------------------- Setup Assistant
 
-export type StepKind = 'welcome' | 'identity' | 'access' | 'library' | 'keep' | 'mac' | 'iphone' | 'accounts' | 'notifications' | 'ai' | 'exports' | 'export' | 'done';
+export type StepKind = 'welcome' | 'identity' | 'access' | 'library' | 'keep' | 'mac' | 'iphone' | 'accounts' | 'notifications' | 'ai' | 'exports' | 'export' | 'done' | 'added';
 
 export interface Step {
   id: string;
@@ -103,7 +105,18 @@ export interface Step {
   sourceId?: string;
 }
 
-export const STEP_GROUPS = ['Welcome', 'Access', 'Library', 'Mac', 'iPhone', 'Accounts', 'Notifications', 'AI', 'Exports', 'You', 'Keep History', 'Done'];
+export const STEP_GROUPS = ['Welcome', 'Access', 'Library', 'Mac', 'You', 'AI', 'iPhone', 'Accounts', 'Notifications', 'Exports', 'Keep History', 'Done'];
+
+// The Setup Assistant comes in two parts. The first gets you going with the least to do: this Mac read, which is
+// enough to explore and ask questions of, then who you are and whether to use AI. The second adds what takes longer,
+// whenever you like: the iPhone, your accounts and their exports, and the settings that keep future history.
+export type Part = 'setup' | 'more';
+// The second part's pages (mail and extras: pages of it that are gone).
+const MORE_STEPS = new Set(['iphone', 'accounts', 'notifications', 'exports', 'keep', 'added', 'mail', 'extras']);
+export const partOf = (step: string | undefined): Part => (step && (MORE_STEPS.has(step) || step.startsWith('export:')) ? 'more' : 'setup');
+// Whether the second part is still to be gone through: not started (no accounts chosen), or left part-way. A setup
+// finished before it was split went through the accounts already, so it isn't offered there.
+export const offersMore = (o: { moreDone?: boolean; chosen?: string[]; step?: string }) => !o.moreDone && (o.chosen === undefined || partOf(o.step) === 'more');
 
 // Where the library lives and whether it fits; and the settings that decide how much future history survives.
 export const LIBRARY_SOURCES = ['corpus_location', 'disk_space', 'python_env'];
@@ -170,30 +183,36 @@ export function nextExportStep(steps: Step[], views: SourceView[], from?: string
   return steps[last + 1]?.id ?? 'done';
 }
 
-export function assistantSteps(views: SourceView[], chosen?: string[]): Step[] {
+export function assistantSteps(views: SourceView[], chosen?: string[], part: Part = 'setup'): Step[] {
+  if (part === 'setup') {
+    return [
+      { id: 'welcome', kind: 'welcome', group: 'Welcome' },
+      { id: 'access', kind: 'access', group: 'Access', sourceId: 'fda' },
+      { id: 'library', kind: 'library', group: 'Library' },
+      { id: 'mac', kind: 'mac', group: 'Mac' },
+      // Once this Mac is being read, so there's data to look at: recognizing yourself in a list beats remembering
+      // every address.
+      { id: 'identity', kind: 'identity', group: 'You', sourceId: 'identity' },
+      // Ask uses it, and later Do It for Me, on the export pages.
+      { id: 'ai', kind: 'ai', group: 'AI' },
+      { id: 'done', kind: 'done', group: 'Done' },
+    ];
+  }
   const pick = new Set(chosen ?? defaultChosen(views));
   const steps: Step[] = [
-    { id: 'welcome', kind: 'welcome', group: 'Welcome' },
-    { id: 'access', kind: 'access', group: 'Access', sourceId: 'fda' },
-    { id: 'library', kind: 'library', group: 'Library' },
-    { id: 'mac', kind: 'mac', group: 'Mac' },
     { id: 'iphone', kind: 'iphone', group: 'iPhone', sourceId: 'iphone_backup' },
     { id: 'accounts', kind: 'accounts', group: 'Accounts' },
     // How it tells you an export is ready, or Claude needs you: macOS asks once, so it's asked here, before anything waits.
     { id: 'notifications', kind: 'notifications', group: 'Notifications' },
-    // Before the exports, whose pages offer Do It for Me once it's on.
-    { id: 'ai', kind: 'ai', group: 'AI' },
   ];
   // A list of them first, so you can start with the ones you care about most, then a page each.
   const picked = accountChoices(views).filter((v) => pick.has(v.id));
   if (picked.length) steps.push({ id: 'exports', kind: 'exports', group: 'Exports' });
   for (const v of picked) steps.push({ id: `export:${v.id}`, kind: 'export', group: 'Exports', sourceId: v.id });
   steps.push(
-    // Last, once there's data to look at: recognizing yourself in a list beats remembering every address.
-    { id: 'identity', kind: 'identity', group: 'You', sourceId: 'identity' },
     // From now on: settings that decide how much future history is still there to collect.
     { id: 'keep', kind: 'keep', group: 'Keep History' },
-    { id: 'done', kind: 'done', group: 'Done' },
+    { id: 'added', kind: 'added', group: 'Done' },
   );
   return steps;
 }
@@ -204,7 +223,7 @@ export function stepIndex(steps: Step[], id: string | undefined): number {
   const i = steps.findIndex((s) => s.id === id);
   if (i >= 0) return i;
   // None chosen, or one dropped; or a page that's gone (Outlook and other email, and Extras: export pages now).
-  if (id === 'exports' || id.startsWith('export:') || id === 'mail' || id === 'extras') return Math.max(0, steps.findIndex((s) => s.id === 'identity'));
+  if (id === 'exports' || id.startsWith('export:') || id === 'mail' || id === 'extras') return Math.max(0, steps.findIndex((s) => s.id === 'keep'));
   if (id === 'history') return Math.max(0, steps.findIndex((s) => s.id === 'library')); // the page before it was split
   return 0;
 }

@@ -181,6 +181,7 @@ export interface Settings {
   mailChecks?: boolean; // look in Mail on this Mac for "your data is ready" (on unless turned off)
   notificationChecks?: boolean; // and in this Mac's notifications (on unless turned off)
   inboxesOff?: string[]; // addresses Claude doesn't look in for those emails
+  cloudFiles?: boolean; // read documents kept only in iCloud or a cloud drive: brought down, read, given back (off unless turned on)
   iphoneDevice?: string; // the device whose backup is read (a backup's udid); unset: the one read before, else the newest iPhone's
   updateChecks?: boolean; // look for a newer Homecoming once a day (main/updates.ts): on unless turned off
 }
@@ -234,6 +235,8 @@ export interface Onboarding {
   skippedAt?: string; // left before the end: the Overview offers to carry on
   // Opened again once finished or left, and not left since: a restart (Full Disk Access's Quit & Reopen) comes back to it.
   open?: boolean;
+  // Its second part (the iPhone, accounts and their exports) gone through to the end: the Overview stops offering it.
+  moreDone?: boolean;
 }
 
 export interface JobView {
@@ -283,6 +286,9 @@ export interface SourceView {
   actions: Action[];
   priority: number;
   optional?: boolean;
+  // Not added yet: one the Setup Assistant's second part brings in (the iPhone, an account, a setting that keeps future
+  // history), while that part is still ahead. Listed apart, and not counted as to do or in the percentage.
+  later?: boolean;
   blockedBy?: string;
   steps?: { text: string; detail?: string; done: boolean }[];
   url?: string;

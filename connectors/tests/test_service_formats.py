@@ -11,6 +11,7 @@ import csv
 import io
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -489,6 +490,7 @@ class SpotifyTests(Base):
 
 N1 = "Export-0a1b2c3d-1111-2222-3333-444455556666"
 P1, P2, P3 = "1" * 32, "2" * 32, "3" * 32
+ME_IN_NOTION, GRACE_IN_NOTION = "aaaaaaaa-0000-0000-0000-000000000001", "bbbbbbbb-0000-0000-0000-000000000002"  # user ids
 
 
 class NotionTests(Base):
@@ -532,6 +534,76 @@ class NotionTests(Base):
         self.assertIn("Tomatoes in bed 2", note["text"])
         self.assertNotIn("margin", note["text"])
         self.assertNotIn("imported_documents", self.recs, "not a document as well, nor is the export's index")
+
+
+    def notion_cache(self, rows=None, raw=None):
+        """The copy notion_local makes of the Notion desktop app's cache: block ids dashed, times in ms."""
+        db = self.corpus / "raw/notion/notion.db"
+        db.parent.mkdir(parents=True, exist_ok=True)
+        if raw is not None:
+            db.write_bytes(raw)
+            return
+        con = sqlite3.connect(db)
+        con.executescript(f"""
+            create table block (id text primary key, type text, created_time int, last_edited_time int, created_by_id text);
+            create table user_root (id text); insert into user_root values ('{ME_IN_NOTION}');
+            create table notion_user (id text, name text); insert into notion_user values ('{GRACE_IN_NOTION}', 'Grace Hopper');
+        """)
+        dashed = lambda p: f"{p[:8]}-{p[8:12]}-{p[12:16]}-{p[16:20]}-{p[20:]}"
+        con.executemany("insert into block values (?, ?, ?, ?, ?)", [(dashed(p), *rest, *[None] * (4 - len(rest))) for p, *rest in rows])
+        con.commit()
+        con.close()
+
+    def test_dates_from_the_notion_app_cache(self):
+        # The export has no dates; the desktop app's cache has them for the pages opened on this Mac. A Created property
+        # still comes first, and a subpage the cache doesn't have takes its parent's date from it.
+        p4, p5 = "4" * 32, "5" * 32
+        self.notion_cache([(P1, "page", T * 1000, (T + 3600) * 1000),
+                           (P3, "page", (T - 86400) * 1000, None),
+                           (p4, "page", (T - 7200) * 1000, (T - 60) * 1000),
+                           (p5, "text", T * 1000, T * 1000)])  # not a page: an export page's id is never a text block's
+        self.zip(f"notion/{N1}.zip", {f"Private & Shared/Trips {P1}.md": "# Trips\n\nWhere next?",
+                                      f"Private & Shared/Trips {P1}/Lisbon {P2}.md": "# Lisbon\n\nTrams.",
+                                      f"Private & Shared/Garden {P3}.md": "# Garden\n\nCreated: March 2, 2024 14:30\n\nBeds.",
+                                      f"Private & Shared/Books {p4}.md": "# Books\n\nLast edited time: February 1, 2024 9:00 AM\n\nTo read.",
+                                      f"Private & Shared/Odd {p5}.md": "# Odd\n\nNot a page in the cache."})
+        self.run_import()
+        pages = self.by_id("notion_export", "note")
+        self.assertEqual((pages[P1]["ts"], pages[P1]["meta"]["ts_from"], pages[P1]["meta"]["modified"]),
+                         ("2026-09-21T14:13:20Z", "notion app cache", "2026-09-21T15:13:20Z"))
+        self.assertEqual((pages[P2]["ts"], pages[P2]["meta"]["ts_from"]), ("2026-09-21T14:13:20Z", "parent page"))
+        self.assertEqual((pages[P3]["ts"], pages[P3]["meta"]["ts_from"]), ("2024-03-02T19:30:00Z", "created property"))
+        self.assertEqual((pages[p4]["ts"], pages[p4]["meta"]["modified"]), ("2026-09-21T12:13:20Z", "2024-02-01T14:00:00Z"),
+                         "the export's own Last edited time stays")
+        self.assertNotIn("ts", pages[p5])
+
+    def test_pages_someone_else_made_by_the_notion_app_cache(self):
+        # The cache's created_by_id against user_root: a page a workspace member made is theirs; one the cache doesn't
+        # have, or has with no creator, is yours as before.
+        p4 = "4" * 32
+        self.notion_cache([(P1, "page", T * 1000, None, ME_IN_NOTION), (P2, "page", T * 1000, None, GRACE_IN_NOTION),
+                           (p4, "page", T * 1000, None, None)])
+        self.zip(f"notion/{N1}.zip", {f"Private & Shared/Trips {P1}.md": "# Trips\n\nWhere next?",
+                                      f"Private & Shared/Offsite {P2}.md": "# Offsite\n\nCreated: March 2, 2024 14:30\n\nAgenda.",
+                                      f"Private & Shared/Old {p4}.md": "# Old\n\nNo creator.",
+                                      f"Private & Shared/Garden {P3}.md": "# Garden\n\nNot in the cache."})
+        self.run_import()
+        got = {k: (v["author"], v["is_me"]) for k, v in self.by_id("notion_export", "note").items()}
+        self.assertEqual(got, {P1: ("me", True), P2: ("Grace Hopper", False), p4: ("me", True), P3: ("me", True)})
+
+    def test_no_notion_app_cache_or_an_unreadable_one(self):
+        self.zip(f"notion/{N1}.zip", {f"Private & Shared/Trips {P1}.md": "# Trips\n\nWhere next?"})
+        for cache in (None, b"not a database", "no block table"):
+            with self.subTest(cache=cache):
+                if cache == "no block table":
+                    (self.corpus / "raw/notion/notion.db").unlink()
+                    sqlite3.connect(self.corpus / "raw/notion/notion.db").execute("create table other (x)").connection.close()
+                elif cache is not None:
+                    self.notion_cache(raw=cache)
+                self.run_import()
+                (page,) = self.of("notion_export", "note")
+                self.assertNotIn("ts", page)
+                self.assertIsNone(page["meta"]["ts_from"])
 
 
 # ---------------------------------------------------------------- ChatGPT

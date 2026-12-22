@@ -5,6 +5,7 @@ Run: python3 -m unittest discover -s connectors/tests -p 'test_*.py'
 import datetime as dt
 import json
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -380,6 +381,95 @@ class ICloudOnlyTests(Base):
         self.assertNotIn("error", recs["away.md"]["meta"])
         self.assertEqual(recs["read_before.md"]["text"], "What it said when it was on this Mac")
         self.assertEqual(json.loads((self.corpus / "manifest.json").read_text())["documents"]["notes"], {"in_icloud_only": 2})
+
+    def test_documents_brought_down_read_and_given_back_when_you_say(self):
+        """With Your Setup's switch on (UMP_READ_CLOUD_FILES=1), a text file only in iCloud is brought down, read and
+        given back; one over the run's budget waits; one read before isn't brought down again. Off, nothing is."""
+        docs = self.home / "Documents"
+        docs.mkdir()
+        (docs / "essay.md").write_text("An essay kept only in iCloud")
+        (docs / "big.md").write_text("A long one " * 200)
+        (docs / "song.band").mkdir()  # a project: its name is enough, never brought down
+        (docs / "Away").mkdir()  # a folder only in the cloud, as OneDrive keeps them
+        (docs / "Away" / "inside.md").write_text("A note in a folder only in the cloud")
+        given = self.corpus / "given_back.txt"
+        code = ("import common, os, pathlib; cloud = {'essay.md', 'big.md', 'song.band', 'Away'}; down = set(); "
+                "common.cloud_only = lambda p: pathlib.Path(p).name in cloud - down; "
+                "import documents; documents.fetch = lambda p: down.add(pathlib.Path(p).name) or True; "
+                "documents.GiveBack.flush = lambda self: (self.paths and open(os.environ['GIVEN'], 'a').write(''.join(p + chr(10) for p in self.paths)), "
+                "self.notes.__setitem__('given_back_to_the_cloud', self.notes.get('given_back_to_the_cloud', 0) + len(self.paths)), self.paths.clear()); "
+                "documents.main()")
+
+        def run(**env):
+            r = subprocess.run([sys.executable, "-c", code], cwd=CONNECTORS, capture_output=True, text=True, timeout=120,
+                               env={**os.environ, "HOME": str(self.home), "CORPUS_DIR": str(self.corpus), "GIVEN": str(given), **env})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return ({Path(x["id"]).name: x for x in records(self.corpus, "documents")},
+                    json.loads((self.corpus / "manifest.json").read_text())["documents"]["notes"])
+
+        recs, notes = run()
+        self.assertEqual(recs["essay.md"]["text"], "essay.md (in iCloud, not downloaded)")
+        self.assertNotIn("inside.md", recs, "a folder only in the cloud isn't opened")
+        self.assertEqual(notes["folders_in_the_cloud_only"], 2, "Away, and the project (a folder too)")
+        self.assertFalse(given.exists())
+        recs, notes = run(UMP_READ_CLOUD_FILES="1", UMP_CLOUD_BUDGET="100")
+        self.assertEqual(recs["essay.md"]["text"], "An essay kept only in iCloud")
+        self.assertEqual(recs["inside.md"]["text"], "A note in a folder only in the cloud", "on: the folder's list comes down")
+        self.assertEqual(notes["folders_listed_from_the_cloud"], 2)
+        self.assertEqual(recs["big.md"]["meta"]["downloaded"], False, "over the budget: the next run's")
+        self.assertEqual(given.read_text().splitlines(), [str(docs / "essay.md")], "given back once read")
+        self.assertEqual((notes["read_from_the_cloud"], notes["given_back_to_the_cloud"], notes["waiting_in_the_cloud"]), (1, 1, 1))
+        recs, notes = run(UMP_READ_CLOUD_FILES="1", UMP_CLOUD_BUDGET="100")
+        self.assertEqual(recs["essay.md"]["text"], "An essay kept only in iCloud", "read before: its record carries over")
+        self.assertNotIn("read_from_the_cloud", notes)
+        self.assertEqual(given.read_text().splitlines(), [str(docs / "essay.md")], "not brought down again")
+
+    def cloud_run(self, fetch, budget="100"):
+        """documents.main with every .md only in the cloud, the switch on, fetch(name, down) standing in for the download,
+        and what's given back written to a file: (exit code, given back, manifest notes or None)."""
+        given = self.corpus / "given_back.txt"
+        code = ("import common, os, pathlib, signal; down = set(); "
+                "common.cloud_only = lambda p: pathlib.Path(p).suffix == '.md' and pathlib.Path(p).name not in down; "
+                f"import documents; documents.fetch = lambda p: ({fetch})(pathlib.Path(p).name, down); "
+                "documents.GiveBack.flush = lambda self: (self.paths and open(os.environ['GIVEN'], 'a').write(''.join(p + chr(10) for p in self.paths)), self.paths.clear()); "
+                "documents.main()")
+        r = subprocess.run([sys.executable, "-c", code], cwd=CONNECTORS, capture_output=True, text=True, timeout=120,
+                           env={**os.environ, "HOME": str(self.home), "CORPUS_DIR": str(self.corpus), "GIVEN": str(given),
+                                "UMP_READ_CLOUD_FILES": "1", "UMP_CLOUD_BUDGET": budget})
+        manifest = self.corpus / "manifest.json"
+        notes = json.loads(manifest.read_text())["documents"]["notes"] if manifest.exists() else None
+        return r.returncode, given.read_text().splitlines() if given.exists() else [], notes
+
+    def test_a_download_that_didnt_finish_still_counts_against_the_budget(self):
+        docs = self.home / "Documents"
+        docs.mkdir()
+        for name in ("a.md", "b.md"):
+            (docs / name).write_text("x" * 60)
+        code, _, notes = self.cloud_run("lambda name, down: False")  # each one times out partway
+        self.assertEqual(code, 0)
+        self.assertEqual((notes.get("not_brought_down"), notes.get("waiting_in_the_cloud")), (1, 1), notes)
+
+    def test_stop_gives_back_what_was_brought_down(self):
+        """Stop sends SIGTERM: the run still ends by it, but what it brought down goes back to the cloud first."""
+        docs = self.home / "Documents"
+        docs.mkdir()
+        for name in ("a.md", "b.md"):
+            (docs / name).write_text("A note kept only in iCloud")
+        code, given, _ = self.cloud_run("lambda name, down: (os.kill(os.getpid(), signal.SIGTERM) if down else down.add(name)) or True",
+                                        budget=str(2**30))
+        self.assertEqual(code, -signal.SIGTERM)
+        self.assertEqual(len(given), 1, "the file read before Stop was given back")
+        self.assertIn(Path(given[0]).name, ("a.md", "b.md"))
+
+    def test_a_file_the_cloud_wont_take_back_stays_and_is_counted(self):
+        (self.home / "local.md").write_text("Not in iCloud")
+        code = ("import documents, json; notes = {}; g = documents.GiveBack(notes); g.add(%r); g.flush(); print(json.dumps(notes))"
+                % str(self.home / "local.md"))
+        r = subprocess.run([sys.executable, "-c", code], cwd=CONNECTORS, capture_output=True, text=True, timeout=120,
+                           env={**os.environ, "HOME": str(self.home), "CORPUS_DIR": str(self.corpus)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout.strip().splitlines()[-1]), {"given_back_to_the_cloud": 0, "kept_downloaded": 1})
+        self.assertTrue((self.home / "local.md").exists())
 
     def test_git_history_only_in_icloud(self):
         env = {**os.environ, "HOME": str(self.home), "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "Ada", "GIT_AUTHOR_EMAIL": "ada@example.com",

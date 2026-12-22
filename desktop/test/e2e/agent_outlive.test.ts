@@ -30,7 +30,7 @@ test('the app killed while Claude is at an export: Claude stops too', async () =
   fs.writeFileSync(file('plan.json'), JSON.stringify({ request: [{ steps: ['Opening Spotify\'s privacy page', 'Requesting the export'], result: 'requested', sleep: 30 }] }));
   const sources = Object.fromEntries(Object.values(BY_ID).filter((s) => s.group === 'web' && s.id !== 'spotify').map((s) => [s.id, { skipped: 'I don\'t use it' }]));
   fs.mkdirSync(sb.userData, { recursive: true });
-  fs.writeFileSync(path.join(sb.userData, 'state.json'), JSON.stringify({ version: 1, ask: claudeChecked(), onboarding: { done: true }, sources,
+  fs.writeFileSync(path.join(sb.userData, 'state.json'), JSON.stringify({ version: 1, ask: claudeChecked(), onboarding: { done: true, moreDone: true }, sources,
     settings: { autoRefresh: false, aiOn: true, aiAgreedAt: new Date().toISOString(), agentExports: true } }));
   run = await launch(sandboxEnv(sb, { UMP_NO_AUTORUN: '1', UMP_AGENT_CMD: path.join(DESKTOP, 'test/fakes/fake_claude_browser.py'), FAKE_BROWSER_PLAN: file('plan.json') }));
   await until(run.page, 'probe', (x) => !!x.probeTime);

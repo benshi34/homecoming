@@ -60,8 +60,8 @@ test('Ask Claude for All on the list: Claude asks for the rest, and the Setup As
   assert.match(await box.innerText(), /Claude can ask for it for you/);
   await box.locator('button[data-action=ask-all]').click();
   await p.locator('[data-testid=request-all] button[data-action=ra-ask]', { hasText: 'Ask Claude for Instagram' }).click();
-  await p.waitForFunction(() => document.querySelector('[data-testid=assistant]')?.getAttribute('data-step') === 'identity');
+  await p.waitForFunction(() => document.querySelector('[data-testid=assistant]')?.getAttribute('data-step') === 'keep');
   await until(p, 'Instagram asked for', (x) => !!find(x, 'instagram').requestedAt, 20_000);
   assert.deepEqual(run.errors, []);
-  assert.equal((await snap(p)).onboarding.step, 'identity');
+  assert.equal((await snap(p)).onboarding.step, 'keep');
 });

@@ -40,6 +40,34 @@ test('runs one job at a time, in order', async () => {
   assert.deepEqual(finished.map((f) => f.job.label), ['a', 'b']);
 });
 
+test('a setting changed under a running read: it stops, and what it had left starts over', async () => {
+  const { q, started, finished } = harness();
+  q.add({ kind: 'connectors', label: 'daily', sourceIds: ['contacts', 'documents', 'apple_notes'], connectors: ['contacts', 'documents', 'apple_notes'], background: true });
+  started[0].emit({ type: 'done', connector: 'contacts', seconds: 1 } as BridgeEvent);
+  const again = q.restartFor('documents');
+  assert.ok(again);
+  assert.equal(started[0].killed, true, 'the read under the old setting is stopped');
+  await tick();
+  assert.equal(finished[0].cancelled, true);
+  assert.equal(started.length, 2);
+  assert.deepEqual(started[1].job.connectors, ['documents', 'apple_notes'], 'what it had finished isn\'t read again');
+  assert.deepEqual(started[1].job.sourceIds, ['documents', 'apple_notes']);
+  assert.equal(started[1].job.background, true);
+});
+
+test('a setting changed after the running read did that source: a run of its own, not folded into it', async () => {
+  const { q, started } = harness();
+  const spec = { kind: 'connectors' as const, label: 'Reading Documents', sourceIds: ['documents'], connectors: ['documents'] };
+  assert.equal(q.restartFor('documents'), null, 'nothing running, nothing asked: nothing to do');
+  q.add({ kind: 'connectors', label: 'daily', sourceIds: ['documents', 'apple_notes'], connectors: ['documents', 'apple_notes'] });
+  started[0].emit({ type: 'done', connector: 'documents', seconds: 1 } as BridgeEvent);
+  assert.equal(q.add(spec), started[0].job, 'add() leaves it to the running read');
+  const job = q.restartFor('documents', spec);
+  assert.notEqual(job, started[0].job);
+  assert.equal(started[0].killed, false, 'documents is done there: the read carries on');
+  assert.deepEqual(q.list().map((j) => [j.state, j.connectors.join()]), [['running', 'documents,apple_notes'], ['queued', 'documents']]);
+});
+
 test("held: what's queued waits, the running job carries on, and they start once it's let go", async () => {
   const { q, started } = harness();
   q.add({ kind: 'connectors', label: 'a', sourceIds: ['imessage'], connectors: ['imessage'] });

@@ -80,12 +80,13 @@ export function claudeInboxes(emails: string[], off: string[] = [], to?: string)
   return { inboxes: said && !on.some((e) => e.toLowerCase() === said.toLowerCase()) ? [...on, said] : on, to: said };
 }
 
-// What Your Setup tells the connectors (connectors/browsers.py, phones.py) and bridge.py's ready checks.
-export function setupEnv(s: { historyOff?: string[]; phoneRegion?: string; mailChecks?: boolean; notificationChecks?: boolean }): Record<string, string> {
+// What Your Setup tells the connectors (connectors/browsers.py, phones.py, documents.py) and bridge.py's ready checks.
+export function setupEnv(s: { historyOff?: string[]; phoneRegion?: string; mailChecks?: boolean; notificationChecks?: boolean; cloudFiles?: boolean }): Record<string, string> {
   return {
     UMP_BROWSERS_SKIP: (s.historyOff ?? []).join(','),
     ...(s.phoneRegion ? { UMP_PHONE_REGION: s.phoneRegion } : {}),
     ...(s.mailChecks === false ? { UMP_READY_MAIL: '0' } : {}),
     ...(s.notificationChecks === false ? { UMP_READY_NOTIFICATIONS: '0' } : {}),
+    ...(s.cloudFiles ? { UMP_READ_CLOUD_FILES: '1' } : {}),
   };
 }

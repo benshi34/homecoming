@@ -19,6 +19,7 @@ export interface ListGroup { title?: string; rows: SourceView[] }
 // What a source waits on, as its group's title in To Do.
 const WAITING_ON: Record<string, string> = { fda: 'Waiting on Full Disk Access', python_env: 'Waiting on Python' };
 const NOW = 'Needs you now';
+const LATER = 'Not added yet'; // status.ts later: the Setup Assistant's second part brings these in
 
 // What To Do's orange badge counts, and the Dock and the menu bar: blocked on you, and not waiting on a setup check first.
 export const needsYou = (v: SourceView) => !!v.needsYou && !v.blockedBy && !v.optional;
@@ -28,20 +29,22 @@ export function listFor(nav: Nav, all: SourceView[]): ListGroup[] {
     const setup = all.filter((s) => s.group === 'setup' && !IN_YOUR_SETUP.has(s.id)).sort((a, b) => SETUP_ORDER.indexOf(a.id) - SETUP_ORDER.indexOf(b.id));
     const todo = setup.filter((s) => s.section === 'todo');
     return [
-      { rows: todo.filter((s) => !s.optional) },
+      { rows: todo.filter((s) => !s.optional && !s.later) },
       { title: 'Optional', rows: todo.filter((s) => s.optional) },
+      { title: LATER, rows: todo.filter((s) => s.later && !s.optional) },
       { title: 'Checking', rows: setup.filter((s) => s.section === 'working') },
       { title: 'All set', rows: setup.filter((s) => s.section === 'done') },
       { title: 'Not available', rows: setup.filter((s) => s.section === 'unavailable') },
     ];
   }
   // To Do: what's blocked on you now, wherever it lives (each row says where), then what hasn't started, what waits on a
-  // setup check (under it: the check itself is up top), and the optional ones.
+  // setup check (under it: the check itself is up top), what you haven't added yet, and the optional ones.
   if (nav === 'todo') {
     const todo = all.filter((s) => s.section === 'todo' && s.group !== 'setup' && !needsYou(s));
     const blocked = todo.filter((s) => s.blockedBy);
     const waits = [...new Set(blocked.map((s) => s.blockedBy!))].map((b) => ({ title: WAITING_ON[b] ?? 'Waiting', rows: blocked.filter((s) => s.blockedBy === b) }));
-    return [{ title: NOW, rows: all.filter(needsYou) }, { title: 'Not started', rows: todo.filter((s) => !s.blockedBy && !s.optional) }, ...waits,
+    return [{ title: NOW, rows: all.filter(needsYou) }, { title: 'Not started', rows: todo.filter((s) => !s.blockedBy && !s.optional && !s.later) }, ...waits,
+      { title: LATER, rows: todo.filter((s) => !s.blockedBy && s.later && !s.optional) },
       { title: 'Optional', rows: todo.filter((s) => !s.blockedBy && s.optional) }];
   }
   if (nav === 'done') {

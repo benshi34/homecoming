@@ -146,11 +146,21 @@ def secret_name(name):
     return bool(SECRET_WORDS.search(n)) and not NOT_SECRET_NAME.search(n)
 
 
-def secret_value(v, prose=False):
+PASSWORD_NAME = re.compile(r"(?:^|_)(?:passw(?:or)?d|passwd|pwd|passphrase)(?:_|$)")
+
+
+def secret_value(v, prose=False, name=""):
+    """name: the setting's. One named a password or passphrase takes digits alone ("12345678") and a quoted phrase with
+    spaces in it too, which elsewhere are a port or a sentence."""
     v = v.strip()
+    quoted = v[:1] in "\"'" or v.startswith('\\"')
     if v.startswith('\\"') and v.endswith('\\"'):
         v = v[2:-2]
     v = v.strip("\"'")
+    password = not prose and bool(PASSWORD_NAME.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name.strip("\\\"'")).lower()
+                                                         .replace("-", "_").replace(".", "_")))
+    if password and len(v) >= 6 and (re.fullmatch(r"\d+", v) or quoted and re.search(r"\s", v)):
+        return True
     if re.fullmatch(r"(?i)basic|bearer|token|digest", v):  # the scheme of an Authorization header: HEADER takes its credential
         return False
     if re.fullmatch(r"(?i)(?:(?:cmd|ctrl|alt|shift|meta|option|opt|super|win|hyper)[+-])+\S+(?:\s+\S+)?", v):  # a key chord
@@ -184,14 +194,14 @@ def redact(text, prose=False):
     text = text.replace("$PWD", hold("$PWD"))
 
     def pair(m):
-        if not secret_name(m.group("name")) or not secret_value(m.group("val"), prose):
+        if not secret_name(m.group("name")) or not secret_value(m.group("val"), prose, m.group("name")):
             return m.group(0)
         val = m.group("val")
         q = '\\"' if val.startswith('\\"') else val[0] if val[0] in "\"'" else ""
         return m.group(0)[:m.start("val") - m.start(0)] + q + hold("[redacted]") + q
 
     def keep_named(m):
-        if not secret_name(m.group("name")) or not secret_value(m.group("val"), prose):
+        if not secret_name(m.group("name")) or not secret_value(m.group("val"), prose, m.group("name")):
             return m.group(0)
         val = m.group("val")
         q = val[0] if val[0] in "\"'" else ""
@@ -281,7 +291,10 @@ class Versions:
             rid, n = f"{what}@{digest}.{n}", n + 1
         meta["seen"] = NOW
         if before:
-            diff = list(difflib.unified_diff((before.get("text") or "").splitlines(), text.splitlines(), lineterm="", n=0))[2:]
+            # the earlier version as today's redaction leaves it (finish() rewrites it so), so a key an older run let
+            # through doesn't come back in this version's diff
+            was = redact(before.get("text") or "", prose).strip()
+            diff = list(difflib.unified_diff(was.splitlines(), text.splitlines(), lineterm="", n=0))[2:]
             meta["changed"] = {"from": before["id"], "added": sum(1 for d in diff if d.startswith("+")),
                                "removed": sum(1 for d in diff if d.startswith("-")),
                                "diff": "\n".join(d for d in diff if not d.startswith("@@"))[:4000]}

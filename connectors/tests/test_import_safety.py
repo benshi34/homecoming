@@ -6,6 +6,7 @@ import io
 import os
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -66,6 +67,10 @@ class ImportSafetyTests(unittest.TestCase):
         """TikTok's export is one nested JSON file: each list in it is read item by item, and the login history,
         device ids and IP addresses next to the watch history stay out."""
         import json
+        old = os.environ.get('TZ')  # a time with no zone is this Mac's to the catch-all, here New York's
+        os.environ['TZ'] = 'America/New_York'
+        time.tzset()
+        self.addCleanup(lambda: (os.environ.__setitem__('TZ', old) if old else os.environ.pop('TZ', None), time.tzset()))
         data = {'Your Activity': {
                     'Watch History': {'VideoList': [{'Date': '2026-06-13 07:51:55', 'Link': 'https://v/1'},
                                                     {'Date': '2026-06-12 07:51:33', 'Link': 'https://v/2'}]},
@@ -85,7 +90,7 @@ class ImportSafetyTests(unittest.TestCase):
                 added.append(r)
         imports.other_data(imports.entries(), lambda source: W(), set())
         self.assertEqual([r['title'] for r in added], ['Watch History / VideoList'] * 2 + ['user data tiktok'])
-        self.assertEqual(added[0]['ts'][:10], '2026-06-13')
+        self.assertEqual(added[0]['ts'], '2026-06-13T11:51:55Z')
         text = ' '.join(r['text'] for r in added)
         self.assertIn('https://v/2', text)
         self.assertIn('ada_l', text)

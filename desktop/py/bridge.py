@@ -75,7 +75,8 @@ MAC_PATHS = {
     "ai_coding": [HOME / ".claude/projects", HOME / ".codex/sessions", LIB / "Application Support/Cursor/User/globalStorage/state.vscdb",
                   LIB / "Application Support/Code/User/workspaceStorage"],
     "editor_history": [LIB / f"Application Support/{e}/User/History" for e in ("Code", "Cursor", "VSCodium", "Windsurf")],
-    "setup": [HOME / ".zshrc", HOME / ".gitconfig", HOME / ".claude/settings.json", HOME / ".config", HOME / "Library/LaunchAgents"],
+    "setup": [HOME / f for f in (".zshrc", ".zprofile", ".zshenv", ".bashrc", ".bash_profile", ".gitconfig", ".tmux.conf", ".vimrc",
+                                 ".wezterm.lua", ".aerospace.toml", ".warp", ".claude/settings.json", ".config", "Library/LaunchAgents")],
     "shell_history": [HOME / ".zsh_history", HOME / ".zsh_sessions", HOME / ".bash_history", HOME / ".local/share/fish/fish_history"],
     "podcasts": [LIB / "Group Containers/243LU875E5.groups.com.apple.podcasts/Documents/MTLibrary.sqlite"],
     "books": [LIB / "Containers/com.apple.iBooksX/Data/Documents/BKLibrary", LIB / "Containers/com.apple.iBooksX/Data/Documents/AEAnnotation"],
@@ -382,7 +383,8 @@ def probe():
                    "free_bytes": usage.free, "total_bytes": usage.total},
         "identity": ident, "identity_suggestion": None if ident else suggest_identity(),
         "backups": backups(), "mirror": mirror(), "keychain_password": keychain_has_password(),
-        "ileapp_installed": any((HOME / "Library/Application Support/q1_user_model/tools").glob("ileapp-venv-*/bin/python")),
+        "ileapp_installed": (CONNECTORS / "vendor/ileapp-packages").is_dir()  # in the app: built in
+            or any((HOME / "Library/Application Support/q1_user_model/tools").glob("ileapp-venv-*/bin/python")),
         "mailbox_sources": mailbox_sources(),
         "notifications": notification_access(),
         # Your Setup: what was found here, for the person to change.
@@ -1809,6 +1811,7 @@ def resilient_imports(real):
     if not es:
         print(f"[imports] nothing in {im.IMPORTS}")
         return []
+    getattr(im, "look_up_mail", lambda: None)()  # synced mail accounts, and Mail's sorting by Message-ID (newer imports.py)
     used, failed, writers, discard = set(), [], {}, set()
 
     def W(source):

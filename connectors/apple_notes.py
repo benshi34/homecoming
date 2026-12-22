@@ -9,7 +9,9 @@ AVENUE = ("Local SQLite: ~/Library/Group Containers/group.com.apple.notes/NoteSt
           "Needs Full Disk Access. Body = ZICNOTEDATA.ZDATA, gzip -> protobuf field path 2.3.2. "
           "Locked (password) notes are encrypted: kept by their title, the body not read; tables/drawings are "
           "attachments. Notes in Recently Deleted (a folder of ZFOLDERTYPE 1) or marked for deletion are kept with "
-          "meta.tier = \"deleted\".")
+          "meta.tier = \"deleted\". Notes this Mac never downloaded from iCloud (no title, text or attachments) are "
+          "left out, counted in notes.not_downloaded, and gone from earlier runs. A note with no creation date is "
+          "dated by its last edit (meta.ts_from = \"modified\").")
 
 
 def _varint(buf, i):
@@ -65,9 +67,14 @@ def note_text(zdata):
     return text.decode("utf-8", "replace") if text is not None else None
 
 
+def placeholder(rec):
+    """A note an earlier run kept though this Mac never downloaded it from iCloud: no title, text or attachments."""
+    return not (rec.get("title") or "").strip() and not rec.get("text") and not (rec.get("meta") or {}).get("attachments")
+
+
 def main():
     db = snapshot_sqlite(LIB / "Group Containers/group.com.apple.notes/NoteStore.sqlite", "apple_notes/NoteStore.sqlite")
-    with Writer("apple_notes", AVENUE) as w:
+    with Writer("apple_notes", AVENUE, forget=placeholder) as w:
         if not db.exists():
             return
         con = connect(db)
@@ -116,14 +123,19 @@ def read(con, w):
         text = None if locked else note_text(r["ZDATA"])
         text = (text or r["ZSNIPPET"] or "").replace("￼", "").strip()
         atts = attachments.get(r["Z_PK"])
+        if not (r["ZTITLE1"] or "").strip() and not text and not atts:  # not downloaded from iCloud: nothing to keep
+            w.notes["not_downloaded"] = w.notes.get("not_downloaded", 0) + 1
+            continue
         if atts:
             text += "\n" + "\n".join(f"[attachment: {a.get('title') or a.get('url') or a.get('type') or 'scanned page'}]"
                                      + (f"\nText in it: {a['text']}" if a.get("text") else "")
                                      + (f"\nShows: {a['shows']}" if a.get("shows") else "") for a in atts)
-        w.add(id=r["ZIDENTIFIER"] or r["Z_PK"], kind="note", ts=from_apple(r["created"]),
-              ts_end=from_apple(r["modified"]),  # last edit: the text below is this version, not the first
+        created, modified = from_apple(r["created"]), from_apple(r["modified"])
+        w.add(id=r["ZIDENTIFIER"] or r["Z_PK"], kind="note", ts=created or modified,
+              ts_end=modified,  # last edit: the text below is this version, not the first
               author="me", is_me=True, thread=folder, thread_name=folder, title=r["ZTITLE1"], text=text,
-              meta={k: v for k, v in (("modified", from_apple(r["modified"])), ("locked", locked or None),
+              meta={k: v for k, v in (("modified", modified), ("ts_from", "modified" if modified and not created else None),
+                                      ("locked", locked or None),
                                       ("deleted", deleted or None), ("tier", "deleted" if deleted else None),
                                       ("pinned", bool(r["pinned"]) or None),
                                       ("attachments", [{k: v for k, v in a.items() if k != "text"} for a in atts or []])) if v})

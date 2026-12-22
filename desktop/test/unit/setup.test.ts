@@ -84,6 +84,8 @@ test('what the connectors are told, and the inboxes Claude may look in', () => {
   assert.deepEqual(setupEnv({ historyOff: ['arc', 'firefox'], phoneRegion: 'GB', mailChecks: false, notificationChecks: false }),
     { UMP_BROWSERS_SKIP: 'arc,firefox', UMP_PHONE_REGION: 'GB', UMP_READY_MAIL: '0', UMP_READY_NOTIFICATIONS: '0' });
   assert.deepEqual(setupEnv({ phoneRegion: '' }), { UMP_BROWSERS_SKIP: '' }, 'unset: this Mac\'s region');
+  assert.deepEqual(setupEnv({ cloudFiles: true }), { UMP_BROWSERS_SKIP: '', UMP_READ_CLOUD_FILES: '1' }, 'documents only in the cloud: read');
+  assert.deepEqual(setupEnv({ cloudFiles: false }), { UMP_BROWSERS_SKIP: '' }, 'off, as unset');
   assert.deepEqual(inboxesOn(['Ada@Gmail.com', 'ada@work.example'], ['ada@gmail.com']), ['ada@work.example']);
 });
 

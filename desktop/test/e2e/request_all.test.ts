@@ -70,7 +70,7 @@ before(async () => {
   const sources: Record<string, unknown> = Object.fromEntries(Object.values(BY_ID).filter((s) => s.group === 'web' && !keep.includes(s.id)).map((s) => [s.id, { skipped: 'I don\'t use it' }]));
   fs.mkdirSync(sb.userData, { recursive: true });
   fs.writeFileSync(path.join(sb.userData, 'state.json'), JSON.stringify({
-    version: 1, ask: claudeChecked(), onboarding: { done: true }, sources,
+    version: 1, ask: claudeChecked(), onboarding: { done: true, moreDone: true }, sources,
     settings: { autoRefresh: false, watchDownloads: true, aiOn: true, aiAgreedAt: new Date().toISOString(), agentExports: true, agentDownloads: true, agentChecks: false },
     services: [{ id: 'svc_lumenfit', slug: 'lumenfit', name: 'Lumen Fitness', folder: 'lumenfit', domains: ['lumenfit.example'], email: 'privacy@lumenfit.example', addedAt: new Date().toISOString(), from: 'you' },
       { id: 'svc_lumennotes', slug: 'lumennotes', name: 'Lumen Notes', folder: 'lumennotes', domains: ['lumennotes.example'], url: 'https://lumennotes.example/settings/export',

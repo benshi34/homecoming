@@ -1,6 +1,6 @@
 // Your Setup: who you are and what's on this Mac that Homecoming uses, each with a way to change it. Who you are (seen
 // and changed here, with any new finds to look at), the region your phone numbers are in, your iPhone, the browsers
-// it reads and opens pages in, and Mail's accounts. Everything starts as what was found; a choice here replaces it
+// it reads and opens pages in, Mail's accounts, and whether documents only in the cloud are read. Everything starts as what was found; a choice here replaces it
 // (src/shared/setup.ts). How Homecoming works is in General; what AI does (Claude's browser and inboxes too), in AI Settings.
 
 import { type ReactNode, useEffect, useState } from 'react';
@@ -41,11 +41,12 @@ export function YourSetupPage({ snap, toolbar, onSource, editing, onEdited }: { 
       <div className="scroll">
         <div className="ai-page">
           <div className="ai-hero"><GlyphTile glyph="laptop" color="gray" size={40} /><h2>Your Setup</h2>
-            <p>Who you are, and what's on this Mac that Homecoming uses: your iPhone, your browsers and Mail. Change anything that's wrong; the rest stays as found.</p></div>
+            <p>Who you are, and what's on this Mac that Homecoming uses: your iPhone, your browsers, Mail and your files. Change anything that's wrong; the rest stays as found.</p></div>
           <You snap={snap} editing={editing} onEdited={onEdited} />
           <Phone snap={snap} />
           <Browsers snap={snap} />
           <Email snap={snap} onSource={onSource} />
+          <Files snap={snap} />
         </div>
       </div>
     </div>
@@ -166,6 +167,20 @@ function Browsers({ snap }: { snap: Snapshot }) {
         subtitle="Where each service's download page opens, signed in as you."
         trailing={<Picker value={su.pageBrowser && su.pageBrowser !== su.macBrowserId ? su.pageBrowser : ''} onChange={(v) => set({ pageBrowser: v })} label="Open export pages in" testId="setup-page-browser-pick"
           options={[{ value: '', label: `${su.macBrowser} (this Mac's default)` }, ...apps.map((b) => ({ value: b.id, label: b.name }))]} />} />
+    </Group>
+  );
+}
+
+// Documents kept only in iCloud Drive or a cloud drive (Optimize Mac Storage, OneDrive's and Google Drive's files on
+// demand) aren't read unless this is on: then each is downloaded, read, and its space freed again (connectors/documents.py).
+function Files({ snap }: { snap: Snapshot }) {
+  const on = !!snap.settings.cloudFiles;
+  return (
+    <Group title="Files" testId="setup-files"
+      footer="Your documents on this Mac are always read. Ones kept only in iCloud aren't, unless this is on; turning it off again keeps what was read.">
+      <GroupRow icon={<GlyphTile glyph="doc" color="blue" />} title="Documents only in iCloud or a cloud drive" chevron={false} testId="setup-cloud-files"
+        subtitle={on ? 'Read: each one is downloaded, read, and its space freed again.' : 'Not read: only their names are listed.'}
+        trailing={<Toggle checked={on} label="Read documents only in iCloud or a cloud drive" testId="toggle-cloud-files" onChange={(v) => set({ cloudFiles: v })} />} />
     </Group>
   );
 }

@@ -163,7 +163,8 @@ class HobbyExportTests(unittest.TestCase):
         self.assertEqual((listed['kind'], listed['thread_name']), ('saved', 'Films for rainy Sundays'))
         self.assertTrue(listed['text'].endswith('Watch it with the lights off'))
         [old] = self.by(im, 'Titles on your watchlist and lists (exports from before 2018)')
-        self.assertEqual((old['title'], old['kind'], old['ts'][:10]), ('Night Ferry', 'saved', '2013-08-09'), 'ctime, a padded day')
+        self.assertEqual((old['title'], old['kind'], old['ts']), ('Night Ferry', 'saved', '2013-08-09T00:00:00'),
+                         'ctime, a padded day; its midnight is the date, the same day in any zone')
         self.assertEqual((len(im), len({r['id'] for r in im})), (8, 8), 'every row once, each its own id')
         self.assertNotIn('imdb_other', recs)
 

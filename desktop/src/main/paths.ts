@@ -93,9 +93,10 @@ export function setSetupEnv(e: Record<string, string>) {
   setup = e;
 }
 
-// Packaged, Python mustn't write .pyc files into the signed app: they come precompiled.
+// Packaged, Python mustn't write .pyc files into the signed app: they come precompiled. Its JIT stays off (it is unless
+// PYTHON_JIT=1): under the hardened runtime, macOS stops a process that writes code it then runs, unless it's allowed to.
 export function childEnv(p: Paths, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return { ...env, CORPUS_DIR: p.corpus, UMP_REPO: p.repo, PYTHONUNBUFFERED: '1', HOME: p.home, ...(p.packaged ? { PYTHONDONTWRITEBYTECODE: '1' } : {}), ...setup };
+  return { ...env, CORPUS_DIR: p.corpus, UMP_REPO: p.repo, PYTHONUNBUFFERED: '1', HOME: p.home, ...(p.packaged ? { PYTHONDONTWRITEBYTECODE: '1', PYTHON_JIT: '0' } : {}), ...setup };
 }
 
 export function urlOverrides(env: NodeJS.ProcessEnv): Record<string, string> {

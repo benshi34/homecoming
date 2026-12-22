@@ -192,6 +192,76 @@ def parse(raw):
     }
 
 
+# ---------------------------------------------------------------- one record, whatever route a mail came by
+# How a mail was sorted (meta.category), in Gmail's words. Gmail gives a mail several ("Category Updates" and "Category
+# Travel" for a booking): it takes the first of these it has, the more specific one. Apple's Mail sorts into personal,
+# transactions, updates and promotions (mail_app.py). meta.category_by says whose sorting it is: gmail or apple_mail.
+CATEGORIES = ("personal", "travel", "purchases", "bills", "updates", "forums", "social", "promotions")
+
+
+def gmail_category(labels):
+    """Gmail's own sorting of a mail, from its labels (["Inbox", "Category Updates", "Category Travel"] -> travel)."""
+    have = {x[len("Category "):].lower() for x in labels if x.startswith("Category ")}
+    return next((c for c in CATEGORIES if c in have), None)
+
+
+def join_labels(labels):
+    """Labels as X-Gmail-Labels writes them: separated by commas, one with a comma in it in quotes."""
+    return ",".join(f'"{x}"' if "," in x else x for x in labels)
+
+
+def message_key(mid):
+    """A Message-ID as mail is matched by it across routes: without its angle brackets or the space around it."""
+    return (mid or "").strip().strip("<>").strip()
+
+
+def record(raw, *, route, account=None, provider=None, folder=None, role=None, labels=None, read=None, flagged=None,
+           focused=None, thread=None, gone=False, category=None, sorted_by_mail=None, extra=None):
+    """One mail's record, the same fields whatever brought it: a sync with the service (mail_sync.py: gmail_api, graph,
+    imap), Mail on this Mac (mail_app) or a mailbox file (export). raw is the message; the rest is what its route
+    knows about it and the message doesn't say:
+
+      account, provider   whose mailbox, and which service's (gmail, outlook, icloud, yahoo, imap)
+      folder              the folder it's in ("Inbox", "Archive/2019"); Gmail has labels instead
+      role                what the service says the folder is, whatever it's called: sent, drafts, outbox, junk, trash
+      labels              Gmail's labels by name, when the route was told them; None reads the export's X-Gmail-Labels
+      read, flagged       as the service or Mail has it
+      focused             Outlook's Focused (True) or Other (False)
+      thread              the service's own conversation id, when it has one
+      gone                the service no longer has it (deleted there since): kept, tagged as deleted mail is
+      category            Apple Mail's sorting of this very message (mail_app.py, which knows its row)
+      sorted_by_mail      Message-ID -> Apple Mail's category (mail_app.sorted_by_mail), for mail whose service has none
+      extra               anything else its route knows, into meta as it is (Mail's last viewed time)
+
+    Yours: sent from one of your addresses, labeled Sent, or in a sent, drafts or outbox folder. meta.tier: spam or
+    deleted by label, else by folder. meta.category: Gmail's own when the mail has one, else Apple Mail's."""
+    rec = parse(raw)
+    header = rec.pop("_labels")
+    names = gmail_labels(header) if labels is None else [str(x) for x in labels if x]
+    meta = rec["meta"]
+    if labels is not None:
+        meta.pop("labels", None)
+        if names:
+            meta["labels"] = join_labels(names)
+    have = set(names)
+    base = (folder or "").rsplit("/", 1)[-1].lower()
+    tier = ("spam" if have & SPAM_LABELS or role == "junk" else "deleted" if have & TRASH_LABELS or role == "trash" else
+            TIER_OF_FOLDER.get(base) or ("unsent" if role == "outbox" else "deleted" if gone else None))
+    if tier:
+        meta["tier"] = tier
+    if have & SENT_LABELS or base in SENT_FOLDERS or base in ("drafts", "outbox") or role in ("sent", "drafts", "outbox"):
+        rec["is_me"], rec["author"] = True, "me"
+    if thread:
+        rec["thread"] = str(thread)
+    by = "gmail" if gmail_category(names) else "apple_mail"
+    category = gmail_category(names) or category or (sorted_by_mail or {}).get(message_key(rec["id"]))
+    meta.update({k: v for k, v in (("folder", folder), ("account", account), ("provider", provider), ("route", route),
+                                    ("read", read), ("flagged", flagged or None), ("focused", focused),
+                                    ("category", category), ("category_by", by if category else None)) if v is not None})
+    meta.update({k: v for k, v in (extra or {}).items() if v is not None})
+    return rec
+
+
 # The line an mbox starts each message with: "From ", who or what sent it, and when, as mbox writers put it (Takeout:
 # "From 1788000000000000001@xxx Sat Jan 13 18:57:09 +0000 2024"; Mail.app: "From a@b.com Mon Jan  1 00:00:00 2024").
 SEPARATOR = re.compile(rb"From \S*\s+(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\w*,?\s+(?:\d{1,2}\s+)?"

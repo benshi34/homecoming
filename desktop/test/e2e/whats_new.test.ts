@@ -38,7 +38,7 @@ async function start(sb: Sandbox, extra: Record<string, string> = { UMP_WHATS_NE
 const lastVersion = (sb: Sandbox) => readJson(path.join(sb.userData, 'state.json')).lastVersion;
 
 test('after an update: what\'s new since the version you had, once', async () => {
-  const sb = box({ onboarding: { done: true }, lastVersion: OLDER });
+  const sb = box({ onboarding: { done: true, moreDone: true }, lastVersion: OLDER });
   let run = await start(sb);
   const sheet = run.page.locator('[data-testid=whats-new]');
   await sheet.waitFor({ timeout: 30_000 });
@@ -61,7 +61,7 @@ test('after an update: what\'s new since the version you had, once', async () =>
 });
 
 test('from before versions were kept: this version\'s; a new library: nothing; hidden test runs: nothing', async () => {
-  const before = box({ onboarding: { done: true } });
+  const before = box({ onboarding: { done: true, moreDone: true } });
   const run = await start(before);
   await run.page.locator('[data-testid=whats-new] [data-version]').first().waitFor({ timeout: 30_000 });
   assert.equal(await run.page.locator('[data-testid=whats-new] [data-version]').count(), 1);
@@ -75,7 +75,7 @@ test('from before versions were kept: this version\'s; a new library: nothing; h
   await until(first.page, 'version kept', () => fs.existsSync(path.join(fresh.userData, 'state.json')) && lastVersion(fresh) === VERSION);
   await first.close();
 
-  const quiet = box({ onboarding: { done: true }, lastVersion: OLDER });
+  const quiet = box({ onboarding: { done: true, moreDone: true }, lastVersion: OLDER });
   const hidden = await start(quiet, {});
   await until(hidden.page, 'probed', (x) => !!x.probeTime);
   assert.equal((await snap(hidden.page)).whatsNew, null, 'the other tests never see it');
@@ -84,7 +84,7 @@ test('from before versions were kept: this version\'s; a new library: nothing; h
 });
 
 test('the version: in About Homecoming and General, with What\'s New there and in the menu bar', async () => {
-  const sb = box({ onboarding: { done: true }, lastVersion: VERSION });
+  const sb = box({ onboarding: { done: true, moreDone: true }, lastVersion: VERSION });
   const run = await start(sb);
   const s = await until(run.page, 'probed', (x) => !!x.probeTime);
   assert.equal(s.build?.version, VERSION);

@@ -43,6 +43,7 @@ import os
 import posixpath
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -60,13 +61,16 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import common
 import identity
+import mail_app
+import mail_sync
 from browser_history import classify
 from common import (CORPUS, Writer, from_unix, junk_member, looks_like_bomb, member_name, open_nested, read_json, read_manifest,
-                    write_atomic, write_manifest, zip_problem)
+                    select, write_atomic, write_manifest, zip_problem)
 from contacts import parse_vcards, vcard_name, vcard_text
 from mapped_exports import MAPPED, SOURCES as MAPPED_SOURCES, folder_key, load as load_mappings, mapped_exports
-from email_parse import (FIRST_HEADER, SENT_FOLDERS, SEPARATOR as MBOX_SEPARATOR, SKIP_FOLDERS, SPAM_LABELS, TIER_OF_FOLDER,
-                         TRASH_LABELS, gmail_labels, html_to_text, iter_mbox, olm_message, parse as parse_email)
+from notion_local import made_by
+from email_parse import (FIRST_HEADER, SENT_FOLDERS, SEPARATOR as MBOX_SEPARATOR, SKIP_FOLDERS, html_to_text, iter_mbox,
+                         olm_message, record as email_record)
 from identity import ME, is_me_email, is_me_name
 
 IMPORTS = CORPUS / "imports"
@@ -1159,6 +1163,13 @@ def google(es, W, used):
     photo_files = None
     sniff_mboxes(es)
     as_before = mailboxes_as_before(es)
+    # Accounts synced with their service (mail_sync.py): a mailbox export of one goes into its store, not a source of
+    # its own; what the service still has is the service's. Fed once for the same files, read by the same code.
+    synced, feeds, sorted_by_mail = MAIL["synced"], {}, MAIL["sorted_by_mail"]
+    for s in synced:
+        as_before.discard(s)
+        _mail_kept.discard(s)
+        _mail_read.pop(s, None)
     if as_before:
         print(f"[imports] {', '.join(sorted(as_before))}: the mailboxes are as they were when last read; kept as read")
     keep_json = {keep_twin(e) for e in es if is_keep(e.path) and e.path.endswith(".json")}
@@ -1169,26 +1180,35 @@ def google(es, W, used):
             if is_mbox(p) or is_message(e):  # a mailbox, or a message in a file of its own: its folder's mail
                 used.add(p)
                 takeout, source = mbox_source(e)
+                folder = mbox_folder(p) if is_mbox(p) else message_folder(e)
+                if source in synced:
+                    if source not in feeds:
+                        try:
+                            stamp = [sorted(_mbox_stamp(x) for x in es if (is_mbox(x.path) or is_message(x)) and mbox_source(x)[1] == source), _reading()]
+                        except OSError:
+                            stamp = None  # not all on disk: fed, and fed again next time
+                        feeds[source] = mail_sync.ExportFeed(synced[source], stamp)
+                    if not feeds[source].same:
+                        try:
+                            with e.open() as f:
+                                for raw in iter_mbox(f) if is_mbox(p) else [message_bytes(e, f.read())]:
+                                    feeds[source].add(raw, folder=None if takeout else folder, takeout=takeout)
+                        except Exception:
+                            feeds[source].stamp = None  # read again next time, not remembered as fed
+                            raise
+                    continue
                 if source in as_before:
                     continue
-                folder = mbox_folder(p) if is_mbox(p) else message_folder(e)
                 w = W(source)
                 with e.open() as f:
                     for raw in iter_mbox(f) if is_mbox(p) else [message_bytes(e, f.read())]:
                         try:
-                            rec = parse_email(raw)
+                            # A Takeout's labels decide what's spam, deleted or sent; any other mailbox's folder does.
+                            rec = email_record(raw, route="export", provider="gmail" if takeout else None,
+                                               folder=None if takeout else folder, sorted_by_mail=sorted_by_mail)
                         except Exception:  # noqa: BLE001 - one message that can't be read: counted, the rest are
                             w.notes["unreadable"] = w.notes.get("unreadable", 0) + 1
                             continue
-                        labels = set(gmail_labels(rec.pop("_labels")))
-                        if takeout and labels & (SPAM_LABELS | TRASH_LABELS):
-                            rec["meta"]["tier"] = "spam" if labels & SPAM_LABELS else "deleted"
-                        if not takeout and folder:  # no Gmail labels: the folder decides
-                            if folder.lower() in SKIP_FOLDERS:
-                                rec["meta"]["tier"] = TIER_OF_FOLDER[folder.lower()]
-                            if folder.lower() in SENT_FOLDERS or folder.lower() in ("drafts", "outbox"):
-                                rec["is_me"], rec["author"] = True, "me"
-                            rec["meta"]["folder"] = folder
                         if w.has(rec["id"]):
                             continue
                         w.add(kind="email", **rec)
@@ -1304,6 +1324,8 @@ def google(es, W, used):
                     used.add(p)
         except Exception as x:  # noqa: BLE001 - one file that can't be read stops none of the others
             unreadable(e, x, used)
+    for feed in feeds.values():  # the synced accounts' records, with what their exports added
+        feed.close()
     for key, d in keep.items():
         items = "\n".join(("[x] " if i.get("isChecked") else "[ ] ") + str(i.get("text") or "")
                           for i in d.get("listContent") or [] if isinstance(i, dict))
@@ -3708,11 +3730,32 @@ def notion_time(v):
     return parse_time(v, "%B %d, %Y") if v else None
 
 
+def notion_app_cache():
+    """Page id (its 32 hex digits) -> (created, last edited, made by) from the Notion desktop app's cache, as
+    notion_local last copied it to corpus/raw/notion/notion.db: it has these for every page opened on this Mac. Made by
+    is None for your own pages and ones it can't tell (notion_local.made_by), else who made it. Empty without that
+    copy, or with one that can't be read."""
+    ms = lambda v: from_unix(v, "ms") if isinstance(v, (int, float)) else None  # noqa: E731
+    try:
+        con = sqlite3.connect(f"file:{common.RAW / 'notion' / 'notion.db'}?mode=ro&immutable=1", uri=True)
+        try:
+            rows = con.execute(select(con, "block", ("id", "created_time", "last_edited_time", "created_by_id", "type"))
+                               + " where type in ('page', 'collection_view_page', 'personal_home_page')").fetchall()
+            by = made_by(con)
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return {}
+    return {i.replace("-", "").lower(): (ms(c), ms(m), by(who)) for i, c, m, who, _ in rows if isinstance(i, str)}
+
+
 def notion_export(es, W, used):
     """Notion "Export all workspace content" (Markdown & CSV, folders for subpages; or HTML). One record per page, one
-    per database table (CSV). Reads only the export: page files carry no dates (every zip entry is stamped with
-    the export time), so ts comes from a "Created time" property (database rows), else the nearest parent page
-    that has one, else stays empty; meta.ts_from says which. Attachments are copied to corpus/media/notion/ and
+    per database table (CSV). Page files carry no dates (every zip entry is stamped with the export time), so ts comes
+    from a "Created time" property (database rows), else the Notion desktop app's cache (notion_app_cache: pages
+    opened on this Mac; it fills meta.modified too when there's no "Last edited time"), else the nearest parent page
+    that has one, else stays empty; meta.ts_from says which. A page the cache says someone else made is theirs
+    (author, is_me false); every other page is yours. Attachments are copied to corpus/media/notion/ and
     listed in meta.files; PDFs and docs are also read by other_documents. A big workspace comes as one zip holding
     Export-<id>-Part-N.zip: a page, its subpages and their files can be in different parts. A workspace exported twice
     is read once (page ids)."""
@@ -3727,6 +3770,7 @@ def notion_export(es, W, used):
     crumbs = lambda path: " › ".join(NOTION_ID.sub("", re.sub(r" [0-9a-f]{32}$", "", c)) for c in rel(path).split("/")[:-1])
     key = lambda path: re.sub(r" [0-9a-f]{32}(?=/|$)", "", path)  # a page's place, without the ids in its folders' names
     pages = {}  # path without " <id>.md" -> (page id, ts) so subpages can inherit a date
+    cached = notion_app_cache()
     for e in sorted((e for e in mine if e.path.endswith(".md") or e.path.endswith(".html") and NOTION_ID.search(e.path)),
                     key=lambda e: rel(e.path).count("/")):
         used.add(e.path)
@@ -3753,6 +3797,9 @@ def notion_export(es, W, used):
             body = re.sub(r"\[([^\]]*)\]\([^)]+\.(?:md|csv)\)", r"[\1]", text)  # links to other pages -> their titles
         title = title or NOTION_ID.sub("", PurePosixPath(e.path).name)
         ts_from = "created property" if ts else None
+        if not ts and pid in cached:
+            ts, modified = cached[pid][0], modified or cached[pid][1]
+            ts_from = "notion app cache" if ts else None
         if not ts:
             parent = pages.get(key(PurePosixPath(rel(e.path)).parent.as_posix()))
             ts, ts_from = (parent[1], "parent page") if parent and parent[1] else (None, None)
@@ -3770,8 +3817,10 @@ def notion_export(es, W, used):
                 used.add(f.path)
         if seen:
             continue
-        W("notion_export").add(id=pid, kind="note", ts=ts, author="me", is_me=True, thread=rel(e.path).split("/")[0],
-                               thread_name=crumbs(e.path) or None, title=title[:300], text=body[:200_000],
+        other = cached[pid][2] if pid in cached else None  # a page someone else in the workspace made
+        W("notion_export").add(id=pid, kind="note", ts=ts, author=other or "me", is_me=not other,
+                               thread=rel(e.path).split("/")[0], thread_name=crumbs(e.path) or None, title=title[:300],
+                               text=body[:200_000],
                                meta={"path": rel(e.path), "ts_from": ts_from, "modified": modified, "files": files or None})
     used.update(e.path for e in mine if rel(e.path) == "index.html")  # the HTML export's list of its pages
     tables = {}
@@ -4439,11 +4488,21 @@ PARSERS = [ai_exports, google, youtube, google_chat, discord, meta, x_archive, c
            notion_export, mapped_exports, fitbit_days, other_documents, other_data, other_files]
 
 
+# Looked up once a run, by main() only (a parser called on its own, as tests do, sees neither): the accounts synced with
+# their service (mail_sync.py), whose exports go into their stores, and Mail on this Mac's sorting by Message-ID.
+MAIL = {"synced": {}, "sorted_by_mail": {}}
+
+
+def look_up_mail():
+    MAIL.update(synced=mail_sync.synced_sources(), sorted_by_mail=mail_app.sorted_by_mail())
+
+
 def main():
     es = entries()
     if not es:
         print(f"[imports] nothing in {IMPORTS}")
         return
+    look_up_mail()
     used = set()
     with ExitStack() as stack:
         writers = {}

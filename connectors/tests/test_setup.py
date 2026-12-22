@@ -228,6 +228,19 @@ class SetupTests(unittest.TestCase):
         self.assertNotIn("npm_abcdefghijklmnopqrstuvwxyz", f.read_text())
         self.assertIn("file:~/.npmrc@0", f.read_text(), "the version stays, without its secret")
 
+    def test_an_earlier_runs_leak_stays_out_of_the_next_diff(self):
+        self.run_setup()
+        f = self.corpus / "normalized/setup.jsonl"
+        recs = [json.loads(line) for line in f.read_text().splitlines()]
+        for r in recs:  # the kept version as a weaker, earlier rule left it
+            if r["meta"].get("what") == "file:~/.aerospace.toml":
+                r["text"] += "\ntoken = abc123secretvalueXY"
+        f.write_text("".join(json.dumps(r) + "\n" for r in recs))
+        self.write(".aerospace.toml", "gaps.inner.horizontal = 12\n[mode.main.binding]\nalt-h = 'focus left'\n")
+        by, _, _ = self.run_setup()
+        self.assertIn("-token = [redacted]", by["file:~/.aerospace.toml"]["meta"]["changed"]["diff"])
+        self.assertNotIn("abc123secretvalueXY", f.read_text())
+
     def test_ssh_includes_and_match_blocks(self):
         self.write(".ssh/config", "Include config.d/*\nHost box lab\n  HostName 100.64.0.9\nMatch host *.corp\n  User someone-else\n")
         self.write(".ssh/config.d/work", "Host=build\n  HostName build.example.com\n  User ci\n")
@@ -271,6 +284,8 @@ REDACTIONS = [
     ('curl "https://x.io/a?access_token=abcdef123456&page=2"', 'curl "https://x.io/a?access_token=[redacted]&page=2"'),
     ('//registry.npmjs.org/:_authToken=npm_abcdefghijklmnopqrstuvwxyz0123456789', '//registry.npmjs.org/:_authToken=[redacted]'),
     ('the password for the router is Tide-2024!', 'the password for the router is [redacted]'),
+    ('export DB_PASSWORD=12345678', 'export DB_PASSWORD=[redacted]'), ('export DB_PASSWORD="made up passphrase"', 'export DB_PASSWORD="[redacted]"'),
+    ('port = 12345678', None), ('"PASSWORD_MIN_LENGTH": "12"', None), ('password_file = "my secrets/db pass"', None),
     ("curl -H 'Authorization: Bearer abc123def456ghi'", "curl -H 'Authorization: Bearer [redacted]'"),
     ('Set `api_key: your-key-here`', 'Set `api_key: [redacted]`'),
     ('{"key": "cmd+shift+p", "command": "x"}', None), ('{"key": "ctrl+k ctrl+s"}', None),

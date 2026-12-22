@@ -5,7 +5,8 @@ import json
 from common import LIB, Writer, columns, connect, from_unix, select, snapshot_sqlite, tables
 
 AVENUE = ("Local SQLite cache of the Notion desktop app: ~/Library/Application Support/Notion/notion.db "
-          "(block table: properties.title rich text, content = ordered child ids). Partial: only pages "
+          "(block table: properties.title rich text, content = ordered child ids; created_by_id against user_root, who's "
+          "signed in, says whether a page is yours, notion_user names who else made it). Partial: only pages "
           "this device has opened. Full coverage: Notion Settings > Export all workspace content "
           "(Markdown & CSV), or the Notion API with an integration token.")
 
@@ -30,6 +31,15 @@ def loads(v, empty):
     return x if isinstance(x, type(empty)) else empty
 
 
+def made_by(con):
+    """Who made a page, from its block's created_by_id: None when you did (an id in user_root: who's signed in) or it
+    can't be told (no user_root, no creator), else that person's name in notion_user, or their id."""
+    have = tables(con)
+    me = {r[0] for r in con.execute("select id from user_root")} if "user_root" in have else set()
+    names = {r[0]: r[1] for r in con.execute(select(con, "notion_user", ("id", "name")))} if "notion_user" in have else {}
+    return lambda creator: None if not me or not creator or creator in me else names.get(creator) or creator
+
+
 def main():
     db = snapshot_sqlite(LIB / "Application Support/Notion/notion.db", "notion/notion.db")
     with Writer("notion", AVENUE) as w:
@@ -47,12 +57,14 @@ def read(con, w):
     alive = "alive" in columns(con, "block")  # a version without the column: every block is
     # Each column but the block's id only if this version of the app has it.
     for r in con.execute(select(con, "block", ("id", "type", "properties", "content", "parent_id", "parent_table", "alive",
-                                               "created_time", "last_edited_time"))):
+                                               "created_time", "last_edited_time", "created_by_id"))):
         b = dict(r)
         b["properties"] = loads(b["properties"], {})
         b["content"] = [c for c in loads(b["content"], []) if isinstance(c, str)]
         b["alive"] = b["alive"] if alive else True
         blocks[b["id"]] = b
+
+    by = made_by(con)
 
     def render(bid, depth=0, seen=None):
         seen = seen if seen is not None else set()
@@ -95,7 +107,8 @@ def read(con, w):
         body = "\n".join(render(b["id"]))
         if not title and not body:
             continue
-        w.add(id=b["id"], kind="note", ts=from_unix(b["created_time"], "ms"), author="me", is_me=True,
+        other = by(b["created_by_id"])  # a page someone else in the workspace made
+        w.add(id=b["id"], kind="note", ts=from_unix(b["created_time"], "ms"), author=other or "me", is_me=not other,
               thread=path(b), thread_name=path(b), title=title or "(untitled)",
               text="\n".join(x for x in (title, body) if x),
               meta={"modified": from_unix(b["last_edited_time"], "ms"), "type": b["type"]})

@@ -2,7 +2,8 @@
 // view per source: which section it sits in, what it says, and what the user can do next. Pure, so the
 // tests can walk every source through every state.
 
-import { BY_ID, CATALOG, downloadPage, reservedFolders, serviceKey, setServices, type Source } from './catalog.ts';
+import { BY_ID, CATALOG, downloadPage, isAccount, reservedFolders, serviceKey, setServices, type Source } from './catalog.ts';
+import { KEEP_SOURCES } from './progress.ts';
 import { claudeInboxes } from './setup.ts';
 import { contents } from './contents.ts';
 import { ago, bytes, count, day, list, range, waitRange } from './format.ts';
@@ -972,6 +973,16 @@ export function computeSources(inp: StatusInput): SourceView[] {
   // A source that waits on a setup item that's already resolved isn't blocked.
   const done = new Set(views.filter((v) => v.group === 'setup' && v.section !== 'todo').map((v) => v.id));
   for (const v of views) if (v.blockedBy && done.has(v.blockedBy)) v.blockedBy = undefined;
+  // Setting up ends with this Mac read. Until the second part has been gone through (no accounts chosen yet), what it
+  // brings in waits for you, uncounted: the iPhone, your accounts and the settings that keep future history. One
+  // already asked for, set aside or needing you is what it is.
+  const o = inp.state.onboarding;
+  if (o && (o.done || o.skippedAt) && o.chosen === undefined && !o.moreDone) {
+    for (const v of views) {
+      const forLater = isAccount(v) || v.group === 'iphone' || KEEP_SOURCES.includes(v.id);
+      if (forLater && v.section === 'todo' && !v.needsYou && !v.requestedAt && !v.deferred && !v.blockedBy) v.later = true;
+    }
+  }
   return views.sort((a, b) => a.priority - b.priority);
 }
 
@@ -981,7 +992,7 @@ export function summarize(views: SourceView[], stats: Stats | null): Summary {
     records,
     sourcesDone: views.filter((v) => v.group !== 'setup' && v.section === 'done').length,
     needsYou: views.filter((v) => v.needsYou && !v.blockedBy && !v.optional).length,
-    todo: views.filter((v) => v.group !== 'setup' && v.section === 'todo' && !v.blockedBy && !v.optional).length, // as To Do's badge counts
+    todo: views.filter((v) => v.group !== 'setup' && v.section === 'todo' && !v.blockedBy && !v.optional && !v.later).length, // as To Do's badge counts
     working: views.filter((v) => v.section === 'working').length,
   };
 }
@@ -989,9 +1000,11 @@ export function summarize(views: SourceView[], stats: Stats | null): Summary {
 export const DOWNLOADS_BLOCKED = 'Homecoming can\'t look in your Downloads folder, so it can\'t pick up this export when it lands there. Turn on Full Disk Access in Setup Checks (or allow Downloads in System Settings → Privacy & Security → Files and Folders → Homecoming), or drop the file on this window.';
 
 // What to do next: of what needs you and what's still to do, the most pressing (priority says), the optional ones last.
+// Not a check that doesn't need you (Setup Checks lists those, with its count), nor what you haven't added yet: while
+// the iPhone and accounts are still to be added, they're what's next (the Overview's card), not an optional one.
 export function nextUp(views: SourceView[]): string | null {
-  const next = views.filter((v) => !v.blockedBy && (v.needsYou || v.section === 'todo')).sort((a, b) => a.priority - b.priority);
-  return (next.find((v) => !v.optional) ?? next[0])?.id ?? null;
+  const next = views.filter((v) => !v.blockedBy && !v.later && (v.needsYou || (v.section === 'todo' && v.group !== 'setup'))).sort((a, b) => a.priority - b.priority);
+  return (next.find((v) => !v.optional) ?? (views.some((v) => v.later) ? undefined : next[0]))?.id ?? null;
 }
 
 export function sourceById(id: string): Source | undefined {

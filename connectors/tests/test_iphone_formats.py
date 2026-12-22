@@ -758,6 +758,19 @@ class IleappTests(Phone):
         r = self.run_ileapp(self.fake_ileapp(0, "Processes completed.", write=False), ok=False)  # finished, its output missing
         self.assertIn("iLEAPP", r.stderr)
 
+    def test_in_the_app_ileapp_runs_with_the_packages_built_into_it(self):
+        packages = self.root / "ileapp-packages"
+        packages.mkdir()
+        r = self.run_py(f"""
+            import json, sys, ileapp
+            from pathlib import Path
+            ileapp.PACKAGES = Path({str(packages)!r})
+            ileapp.install()
+            py, env = ileapp.python()
+            print(json.dumps([str(py) == sys.executable, env["PYTHONPATH"], ileapp.VENV_PY.exists()]))""")
+        self.assertEqual(json.loads(r.stdout.splitlines()[-1]), [True, str(packages), False],
+                         "the app's own Python, with its packages; no virtualenv is made")
+
     def test_ileapp_failing_doesnt_stop_the_phone_import(self):
         sms_db(self.phone_file(*SMS_FILE))
         make_backup(self.backups / "B", [])

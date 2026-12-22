@@ -89,11 +89,38 @@ export class JobQueue {
         return run;
       }
     }
+    return this.push(spec);
+  }
+
+  private push(spec: JobSpec): Job {
     const job: Job = { ...spec, id: `job-${++this.seq}`, state: 'queued', finished: [], log: [] };
     this.jobs.push(job);
     this.changed();
     this.pump();
     return job;
+  }
+
+  // A setting a connector reads when its process starts has changed. If the running job still has that connector to
+  // do, it's stopped and what it hadn't finished is queued again, so the connector starts over under the new setting.
+  // Otherwise spec (when given) is queued as a run of its own, never folded into the running job: that one started
+  // under the old setting. Returns the job that will run the connector, or null.
+  restartFor(connector: string, spec?: JobSpec): Job | null {
+    const run = this.running?.job;
+    if (run && run.kind === 'connectors' && run.connectors.includes(connector) && !run.finished.includes(connector)) {
+      const left = run.connectors.filter((c) => !run.finished.includes(c));
+      const again: JobSpec = {
+        kind: run.kind, label: '', connectors: left, ...(run.background ? { background: true } : {}),
+        sourceIds: run.sourceIds.filter((id) => {
+          const c = CATALOG.find((s) => s.id === id)?.connector;
+          return !c || left.includes(c);
+        }),
+      };
+      again.label = labelFor(again);
+      this.cancel(run.id);
+      return this.push(again);
+    }
+    if (!spec) return null;
+    return this.jobs.some((j) => j.state === 'queued' && j.kind === spec.kind) ? this.add(spec) : this.push(spec);
   }
 
   cancel(id: string): boolean {

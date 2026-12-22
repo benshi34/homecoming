@@ -123,6 +123,146 @@ class PhoneTests(unittest.TestCase):
         self.assertEqual(rows[0]['text'], 'phone copy')
         self.assertEqual(rows[1]['meta']['copy'], 'mac')
 
+    MESSAGES = '''
+        create table handle(ROWID integer primary key, id text, service text);
+        create table chat(ROWID integer primary key, guid text, style int, display_name text, chat_identifier text, service_name text);
+        create table chat_handle_join(chat_id int, handle_id int);
+        create table chat_message_join(chat_id int, message_id int);
+        create table attachment(ROWID integer primary key, transfer_name text, mime_type text, filename text, total_bytes int);
+        create table message_attachment_join(message_id int, attachment_id int);
+        create table message(ROWID integer primary key, guid text, text text, attributedBody blob, handle_id int, is_from_me int,
+          date int, service text, item_type int default 0, associated_message_type int default 0, associated_message_guid text,
+          balloon_bundle_id text, cache_has_attachments int default 0);
+    '''
+    T = 700000000 * 10 ** 9  # 2023-03, in nanoseconds (iOS 11 on)
+
+    def messages_db(self, name, handles, chats, messages):
+        """A Messages database: handles (id, service), chats (guid, style, service, member handle ROWIDs), messages
+        (guid, text, handle ROWID, from me, seconds after T, chat ROWID or None for one that has lost its chat, extras)."""
+        con = self.db(name)
+        con.executescript(self.MESSAGES)
+        con.executemany('insert into handle(id, service) values (?, ?)', handles)
+        for guid, style, service, members in chats:
+            cur = con.execute('insert into chat(guid, style, chat_identifier, service_name) values (?, ?, ?, ?)', (guid, style, guid, service))
+            con.executemany('insert into chat_handle_join values (?, ?)', [(cur.lastrowid, h) for h in members])
+        for guid, text, handle, me, after, chat, *extra in messages:
+            extra = extra[0] if extra else {}
+            cols = {'guid': guid, 'text': text, 'handle_id': handle, 'is_from_me': me, 'date': self.T + after * 10 ** 9,
+                    'service': extra.pop('service', 'iMessage'), **extra}
+            cur = con.execute(f'insert into message({", ".join(cols)}) values ({", ".join("?" * len(cols))})', list(cols.values()))
+            if chat:
+                con.execute('insert into chat_message_join values (?, ?)', (chat, cur.lastrowid))
+        con.commit()
+        return self.root / name
+
+    def read_messages(self, phone, mac=None):
+        with patch.object(imessage, 'phone', return_value=phone), \
+             patch.object(imessage, 'snapshot_sqlite', return_value=mac or self.root / 'no-mac.db'), \
+             patch.object(imessage, 'Resolver', return_value=types.SimpleNamespace(label=lambda x: x)):
+            imessage.main()
+        return {r['id']: r for r in self.records('imessage')}, json.loads(common.MANIFEST.read_text())['imessage'].get('notes', {})
+
+    def test_imessage_gives_a_message_that_lost_its_chat_the_one_it_can_have_been_in(self):
+        A, B, C, SHORT, D, E, F, G = range(1, 9)  # handle ROWIDs
+        handles = [('+15555550101', 'iMessage'), ('+15555550102', 'iMessage'), ('c@example.test', 'iMessage'), ('22000', 'SMS'),
+                   ('+15555550105', 'iMessage'), ('e@example.test', 'iMessage'), ('+15555550107', 'SMS'), ('+15555550108', 'iMessage')]
+        chats = [('one-a', 45, 'iMessage', [A]), ('group-abc', 43, 'iMessage', [A, B, C]), ('one-b', 45, 'iMessage', [B]),
+                 ('group-bc', 43, 'iMessage', [B, C]), ('one-d', 45, 'iMessage', [D]), ('group-ea', 43, 'iMessage', [E, A]),
+                 ('one-f-sms', 45, 'SMS', [F]), ('one-f-imessage', 45, 'iMessage', [F]), ('one-g', 45, 'iMessage', [G])]
+        H = 3600
+        db = self.messages_db('phone.db', handles, chats, [
+            ('m1', 'in its chat', A, 0, 0, 1),
+            ('o1', 'from someone in one chat only', D, 0, 30 * H, None),                   # handle: the only 1:1 chat with D, alone
+            ('o2', None, A, 0, 200, None, {'associated_message_type': 2000, 'associated_message_guid': 'p:0/m1'}),  # on m1
+            ('o3', 'your code is 123456', SHORT, 0, 300, None, {'service': 'SMS'}),         # a short code: left out
+            ('o4', 'session one', B, 0, 4 * H, None),                                      # B and C: the smallest chat with both
+            ('o5', 'session one too', C, 0, 4 * H + 60, None),
+            ('o6', 'my reply', 0, 1, 4 * H + 120, None),                                   # mine, a minute after theirs
+            ('o7', 'mine, hours later', 0, 1, 6 * H + 120, None),                          # mine, no orphan within half an hour
+            ('o8', 'session two', A, 0, 10 * H, None),                                     # A and B: only group-abc has both
+            ('o9', 'session two as well', B, 0, 10 * H + 30, None),
+            ('o10', 'from someone only in a group', E, 0, 14 * H, None),                   # handle: E's only chat
+            ('o11', 'my answer', 0, 1, 14 * H + 10, None),                                 # mine, with the session E's message decided
+            ('o12', 'mine, alone', 0, 1, 18 * H, None),                                    # a session of my own: left out
+            ('o13', 'a text from F', F, 0, 22 * H, None, {'service': 'SMS'}),              # two 1:1 chats with F: the SMS one
+            # A weekend's group chat since deleted: D and G talk in one session, and no chat has both. D's only chat is a
+            # 1:1 with me, but a message in a session with another sender isn't put there on D's account alone.
+            ('o14', 'in a group that is gone', D, 0, 26 * H, None),
+            ('o15', 'answering D', G, 0, 26 * H + 60, None),
+            ('o16', 'me, in the gone group', 0, 1, 26 * H + 120, None),
+        ])
+        got, notes = self.read_messages(db)
+        self.assertEqual(got['m1']['thread'], 'one-a')
+        self.assertNotIn('chat_recovered', got['m1']['meta'])
+        expected = {'o1': ('one-d', 'handle'), 'o2': ('one-a', 'reaction'), 'o4': ('group-bc', 'session'), 'o5': ('group-bc', 'session'),
+                    'o6': ('group-bc', 'session'), 'o8': ('group-abc', 'session'), 'o9': ('group-abc', 'session'),
+                    'o10': ('group-ea', 'handle'), 'o11': ('group-ea', 'session'), 'o13': ('one-f-sms', 'session')}
+        for guid, (thread, how) in expected.items():
+            self.assertEqual((got[guid].get('thread'), got[guid]['meta'].get('chat_recovered')), (thread, how), guid)
+        for guid in ('o3', 'o7', 'o12', 'o14', 'o15', 'o16'):
+            self.assertNotIn('thread', got[guid], guid)
+            self.assertNotIn('chat_recovered', got[guid]['meta'], guid)
+        self.assertEqual(got['o4']['participants'], ['+15555550102', 'c@example.test'])
+        self.assertEqual(got['o4']['thread_name'], '+15555550102, c@example.test')
+        self.assertTrue(got['o4']['meta']['group'])
+        self.assertEqual(got['o2']['kind'], 'reaction')
+        self.assertEqual(notes, {'without_chat': 6, 'chat_recovered': {'handle': 2, 'reaction': 1, 'session': 7}})
+
+    def test_imessage_keeps_the_copy_that_knows_the_chat(self):
+        handles = [('+15555550101', 'iMessage'), ('+15555550102', 'iMessage')]
+        chats = [('one-a', 45, 'iMessage', [1]), ('group-ab', 43, 'iMessage', [1, 2]), ('one-b', 45, 'iMessage', [2])]
+        H = 3600
+        phone = self.messages_db('phone.db', handles, chats, [
+            ('known', 'the Mac knows this chat', 1, 0, 0, None),             # lost here (worked out as one-a); the Mac has it in group-ab
+            ('guessed', 'both lost it', 2, 0, 5 * H, None),                  # lost on both: this copy's guess stays
+            ('alone', 'only the phone has it', 1, 0, 10 * H, None),          # lost, and the Mac has no chat for it either
+            ('mine', 'from me, alone', 0, 1, 20 * H, None)])                 # mine, with no orphan near: no chat
+        mac = self.messages_db('mac.db', handles, chats, [
+            ('known', 'the Mac knows this chat', 1, 0, 0, 2),
+            ('guessed', 'both lost it', 2, 0, 5 * H, None),
+            ('alone', 'only the phone has it', 1, 0, 10 * H, None),
+            ('newer', 'only on the Mac', 1, 0, 15 * H, 1)])
+        got, notes = self.read_messages(phone, mac)
+        self.assertEqual((got['known']['thread'], got['known']['meta']['copy']), ('group-ab', 'mac'))
+        self.assertNotIn('chat_recovered', got['known']['meta'])
+        self.assertEqual((got['guessed']['thread'], got['guessed']['meta']['copy'], got['guessed']['meta']['chat_recovered']), ('one-b', 'iphone', 'session'))
+        self.assertEqual((got['alone']['thread'], got['alone']['meta']['copy'], got['alone']['meta']['chat_recovered']), ('one-a', 'iphone', 'session'))
+        self.assertEqual((got['mine'].get('thread'), got['mine']['meta']['copy']), (None, 'iphone'))
+        self.assertEqual((got['newer']['thread'], got['newer']['meta']['copy']), ('one-a', 'mac'))
+        self.assertEqual(notes, {'without_chat': 1, 'chat_recovered': {'mac': 1, 'session': 2}})
+
+    def test_imessage_attachment_markers_never_reach_the_text(self):
+        def typedstream(text):  # the part of an NSAttributedString typedstream decode_attributed_body reads
+            data = text.encode()
+            return b'\x04\x0bstreamtyped\x81\xe8\x03\x84\x01@\x84\x84\x84\x12NSAttributedString\x00\x84\x84\x08NSObject\x00\x85\x92\x84\x84\x84\x08NSString\x01\x94\x84\x01+' + bytes([len(data)]) + data + b'\x86\x84\x02iI\x01\x01\x92'
+        game = 'com.apple.messages.MSMessageExtensionBalloonPlugin:EWFNLB79LQ:com.gamerdelights.gamepigeon.ext'
+        other = 'com.apple.messages.MSMessageExtensionBalloonPlugin:ABCDEF1234:com.example.CoolThing.MessagesExtension'
+        db = self.messages_db('phone.db', [('+15555550101', 'iMessage')], [('one-a', 45, 'iMessage', [1])], [
+            ('photo', None, 1, 0, 0, 1, {'attributedBody': typedstream('\ufffd\ufffc'), 'cache_has_attachments': 1}),
+            ('photo-and-words', '\ufffd\ufffcLook at this', 1, 0, 60, 1, {'cache_has_attachments': 1}),
+            ('game', '\ufffd', 1, 0, 120, 1, {'balloon_bundle_id': game}),
+            ('app', '\ufffd', 0, 1, 180, 1, {'balloon_bundle_id': other}),
+            ('gone', '\ufffd', 1, 0, 240, 1, {'cache_has_attachments': 1}),
+            ('words', None, 1, 0, 300, 1, {'attributedBody': typedstream('Just words \ufffd here')}),
+            # A lost attachment: its place in the body (with the transfer attribute), but no attachment row and no count
+            ('lost', '\ufffc', 1, 0, 360, 1, {'attributedBody': typedstream('\ufffc') + b'__kIMFileTransferGUIDAttributeName'}),
+            ('blank', '\n', 1, 0, 420, 1, {}),
+        ])
+        con = self.db('phone.db')
+        con.execute("insert into attachment values (1, 'IMG_0001.jpeg', 'image/jpeg', 'IMG_0001.jpeg', 4)")
+        con.execute('insert into message_attachment_join values (1, 1), (2, 1)')
+        con.commit()
+        got, _ = self.read_messages(db)
+        self.assertEqual(got['photo']['text'], '[attachment: IMG_0001.jpeg (image/jpeg)]')
+        self.assertEqual(got['photo-and-words']['text'], 'Look at this\n[attachment: IMG_0001.jpeg (image/jpeg)]')
+        self.assertEqual(got['game']['text'], '[GamePigeon message]')
+        self.assertEqual(got['app']['text'], '[CoolThing message]')
+        self.assertEqual(got['gone']['text'], '[attachment]')
+        self.assertEqual(got['words']['text'], 'Just words \ufffd here')  # a stray one among words is left as it is
+        self.assertEqual(got['lost']['text'], '[attachment]')
+        self.assertNotIn('text', got['blank'])
+        self.assertFalse([r for r in got.values() if r.get('text') == '\ufffd'])
+
     def test_phone_contacts_map_multivalue_and_missing_birthday(self):
         con = self.db()
         con.executescript('''
@@ -212,8 +352,74 @@ class PhoneTests(unittest.TestCase):
         conv = ileapp.CONVERSATIONS['weChatMessages']
         row = {'type_as_stored':1, 'message':'wxid_test:\nHello', 'chat_partner':'group@chatroom'}
         self.assertEqual(ileapp.wechat_message(row, conv, {'wxid_test':'Alex'}), ('Alex','Hello'))
-        row['message'] = b'\x28\xb5\x2f\xfdsynthetic'
-        self.assertEqual(ileapp.wechat_message(row, conv, {})[1], '[text, compressed]')
+        row['message'] = b'\x28\xb5\x2f\xfdsynthetic'  # a zstd frame whose header names a dictionary nobody has
+        notes = {}
+        self.assertEqual(ileapp.wechat_message(row, conv, {}, {}, notes)[1], "[compressed text; WeChat's dictionary isn't in the backup]")
+        self.assertEqual(list(notes['compressed_bodies']), [f'dictionary {ileapp.zstd_dictionary_id(row["message"])}'])
+        row['type_as_stored'] = 3
+        self.assertEqual(ileapp.wechat_message(row, conv, {}, {}, notes)[1], '[image]')
+
+    @unittest.skipIf(ileapp.zstd is None, 'no zstd in this Python')
+    def test_wechat_compressed_bodies_are_read_with_their_dictionary(self):
+        # WCDB compresses bodies with zstd and a dictionary of WeChat's own: a frame made without one is read as it is,
+        # one made with a dictionary only when that dictionary (by its id) is at hand, and the import counts the rest.
+        zstd = ileapp.zstd
+        samples = [f'wxid_{i}:\nhello group number {i}, see you at {i % 7}'.encode() for i in range(200)]
+        d = zstd.train_dict(samples, 4096)
+        folder = self.root / 'dicts'
+        folder.mkdir()
+        (folder / f'{d.dict_id}.dict').write_bytes(d.dict_content)
+        (folder / 'readme.dict').write_bytes(b'not a dictionary')
+        dicts = ileapp.wechat_dictionaries(folder)
+        self.assertEqual(list(dicts), [d.dict_id])
+        plain = zstd.compress('wxid_test:\nHello from the plain frame'.encode())
+        self.assertEqual(ileapp.zstd_dictionary_id(plain), 0)
+        with_dict = zstd.compress('wxid_test:\nHello with the dictionary'.encode(), zstd_dict=d)
+        self.assertEqual(ileapp.zstd_dictionary_id(with_dict), d.dict_id)
+        con = self.db()
+        con.execute('create table wechatmessages(sent, direction_as_stored, type_as_stored, message, chat_partner, chat_partner_name)')
+        con.executemany('insert into wechatmessages values (?, ?, ?, ?, ?, ?)', [
+            (1700000000, 1, 1, plain, 'group@chatroom', 'Garden'),
+            (1700000001, 1, 1, with_dict, 'group@chatroom', 'Garden'),
+            (1700000002, 1, 3, with_dict, 'group@chatroom', 'Garden'),
+            (1700000003, 0, 1, 'mine, in the clear', 'group@chatroom', 'Garden')])
+        artifact = {'name': 'WeChat - Messages', 'tablename': 'wechatmessages', 'artifact_key': 'weChatMessages', 'column_map': {},
+                    'object_columns': [{'name': 'sent', 'type': 'datetime'}], 'data_views': None}
+        nick = {'wxid_test': 'Alex'}
+        with patch.object(ileapp, 'WECHAT_DICTS', folder):
+            ileapp.write_module('weChat', [('Chats', artifact)], con, {}, 'fixture', nick, {})
+        rows = sorted(self.records('phone_wechat'), key=lambda r: r['ts'])
+        self.assertEqual([r['text'] for r in rows], ['Hello from the plain frame', 'Hello with the dictionary', '[image]', 'mine, in the clear'])
+        self.assertEqual([r['author'] for r in rows], ['Alex', 'Alex', 'Alex', 'me'])
+        self.assertNotIn('compressed_bodies', json.loads(common.MANIFEST.read_text())['phone_wechat']['notes'])
+        with patch.object(ileapp, 'WECHAT_DICTS', self.root / 'nowhere'):
+            ileapp.write_module('weChat', [('Chats', artifact)], con, {}, 'fixture', nick, {})
+        rows = sorted(self.records('phone_wechat'), key=lambda r: r['ts'])
+        self.assertEqual(rows[1]['text'], "[compressed text; WeChat's dictionary isn't in the backup]")
+        self.assertEqual(rows[2]['text'], '[image]')
+        self.assertEqual(json.loads(common.MANIFEST.read_text())['phone_wechat']['notes']['compressed_bodies'], {f'dictionary {d.dict_id}': 2})
+
+    def test_airbnb_sent_messages_come_once_with_the_display_name(self):
+        # iLEAPP joins Airbnb's users table, which holds the account twice (with and without a display name), so every
+        # sent message comes out twice; rows alike but for that column are one row, the one with the name.
+        con = self.db()
+        con.execute('create table airbnb_messages(created_timestamp, sent, sender_display_name, thread_id, original_message, sender_user_id)')
+        con.executemany('insert into airbnb_messages values (?, ?, ?, ?, ?, ?)', [
+            (1700000000, 1, None, 'thread-1', 'Is the room free on Friday?', 7),
+            (1700000000, 1, 'Ada', 'thread-1', 'Is the room free on Friday?', 7),
+            (1700000000, 1, 'Ada', 'thread-1', 'Is the room free on Friday?', 7),  # an exact repeat too
+            (1700000060, 0, None, 'thread-1', 'Yes, it is', 8),
+            (1700000120, 1, None, 'thread-1', 'Great', 7)])  # no named twin: kept as it is
+        conv = {'conversationDiscriminatorColumn': 'thread_id', 'conversationLabelColumn': 'thread_id', 'textColumn': 'original_message',
+                'directionColumn': 'sent', 'directionSentValue': 1, 'timeColumn': 'created_timestamp', 'senderColumn': 'sender_display_name'}
+        artifact = {'name': 'Airbnb - Messages', 'tablename': 'airbnb_messages', 'artifact_key': 'airbnb_messages', 'column_map':
+                    {'sender_display_name': 'Sender Display Name'}, 'object_columns': [{'name': 'created_timestamp', 'type': 'datetime'}],
+                    'data_views': {'conversation': conv}}
+        ileapp.write_module('Airbnb', [('Chats', artifact)], con, {}, 'fixture', {}, {})
+        rows = sorted(self.records('phone_airbnb'), key=lambda r: r['ts'])
+        self.assertEqual([r['text'] for r in rows], ['Is the room free on Friday?', 'Yes, it is', 'Great'])
+        self.assertEqual(rows[0]['meta']['fields']['Sender Display Name'], 'Ada')
+        self.assertEqual([r['is_me'] for r in rows], [True, False, True])
 
     def load_artifact(self, name):
         # Exercise the custom parser itself without installing or invoking iLEAPP.

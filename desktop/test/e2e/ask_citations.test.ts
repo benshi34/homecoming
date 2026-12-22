@@ -27,7 +27,7 @@ before(async () => {
   const db = path.join(sb.corpus, 'corpus.db');
   rowid = (where) => Number(execFileSync(PY, ['-c', `import sqlite3; print(sqlite3.connect(${JSON.stringify(db)}).execute(${JSON.stringify(`select rowid from records where ${where}`)}).fetchone()[0])`]).toString());
   fs.mkdirSync(sb.userData, { recursive: true });
-  fs.writeFileSync(path.join(sb.userData, 'state.json'), JSON.stringify({ version: 1, ask: claudeChecked(), onboarding: { done: true },
+  fs.writeFileSync(path.join(sb.userData, 'state.json'), JSON.stringify({ version: 1, ask: claudeChecked(), onboarding: { done: true, moreDone: true },
     settings: { aiOn: true, aiAgreedAt: new Date().toISOString() } }));
   run = await launch(sandboxEnv(sb, {
     UMP_NO_AUTORUN: '1', UMP_CLAUDE_CMD: path.join(DESKTOP, 'test/fakes/fake_claude.py'), FAKE_CLAUDE_PLAN: path.join(sb.root, 'claude-plan.json'),

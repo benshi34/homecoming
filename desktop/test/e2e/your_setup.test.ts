@@ -141,6 +141,22 @@ test('a browser\'s history off, then on again: read without it, then with it', a
   assert.equal(manifest().browser_history.notes?.not_read, undefined);
 });
 
+test('documents only in the cloud: read once it\'s on (documents again, told so), left alone once it\'s off', async () => {
+  const p = run.page;
+  await p.locator('[data-testid=nav-yoursetup]').click();
+  const row = p.locator('[data-testid=setup-cloud-files]');
+  await row.locator('text=Not read: only their names are listed.').waitFor();
+  const ran = manifest().documents?.ran_at;
+  await p.locator('[data-testid=toggle-cloud-files]').click();
+  await until(p, 'on', (x) => x.settings.cloudFiles === true);
+  await row.locator('text=Read: each one is downloaded, read, and its space freed again.').waitFor();
+  await until(p, 'documents read again, told to', () => manifest().documents?.notes?.reading_cloud_files === true && manifest().documents?.ran_at !== ran);
+  await shot(p, 'your-setup-files');
+  await p.locator('[data-testid=toggle-cloud-files]').click();
+  await until(p, 'off', (x) => x.settings.cloudFiles === false);
+  await row.locator('text=Not read: only their names are listed.').waitFor();
+});
+
 test('Do It for Me in another browser, and back (AI Settings)', async () => {
   const p = run.page;
   await p.locator('[data-testid=nav-ai]').click();

@@ -10,8 +10,9 @@ The app makes no network calls of its own except to Claude, so the phone pipelin
   - `lidl_plus`, the one module that reads the keychain (saved secrets) itself.
   The HTML report assets (`scripts/_elements`) stay: iLEAPP reads them at import even though we delete its reports.
 - `ileapp-requirements.txt` + `ileapp-wheels/`: the 28 packages those modules import, pinned to the versions tested
-  with this copy, as wheels for Python 3.14 on Apple silicon. `ileapp.py --install` makes the virtualenv from them
-  with `pip --no-index`. pandas and numpy are gone (only `sms` used them), and so is certifi (only iLEAPP's
+  with this copy, as wheels for Python 3.14 on Apple silicon. From source, `ileapp.py --install` makes the virtualenv
+  from them with `pip --no-index`. The app has them installed when it's built (`ileapp-packages/`, by
+  `desktop/scripts/package_mac.mjs`), so they're signed with it, and leaves the wheels out. pandas and numpy are gone (only `sms` used them), and so is certifi (only iLEAPP's
   download scripts did). Each wheel carries its own license in its metadata.
 
 Checked 2026-10-12: every bundled file imports in a virtualenv built offline from these wheels, and a run of 42

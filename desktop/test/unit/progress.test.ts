@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { accountChoices, assistantSteps, commonAccounts, defaultChosen, nextExportStep, POPULARITY, progress, readyIn, RECOMMENDED, recommended, STEP_GROUPS, stepIndex, type Waiting, wayTag } from '../../src/shared/progress.ts';
+import { accountChoices, assistantSteps, commonAccounts, defaultChosen, nextExportStep, partOf, POPULARITY, progress, readyIn, RECOMMENDED, recommended, STEP_GROUPS, stepIndex, type Waiting, wayTag } from '../../src/shared/progress.ts';
 import { CATALOG, setServices } from '../../src/shared/catalog.ts';
 import type { FoundService } from '../../src/shared/types.ts';
 import { H, hoursAgo, NOW, probe, state, stats, views } from './helpers.ts';
@@ -100,28 +100,42 @@ describe('progress', () => {
 });
 
 describe('Setup Assistant steps', () => {
-  test('one page per step, in the order of a first setup', () => {
-    const steps = assistantSteps(views());
-    assert.deepEqual(steps.slice(0, 8).map((s) => s.id), ['welcome', 'access', 'library', 'mac', 'iphone', 'accounts', 'notifications', 'ai'],
-      'notifications asked for before anything waits on them, and before AI turns on Do It for Me');
-    assert.deepEqual(steps.slice(-3).map((s) => s.id), ['identity', 'keep', 'done'], 'who you are once there is data; keeping history going last');
-    assert.ok(!steps.some((s) => s.id === 'mail' || s.id === 'extras'), 'no Extras section');
-    const ids = steps.map((s) => s.id);
+  test('setting up ends once this Mac is being read; the iPhone and accounts are a part of their own, for later', () => {
+    const setup = assistantSteps(views());
+    assert.deepEqual(setup.map((s) => s.id), ['welcome', 'access', 'library', 'mac', 'identity', 'ai', 'done'],
+      'who you are once there is data on this Mac; AI for Ask; nothing to request or back up');
+    const more = assistantSteps(views(), undefined, 'more');
+    assert.deepEqual(more.slice(0, 3).map((s) => s.id), ['iphone', 'accounts', 'notifications'], 'notifications asked for before anything waits on them');
+    assert.deepEqual(more.slice(-2).map((s) => s.id), ['keep', 'added'], 'keeping history going last');
+    assert.ok(![...setup, ...more].some((s) => s.id === 'mail' || s.id === 'extras'), 'no Extras section');
+    const ids = more.map((s) => s.id);
     assert.ok(ids.includes('export:other_mail') && ids.includes('export:maps_timeline'), 'Outlook and Maps Timeline are accounts, each with its page');
     assert.ok(!ids.includes('export:slack') && !ids.includes('export:whatsapp_chats'), 'optional ones start off; gap-fillers are not accounts');
-    for (const s of steps) assert.ok(STEP_GROUPS.includes(s.group), s.group);
-    assert.equal(new Set(steps.map((s) => s.id)).size, steps.length);
+    for (const steps of [setup, more]) {
+      for (const s of steps) assert.ok(STEP_GROUPS.includes(s.group), s.group);
+      assert.equal(new Set(steps.map((s) => s.id)).size, steps.length);
+    }
+    assert.equal(new Set([...setup, ...more].map((s) => s.id)).size, setup.length + more.length, 'no page in both');
+  });
+
+  test('a saved page says which part it belongs to', () => {
+    for (const s of assistantSteps(views())) assert.equal(partOf(s.id), 'setup', s.id);
+    for (const s of assistantSteps(views(), undefined, 'more')) assert.equal(partOf(s.id), 'more', s.id);
+    assert.equal(partOf('export:spotify'), 'more', 'an account dropped since');
+    assert.equal(partOf('mail'), 'more', 'a page of it that is gone');
+    assert.equal(partOf('history'), 'setup');
+    assert.equal(partOf(undefined), 'setup', 'nothing saved: from the start');
   });
 
   test('one export page per chosen account, longest wait first', () => {
     const vs = views();
-    const exports = assistantSteps(vs).filter((s) => s.kind === 'export').map((s) => s.sourceId);
+    const exports = assistantSteps(vs, undefined, 'more').filter((s) => s.kind === 'export').map((s) => s.sourceId);
     assert.deepEqual(exports, defaultChosen(vs));
     assert.ok(exports.indexOf('spotify') < exports.indexOf('google_takeout'));
     assert.ok(!exports.includes('google_photos_drive'), 'optional accounts start off');
-    const picked = assistantSteps(vs, ['instagram', 'discord']).filter((s) => s.kind === 'export').map((s) => s.sourceId);
+    const picked = assistantSteps(vs, ['instagram', 'discord'], 'more').filter((s) => s.kind === 'export').map((s) => s.sourceId);
     assert.deepEqual(picked, ['discord', 'instagram']);
-    assert.deepEqual(assistantSteps(vs, []).filter((s) => s.kind === 'export'), []);
+    assert.deepEqual(assistantSteps(vs, [], 'more').filter((s) => s.kind === 'export'), []);
   });
 
   test('the account list puts optional ones last', () => {
@@ -157,11 +171,12 @@ describe('Setup Assistant steps', () => {
 
   test('the exports start with a list of them, so you can do them in any order', () => {
     const vs = views();
-    const steps = assistantSteps(vs, ['instagram', 'discord', 'reddit']);
+    const steps = assistantSteps(vs, ['instagram', 'discord', 'reddit'], 'more');
     const ids = steps.map((s) => s.id);
     assert.equal(ids[ids.indexOf('export:discord') - 1], 'exports', 'the list comes right before the pages');
-    assert.deepEqual(ids.slice(ids.indexOf('accounts'), ids.indexOf('accounts') + 4), ['accounts', 'notifications', 'ai', 'exports'], 'AI is decided before the export pages, which offer Do It for Me');
-    assert.ok(!assistantSteps(vs, []).some((s) => s.kind === 'exports'), 'no accounts, no list');
+    assert.deepEqual(ids.slice(ids.indexOf('accounts'), ids.indexOf('accounts') + 3), ['accounts', 'notifications', 'exports']);
+    assert.ok(assistantSteps(vs).some((s) => s.id === 'ai'), 'AI is decided in setting up, before the export pages, which offer Do It for Me');
+    assert.ok(!assistantSteps(vs, [], 'more').some((s) => s.kind === 'exports'), 'no accounts, no list');
     const order = steps.filter((s) => s.kind === 'export').map((s) => s.sourceId);
     // From the list: the first not yet asked for. Jumping to the last and asking: back round to the first.
     assert.equal(nextExportStep(steps, vs), `export:${order[0]}`);
@@ -173,8 +188,8 @@ describe('Setup Assistant steps', () => {
     }) });
     assert.equal(nextExportStep(steps, asked, order[0]), `export:${order[2]}`, 'skips what is handled');
     assert.equal(nextExportStep(steps, asked, order[2]), ids[ids.indexOf(`export:${order[2]}`) + 1]);
-    const none = assistantSteps(vs, []);
-    assert.equal(none[stepIndex(none, 'exports')].id, 'identity', 'all turned off: on past the exports, not back to the start');
+    const none = assistantSteps(vs, [], 'more');
+    assert.equal(none[stepIndex(none, 'exports')].id, 'keep', 'all turned off: on past the exports, not back to the start');
     // Two left undone: Continue goes on to the other, then on past the exports, not back and forth between them.
     const after = ids[ids.indexOf(`export:${order[2]}`) + 1];
     assert.equal(nextExportStep(steps, vs, order[1], new Set([order[0]!, order[1]!])), `export:${order[2]}`);
@@ -185,20 +200,21 @@ describe('Setup Assistant steps', () => {
   });
 
   test('the export pages keep their order as imports finish', () => {
-    const before = assistantSteps(views(), ['discord', 'reddit']).map((s) => s.id);
-    const after = assistantSteps(views({ stats: stats({ discord: { count: 3 } }) }), ['discord', 'reddit']).map((s) => s.id);
+    const before = assistantSteps(views(), ['discord', 'reddit'], 'more').map((s) => s.id);
+    const after = assistantSteps(views({ stats: stats({ discord: { count: 3 } }) }), ['discord', 'reddit'], 'more').map((s) => s.id);
     assert.deepEqual(after, before, 'Discord collected: still the same pages in the same order');
-    assert.deepEqual(assistantSteps([...views()].reverse(), ['discord', 'reddit']).map((s) => s.id), before);
+    assert.deepEqual(assistantSteps([...views()].reverse(), ['discord', 'reddit'], 'more').map((s) => s.id), before);
   });
 
   test('a saved step survives the step list changing', () => {
-    const steps = assistantSteps(views(), ['discord']);
+    const steps = assistantSteps(views(), ['discord'], 'more');
     assert.equal(steps[stepIndex(steps, 'keep')].id, 'keep');
-    assert.equal(steps[stepIndex(steps, 'history')].id, 'library', 'a step saved before the History page was split');
-    assert.equal(steps[stepIndex(steps, 'export:spotify')].id, 'identity', 'an account dropped since: carry on after the exports');
-    assert.equal(steps[stepIndex(steps, 'mail')].id, 'identity', 'a page that is gone (Outlook and other email): carry on there');
-    assert.equal(steps[stepIndex(steps, 'extras')].id, 'identity');
-    assert.equal(stepIndex(steps, undefined), 0);
-    assert.equal(stepIndex(steps, 'nonsense'), 0);
+    assert.equal(steps[stepIndex(steps, 'export:spotify')].id, 'keep', 'an account dropped since: carry on after the exports');
+    assert.equal(steps[stepIndex(steps, 'mail')].id, 'keep', 'a page that is gone (Outlook and other email): carry on there');
+    assert.equal(steps[stepIndex(steps, 'extras')].id, 'keep');
+    const setup = assistantSteps(views());
+    assert.equal(setup[stepIndex(setup, 'history')].id, 'library', 'a step saved before the History page was split');
+    assert.equal(stepIndex(setup, undefined), 0);
+    assert.equal(stepIndex(setup, 'nonsense'), 0);
   });
 });

@@ -63,7 +63,7 @@ function box(state: object = {}) {
   const sb = sandbox();
   boxes.push(sb);
   fs.mkdirSync(sb.userData, { recursive: true });
-  fs.writeFileSync(path.join(sb.userData, 'state.json'), JSON.stringify({ version: 1, onboarding: { done: true }, lastVersion: VERSION, ...state }));
+  fs.writeFileSync(path.join(sb.userData, 'state.json'), JSON.stringify({ version: 1, onboarding: { done: true, moreDone: true }, lastVersion: VERSION, ...state }));
   return sb;
 }
 async function start(sb: Sandbox, extra: Record<string, string> = {}) {

@@ -30,7 +30,7 @@ before(async () => {
     'Profile And Settings': { 'Profile Info': { ProfileMap: { userName: 'ada_l' } } },
   }));
   fs.mkdirSync(sb.userData, { recursive: true });
-  fs.writeFileSync(path.join(sb.userData, 'state.json'), JSON.stringify({ version: 1, onboarding: { done: true },
+  fs.writeFileSync(path.join(sb.userData, 'state.json'), JSON.stringify({ version: 1, onboarding: { done: true, moreDone: true },
     services: [{ id: 'svc_tiktok', slug: 'tiktok', name: 'TikTok', folder: 'tiktok', domains: ['tiktok.com'], addedAt: '2026-10-01T00:00:00Z', from: 'found' },
       { id: 'svc_goodreads', slug: 'goodreads', name: 'Goodreads', folder: 'goodreads', domains: ['goodreads.com'], addedAt: '2026-10-01T00:00:00Z', from: 'you' },
       { id: 'svc_mal', slug: 'myanimelist', name: 'MyAnimeList', folder: 'myanimelist', domains: ['myanimelist.net'], addedAt: '2026-10-01T00:00:00Z', from: 'you' }],

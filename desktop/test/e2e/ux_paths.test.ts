@@ -1,5 +1,6 @@
 // Paths through the app that used to dead-end or quietly undo a choice (the UX audit of October 2026): leaving the
-// Setup Assistant part-way and coming back, adding a service that isn't listed, an identity typed but not added, an
+// Setup Assistant part-way and coming back, the iPhone and accounts left for later and offered again, adding a
+// service that isn't listed, an identity typed but not added, an
 // export already in Downloads, a service added from the Overview, the same service added twice, and sources waiting
 // on Full Disk Access, and one skipped: put away in All Sources, and included again from there.
 
@@ -52,6 +53,37 @@ test('leaving the Setup Assistant part-way: the Overview offers to carry on, aft
   await run.page.locator('[data-testid=app][data-mode=assistant]').waitFor();
   assert.equal(await step(), 'library', 'back where it was left');
   assert.match(await run.page.locator('[data-testid=step-count]').innerText(), /^3 of \d+$/, 'counted by the timeline\'s steps');
+});
+
+test('setting up ends with Start Exploring; the iPhone and accounts wait, uncounted, offered by the Overview and the toolbar', async () => {
+  const p = await start({ done: false, step: 'done' });
+  assert.equal(await step(), 'done');
+  await p.locator('button[data-action=assistant-continue]', { hasText: 'Start Exploring' }).click();
+  await p.locator('[data-testid=nav-explore][aria-current=page]').waitFor();
+  const s = await until(p, 'not added yet', (x) => x.onboarding.done && !!find(x, 'google_takeout').later);
+  assert.ok(find(s, 'spotify').later && find(s, 'instagram').later);
+  assert.ok(!find(s, 'iphone_backup').later && find(s, 'iphone_backup').blockedBy === 'fda', 'waiting on Full Disk Access (off here) is said as that');
+  // To Do lists them apart, and doesn't count them.
+  await p.locator('[data-testid=nav-todo]').click();
+  await p.locator('[data-testid=app]', { hasText: 'Not added yet' }).waitFor();
+  assert.equal(s.summary.todo, s.sources.filter((v) => v.group !== 'setup' && v.section === 'todo' && !v.blockedBy && !v.optional && !v.later).length);
+  // The Overview: one way in to them, not Ask for Everything as well.
+  await p.locator('[data-testid=nav-overview]').click();
+  const add = p.locator('[data-testid=add-more] button[data-action=add-more]');
+  assert.equal(await add.innerText(), 'Add Them…', 'not started yet');
+  assert.equal(await p.locator('[data-testid=ask-everything]').count(), 0);
+  assert.doesNotMatch(await p.locator('[data-testid=ov-line]').innerText(), /to start/);
+  // The toolbar's Setup Assistant opens what's left, not setting up again.
+  await p.locator('button[data-testid=open-assistant]').click();
+  await p.locator('[data-testid=assistant][data-step=iphone]').waitFor();
+  assert.match(await p.locator('[data-testid=step-count]').innerText(), /^1 of \d+$/);
+  await p.locator('button[data-action=assistant-later]').click();
+  await p.locator('[data-testid=app][data-mode=main]').waitFor();
+  const o = (await snap(p)).onboarding;
+  assert.deepEqual([o.done, o.step, !!o.skippedAt, !!o.moreDone], [true, 'iphone', false, false], 'left for later: not skipped, and offered again');
+  assert.equal(await add.innerText(), 'Carry On…');
+  await add.click();
+  await p.locator('[data-testid=assistant][data-step=iphone]').waitFor();
 });
 
 test('Full Disk Access not on: going on is allowed, and said plainly', async () => {
@@ -107,7 +139,7 @@ test('an export page with its download in Downloads already: Import it, right th
 });
 
 test('main window: a service added from All Sources opens; the same one twice is the one there is', async () => {
-  const p = await start({ done: true });
+  const p = await start({ done: true, moreDone: true });
   await p.locator('[data-testid=nav-hub]').click();
   await p.locator('button[data-action=hub-add-source]').click();
   await p.locator('#svc-name').fill('Quillfeather');
@@ -154,7 +186,7 @@ test('To Do lists what waits on Full Disk Access, with the way to turn it on, an
 });
 
 test('skipped: the list goes on, the toast says where it went; All Sources has it, and this Mac\'s, to include again', async () => {
-  const p = await start({ done: true });
+  const p = await start({ done: true, moreDone: true });
   await p.locator('[data-testid=nav-todo]').click();
   await p.locator('[data-testid=row-reddit]').click();
   await p.locator('[data-testid=detail][data-source=reddit] button[data-action=skip]').click();

@@ -5,6 +5,7 @@ import { type CSSProperties, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { setServices } from '../shared/catalog.ts';
 import { setPhoneRegion } from '../shared/identity.ts';
+import { offersMore, partOf } from '../shared/progress.ts';
 import type { Snapshot } from '../shared/types.ts';
 import type { Release } from '../shared/version.ts';
 import { api } from './api.ts';
@@ -24,7 +25,8 @@ const layoutOf = (s: Snapshot) => s.sources.map((v) => `${v.id}:${v.section}:${v
 function App() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [toasts, setToasts] = useState<{ id: number; text: string; kind: string; undo?: { sourceId: string; action: string }; about?: string }[]>([]);
-  const [assistant, setAssistant] = useState<boolean | null>(null); // null: follow onboarding.done
+  // null: follow onboarding.done; 'more': opened to add the iPhone and accounts (its second part).
+  const [assistant, setAssistant] = useState<boolean | 'more' | null>(null);
   const [exportOpen, setExportOpen] = useState(false); // Export Your Library
   // What's New: from the menu bar or General (this version's); and the one shown once after an update, closed.
   const [whatsNew, setWhatsNew] = useState<Release[] | null>(null);
@@ -40,6 +42,18 @@ function App() {
     setAssistant(true);
     void api.onboarding({ open: true });
   };
+  // Its second part, from the Overview: where it was left, or from its start.
+  const openMore = (step: string | undefined) => {
+    setAssistant('more');
+    void api.onboarding({ open: true, ...(partOf(step) === 'more' ? {} : { step: 'iphone' }) });
+  };
+  // The menu's Setup Assistant, like the toolbar's: once setting up is done, the part still ahead, if it is.
+  const onboardingNow = useRef<Snapshot['onboarding'] | null>(null);
+  const openSignpost = () => {
+    const o = onboardingNow.current;
+    if (o?.done && offersMore(o)) openMore(o.step);
+    else openAssistant();
+  };
   const showWhatsNew = () => void api.whatsNew('get').then((r) => r.length && setWhatsNew(r));
   const toMain = () => {
     setAssistant(false);
@@ -51,11 +65,13 @@ function App() {
       setServices(s.services ?? []);
       setPhoneRegion(s.setup?.phone);
       layout.current = layoutOf(s);
+      onboardingNow.current = s.onboarding;
       setSnap(s);
     });
     const off = api.onSnapshot((s) => {
       setServices(s.services ?? []);
       setPhoneRegion(s.setup?.phone);
+      onboardingNow.current = s.onboarding;
       const l = layoutOf(s);
       if (l !== layout.current) {
         layout.current = l;
@@ -76,7 +92,7 @@ function App() {
       if (cmd === 'show-update') setUpdateOpen(true);
       if (cmd === 'add-service') animate(() => { toMain(); setAdding(true); });
       if (cmd === 'show-hub') animate(() => { toMain(); setNav('hub'); });
-      if (cmd === 'show-assistant') animate(() => openAssistant());
+      if (cmd === 'show-assistant') animate(() => openSignpost());
       if (cmd === 'show-overview') animate(() => { toMain(); setNav('overview'); });
       if (cmd === 'show-ai') animate(() => { toMain(); setNav('ai'); });
       if (cmd === 'show-setup') animate(() => { toMain(); setNav('yoursetup'); });
@@ -121,19 +137,21 @@ function App() {
 
   // Left part-way, it stays left (the Overview offers to carry on) until it's finished.
   const showAssistant = assistant ?? (!!snap.onboarding.open || (!snap.onboarding.done && !snap.onboarding.skippedAt));
-  const leave = (patch: Partial<Snapshot['onboarding']>) => {
+  const leave = (patch: Partial<Snapshot['onboarding']>, to: Nav = 'overview') => {
     void api.onboarding({ ...patch, open: false });
     animate(() => {
       setAssistant(false);
-      setNav('overview');
+      setNav(to);
     });
   };
-  // Finished; from a row on the last page, straight to that source.
-  const finish = (showId?: string) => {
-    leave({ done: true });
+  // Finished: to the section it says (Explore, from setting up), or from a row on the last page, straight to that source.
+  // The second part finished, the Overview stops offering it, and opening the assistant again starts from the beginning.
+  const finish = (showId?: string, o: { nav?: Nav; more?: boolean } = {}) => {
+    leave({ done: true, ...(o.more ? { moreDone: true, step: 'done' } : {}) }, o.nav);
     if (showId) setFocus({ id: showId, n: Date.now() });
   };
   const exit = () => leave({ skippedAt: new Date().toISOString() });
+  const later = () => leave({}); // the second part, where it was: the Overview offers to carry on
   // What's new since the version you had, over whatever is open, until it's closed: then it isn't shown again.
   const newOnes = whatsNew ?? (newSeen ? null : snap.whatsNew ?? null);
   const closeNew = () => {
@@ -148,9 +166,10 @@ function App() {
     <ReadOnly.Provider value={snap.readOnly && !snap.demo ? READ_ONLY_NOTE : null}>
     <div style={{ height: '100%', ...style }} data-testid="app" data-mode={showAssistant ? 'assistant' : 'main'}>
       {showAssistant
-        ? <Assistant snap={snap} onFinish={finish} onExit={exit} />
+        ? <Assistant snap={snap} more={assistant === 'more'} onFinish={finish} onExit={exit} onLater={later} />
         : <MainWindow snap={snap} nav={nav} setNav={setNav} focus={focus}
-          adding={adding} setAdding={setAdding} onAssistant={() => animate(() => openAssistant())} onExport={() => setExportOpen(true)} onWhatsNew={showWhatsNew}
+          adding={adding} setAdding={setAdding} onAssistant={() => animate(() => openAssistant())} onMore={() => animate(() => openMore(snap.onboarding.step))}
+          onExport={() => setExportOpen(true)} onWhatsNew={showWhatsNew}
           onUpdate={() => setUpdateOpen(true)} />}
       {exportOpen && <ExportSheet snap={snap} onClose={() => setExportOpen(false)} />}
       {newOnes && <WhatsNewSheet releases={newOnes} onClose={closeNew} />}

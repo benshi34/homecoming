@@ -83,7 +83,7 @@ class MailAppTests(unittest.TestCase):
         recs = self.records()
         deal, note = recs["<deal@example.test>"]["meta"], recs["<note@example.test>"]["meta"]
         self.assertEqual((deal["read"], deal["category"], deal.get("flagged")), (False, "promotions", None))
-        self.assertEqual((note["read"], note["flagged"], note["category"], note["viewed"]), (True, True, "primary", "2024-01-01T00:00:00Z"))
+        self.assertEqual((note["read"], note["flagged"], note["category"], note["viewed"]), (True, True, "personal", "2024-01-01T00:00:00Z"))
 
     def test_unchanged_messages_arent_read_again(self):
         self.put("Inbox.mbox", 1, message("one"))

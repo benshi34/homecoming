@@ -11,6 +11,19 @@ export function hoursAgo(h: number): string {
   return new Date(NOW.getTime() - h * H).toISOString();
 }
 
+// fn's result with this Mac in time zone tz (Node takes a new TZ at once), then the zone it had. A day the person sees
+// is their own, so a test that checks one says whose.
+export function inZone<T>(tz: string, fn: () => T): T {
+  const was = process.env.TZ;
+  process.env.TZ = tz;
+  try {
+    return fn();
+  } finally {
+    if (was === undefined) delete process.env.TZ;
+    else process.env.TZ = was;
+  }
+}
+
 export function probe(over: Partial<Probe> = {}): Probe {
   return {
     time: NOW.toISOString(), home: '/h', repo: '/r',

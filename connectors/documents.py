@@ -3,10 +3,12 @@ Obsidian vaults kept anywhere: text from PDFs, Word/RTF, PowerPoint, Excel, CSV,
 notebooks, Markdown/TeX/text; metadata-only records for creative projects (Ableton, GarageBand, MuseScore, Logic)
 and Google Docs (only a link on disk). Skips code dependencies, datasets and build output."""
 
+import html
 import json
 import os
 import plistlib
 import re
+import signal
 import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
@@ -16,6 +18,7 @@ from pathlib import Path
 from apple_notes import _fields, _varint
 from common import HOME, LIB, NORM, RAW, ROOT, Writer, cloud_only, from_unix, ids_in, read_json, write_atomic
 from email_parse import html_to_text
+from identity import ME, is_me_name
 
 AVENUE = ("Filesystem walk of ~/Documents, ~/Desktop, ~/Downloads, ~/Library/Mobile Documents (iCloud Drive "
           "+ app containers like com~apple~Pages), each cloud drive's folder in ~/Library/CloudStorage (OneDrive, Google "
@@ -27,12 +30,18 @@ AVENUE = ("Filesystem walk of ~/Documents, ~/Desktop, ~/Downloads, ~/Library/Mob
           "build output. Files only in the cloud (Optimize Mac Storage: .icloud placeholders before macOS 14, files "
           "flagged dataless since; cloud drives the same way) are listed but not read, so nothing is downloaded; one "
           "read before keeps what was read. A folder only in the cloud isn't walked. Google Docs/Sheets/Slides are only "
-          "links on disk: name and dates. Left out as not yours: exports unzipped in Downloads (read from corpus/imports as "
+          "links on disk: name and dates. When Your Setup says to read files only in the cloud (UMP_READ_CLOUD_FILES=1), each "
+          "text file not read before is brought down by reading it, read, and given back (Foundation's "
+          "evictUbiquitousItemAtURL, as Finder's Remove Download does), at most UMP_CLOUD_BUDGET bytes (4 GB) a run; one the "
+          "cloud won't take back stays downloaded, counted. Left out as not yours: exports unzipped in Downloads (read from corpus/imports as "
           "exports) and Meta conversations anywhere, "
           "OneDrive's shared libraries, Google Drive's Shared drives and Other computers, and ~/Library under a vault set "
           "at the home folder. A spreadsheet whose header names passwords, one-time codes or secrets (a password "
           "manager's export) keeps only its name. A file unchanged since it was read (size, time: corpus/raw/documents/"
-          "read.json) isn't read again: its record carries over.")
+          "read.json) isn't read again: its record carries over. Who made a file, as it says itself (Word, PowerPoint and "
+          "Excel's creator and last saver, a PDF's author and the app that made it), is meta.made_by, last_saved_by and "
+          "made_with, and is_me when it names you (or only others); where macOS says it was downloaded from or that it "
+          "came in a mail is meta.downloaded_from.")
 
 ROOTS = {"Documents": HOME / "Documents", "Desktop": HOME / "Desktop", "Downloads": HOME / "Downloads",
          "iCloud": HOME / "Library/Mobile Documents"}
@@ -78,7 +87,16 @@ SHARED_DRIVE = re.compile(r"-SharedLibraries-", re.I)
 GOOGLE_NOT_MINE = ("Shared drives", "Other computers")
 # Text read before, by path: its size and time then. A file unchanged since isn't read again; its record carries over.
 READ = RAW / "documents" / "read.json"
-READER = "1"
+# Files only in the cloud are read only when the person turns it on in Your Setup (UMP_READ_CLOUD_FILES=1): each one is
+# brought down by reading it (macOS fetches it from iCloud or the drive's app), read as any file is, and given back.
+READ_CLOUD = os.environ.get("UMP_READ_CLOUD_FILES") == "1"
+CLOUD_BUDGET = int(os.environ.get("UMP_CLOUD_BUDGET", 4 * 2**30))  # at most this much is brought down in one run; the rest waits
+CLOUD_WAIT = 300  # seconds one file may take to come down
+GIVE_BACK_BATCH = 25  # files handed back to the cloud at a time
+READER = "2"  # 2: who made each file and where it came from (made_by, downloaded_from)
+# What an app writes as a file's maker when it doesn't know who you are: names no one.
+APP_DEFAULT = re.compile(r"^(?:microsoft office user|office user|user|author|admin(?:istrator)?|windows user|owner|"
+                         r"unknown|un-?named|python-docx)$", re.I)
 
 
 def snappy(data):
@@ -275,6 +293,120 @@ def extract(path, ext):
     return path.read_text(errors="ignore")
 
 
+def made_by(path, ext):
+    """Who made a file and with what, as the file says: Word, PowerPoint and Excel's creator and who saved it last
+    (docProps/core.xml), a PDF's author and the app that made it (its Creator, else its Producer). An app's placeholder
+    (Microsoft Office User) names no one. Empty when the file says nothing or can't be read. Not clipped: a long PDF
+    author list can name you past the first 200 characters, so the caller clips what it keeps."""
+    who = {}
+    try:
+        if ext in (".docx", ".pptx", ".xlsx", ".xlsm"):
+            with zipfile.ZipFile(path) as z:
+                core = z.read("docProps/core.xml").decode("utf-8", "ignore")
+            for key, tag in (("made_by", "creator"), ("last_saved_by", "lastModifiedBy")):
+                # whatever prefix the file binds the namespace to (dc:, cp: as Office writes it), attributes allowed
+                m = re.search(rf"<(?:[\w.-]+:)?{tag}\b[^>]*>([^<]*)</(?:[\w.-]+:)?{tag}>", core)
+                who[key] = html.unescape(m.group(1)).strip() if m else ""
+        elif ext == ".pdf":
+            from pypdf import PdfReader
+            info = PdfReader(str(path)).metadata or {}
+            who = {"made_by": str(info.get("/Author") or "").strip(),
+                   "made_with": str(info.get("/Creator") or info.get("/Producer") or "").strip()}
+    except Exception:
+        return {}
+    return {k: v for k, v in who.items() if v and not (k != "made_with" and APP_DEFAULT.match(v))}
+
+
+def yours(who):
+    """True when a file names you as its maker or last saver (a PDF's authors, you among them, too), False when it names
+    only other people, None when it names no one."""
+    people = [who[k] for k in ("made_by", "last_saved_by") if who.get(k)]
+    if not people:
+        return None
+    full = {n for n in ME["names_l"] if " " in n}  # a first name alone could be anyone's
+    # your full name as a whole name in a list of authors: "Ann Lee" is in "Ann Lee and Joe Park", not in "Joann Lee"
+    return any(is_me_name(p) or any(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", p.lower()) for n in full) for p in people)
+
+
+def who_you_are():
+    """What yours() reads from identity.json, so a read cache made under other names isn't trusted."""
+    return sorted(ME["names_l"] | ME["usernames_l"])
+
+
+def where_from(path):
+    """Where macOS says a file came from (kMDItemWhereFroms, set when it's downloaded or saved from a mail): each
+    address without its query string, or "a mail". None when it didn't come in that way."""
+    try:
+        import ctypes
+        getxattr = ctypes.CDLL(None).getxattr
+        getxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
+        getxattr.restype = ctypes.c_ssize_t
+        name, p = b"com.apple.metadata:kMDItemWhereFroms", os.fsencode(path)
+        size = getxattr(p, name, None, 0, 0, 0)
+        if size <= 0:
+            return None
+        buf = ctypes.create_string_buffer(size)
+        n = getxattr(p, name, buf, size, 0, 0)
+        froms = plistlib.loads(buf.raw[:n]) if n > 0 else []
+    except Exception:
+        return None
+    froms = [f.strip() for f in froms if isinstance(f, str) and f.strip()] if isinstance(froms, list) else []
+    if any(f.startswith("message:") for f in froms):  # Mail's sender, subject and message id
+        return ["a mail"]
+    return [re.sub(r"[?#].*", "", f) for f in froms if re.match(r"https?://", f)][:3] or None
+
+
+def fetch(path):
+    """Bring a file that's only in the cloud down by reading it (cat, so one that never comes stops at CLOUD_WAIT):
+    whether it's on this Mac now."""
+    try:
+        subprocess.run(["/bin/cat", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=CLOUD_WAIT, check=True)
+    except (subprocess.SubprocessError, OSError):
+        return False
+    return not cloud_only(path)
+
+
+EVICT = ("ObjC.import('Foundation'); var fm = $.NSFileManager.defaultManager, n = 0;"
+         "JSON.parse(%s).forEach(function (p) { if (fm.evictUbiquitousItemAtURLError($.NSURL.fileURLWithPath(p), null)) n++; });"
+         "String(n)")
+
+
+class Stopped(BaseException):
+    """SIGTERM (Stop, Quit, or Your Setup's switch turned off) while files brought down are waiting to go back."""
+
+
+def stop(*_):
+    raise Stopped
+
+
+class GiveBack:
+    """Files brought down to be read, handed back to the cloud a batch at a time: Foundation's evictUbiquitousItemAtURL
+    (through osascript) removes the copy on this Mac and keeps the file in iCloud or the drive, as Finder's Remove
+    Download does. A file the cloud won't take back stays downloaded, and is counted."""
+
+    def __init__(self, notes):
+        self.notes, self.paths = notes, []
+
+    def add(self, path):
+        self.paths.append(str(path))
+        if len(self.paths) >= GIVE_BACK_BATCH:
+            self.flush()
+
+    def flush(self):
+        if not self.paths:
+            return
+        paths, self.paths = self.paths, []
+        try:
+            r = subprocess.run(["osascript", "-l", "JavaScript", "-e", EVICT % json.dumps(json.dumps(paths))],
+                               capture_output=True, text=True, timeout=120)
+            back = int(r.stdout.strip() or 0)
+        except (subprocess.SubprocessError, OSError, ValueError):
+            back = 0
+        self.notes["given_back_to_the_cloud"] = self.notes.get("given_back_to_the_cloud", 0) + back
+        if back < len(paths):
+            self.notes["kept_downloaded"] = self.notes.get("kept_downloaded", 0) + len(paths) - back
+
+
 def cloud_drives():
     """(name, folder) for each cloud drive: ~/Library/CloudStorage/<Provider>-<account>, and ~/Dropbox (or "Dropbox
     (Personal)") from before Dropbox moved there, now often a link to it."""
@@ -351,10 +483,11 @@ def roots(notes=None):
 def walk(root, skip=SKIP_DIRS, others=(), notes=None, left=None, downloads=False):
     """Every file under root, with how many of each kind its folder has. A folder that is another root (OneDrive
     holding Documents) is left to that one. Not walked: a folder only in the cloud (listing it would download the list,
-    and its files aren't here to read), and an unzipped export (left, with its path, in `left`)."""
+    and its files aren't here to read), unless you said to read files only in the cloud (READ_CLOUD: OneDrive keeps
+    whole folders there), and an unzipped export (left, with its path, in `left`)."""
     notes = {} if notes is None else notes
     left = [] if left is None else left
-    if cloud_only(root):
+    if cloud_only(root) and not READ_CLOUD:
         notes["folders_in_the_cloud_only"] = notes.get("folders_in_the_cloud_only", 0) + 1
         return
     for dp, dns, fns in os.walk(root):
@@ -368,6 +501,9 @@ def walk(root, skip=SKIP_DIRS, others=(), notes=None, left=None, downloads=False
                   and not (d.endswith("_files") and {d[:-6] + ".html", d[:-6] + ".htm"} & set(fns))  # a saved page's parts
                   and not (Path(dp, d) == ROOT / "corpus") and Path(dp, d) not in others]
         for d in [d for d in dns if cloud_only(os.path.join(dp, d))]:
+            if READ_CLOUD:  # its list comes down; its files are each brought down, read and given back
+                notes["folders_listed_from_the_cloud"] = notes.get("folders_listed_from_the_cloud", 0) + 1
+                continue
             dns.remove(d)
             notes["folders_in_the_cloud_only"] = notes.get("folders_in_the_cloud_only", 0) + 1
         if "package.json" in fns and len(Path(dp).relative_to(root).parts) > 1:
@@ -386,7 +522,9 @@ def main():
     # since isn't read again (READ): its record carries over.
     before = ids_in(NORM / "documents.jsonl")
     cache = read_json(READ, {})
-    was = (cache.get("files") or {}) if isinstance(cache, dict) and cache.get("reader") == READER else {}
+    # read again after identity.json changes too: whether a file is yours depends on who you are
+    was = (cache.get("files") or {}) if isinstance(cache, dict) and cache.get("reader") == READER \
+        and cache.get("me") == who_you_are() else {}
     files = {}  # text read this time: its size and time
     # Folders not walked because what's in them isn't yours: unzipped exports, other people's shared folders, ~/Library
     # under a vault set at your home folder. An earlier run's records of files in them aren't kept.
@@ -394,86 +532,129 @@ def main():
     forget = lambda rec: any(str((rec.get("meta") or {}).get("path") or rec.get("id") or "").startswith(d.rstrip("/") + "/")  # noqa: E731
                              for d in left)
     with Writer("documents", AVENUE, forget=forget) as w:
-        folders, real = roots(w.notes)
-        real |= {Path(p) for _, p in folders}  # each root as found too: a walk meets them by that path, not the real one
-        for label, root in folders:
-            drive = label not in ROOTS and label != "Obsidian"  # a cloud drive's folder
-            away = label if drive else "iCloud" if label in ROOTS else "the cloud"  # where a file not downloaded is
-            only = "in_cloud_drive_only" if drive else "in_icloud_only"
-            vault = {"vault": Path(root).name} if label == "Obsidian" else {}
-            others = real - {Path(os.path.realpath(root)), Path(root)} | not_mine(label, root)
-            if label == "Obsidian" and LIB.is_relative_to(Path(root)):
-                others |= {LIB}  # a vault set at your home folder: never ~/Library
-            left += [str(p) for p in others - real]
-            for path, counts in walk(root, VAULT_SKIP if label == "Obsidian" else SKIP_DIRS, others, w.notes, left,
-                                     downloads=label == "Downloads"):
-                name = path.name
-                if name.endswith(".icloud"):  # not downloaded: ".Name.ext.icloud"
-                    real_name = name[1:-len(".icloud")] if name.startswith(".") else name[:-len(".icloud")]
-                    ext = os.path.splitext(real_name)[1].lower()
-                    if (ext in TEXT_EXT or ext in CREATIVE_EXT) and not (ext in FEW_PER_FOLDER and counts[ext] > 5):
-                        st = path.stat()
-                        w.add(id=str(path), kind="document", ts=from_unix(st.st_mtime), author="me", title=real_name,
-                              text=f"{real_name} (in iCloud, not downloaded)", thread=label, thread_name=str(path.parent),
-                              meta={"root": label, "path": str(path.parent / real_name), "downloaded": False, **vault})
-                    continue
-                ext = path.suffix.lower()
-                try:
-                    st = path.stat()  # only the file's details: this doesn't download it
-                except OSError:
-                    continue
-                if ext in ONLINE_EXT:  # the document itself is online: on disk, only a link to it (not opened)
-                    w.add(id=str(path), kind="document", ts=from_unix(st.st_mtime), author="me", title=path.stem,
-                          text=f"{ONLINE_EXT[ext]}: {path.stem}\nFolder: {path.parent.name}", thread=label,
-                          thread_name=str(path.parent),
-                          meta={"root": label, "path": str(path), "type": ONLINE_EXT[ext], "online": True,
-                                "created": from_unix(getattr(st, "st_birthtime", 0))})
-                    continue
-                if cloud_only(path):  # reading it would download it: its name and dates only
-                    if (ext in TEXT_EXT or ext in CREATIVE_EXT) and str(path) not in before \
-                            and not (ext in FEW_PER_FOLDER and counts[ext] > 5):
-                        w.add(id=str(path), kind="document", ts=from_unix(st.st_mtime), author="me", title=name,
-                              text=f"{name} (in {away}, not downloaded)", thread=label, thread_name=str(path.parent),
-                              meta={"root": label, "path": str(path), "downloaded": False, "bytes": st.st_size, **vault})
-                    w.notes[only] = w.notes.get(only, 0) + 1
-                    continue
-                if ext in CREATIVE_EXT:
-                    w.add(id=str(path), kind="document", ts=from_unix(st.st_mtime), author="me", is_me=True,
-                          title=path.stem, text=f"{CREATIVE_EXT[ext]}: {path.stem}\nFolder: {path.parent.name}",
-                          thread=label, thread_name=str(path.parent),
-                          meta={"root": label, "path": str(path), "type": CREATIVE_EXT[ext], "bytes": st.st_size,
-                                "created": from_unix(getattr(st, "st_birthtime", 0))})
-                    continue
-                if ext not in TEXT_EXT or st.st_size > MAX_BYTES or st.st_size == 0:
-                    continue
-                if ext in FEW_PER_FOLDER and (counts[ext] > 5 or st.st_size > FEW_PER_FOLDER[ext]):
-                    continue
-                if ext in (".md", ".markdown", ".txt", ".rst") and BOILERPLATE.match(name) \
-                        and label not in ("Documents", "Obsidian"):
-                    continue
-                sig = [st.st_size, st.st_mtime_ns]
-                files[str(path)] = sig
-                if was.get(str(path)) == sig and str(path) in before:
-                    continue  # unchanged since it was read: its record carries over
-                try:
-                    text = extract(path, ext) or ""
-                except Exception as e:  # unreadable / encrypted / malformed file: keep metadata only
-                    text, err = "", type(e).__name__
-                else:
-                    err = None
-                secret = ext in (".csv", ".tsv", ".xlsx", ".xlsm") and secret_columns(text, ext)
-                if secret:  # passwords or one-time codes: only that the file is there
-                    text = ""
-                    w.notes["password_files"] = w.notes.get("password_files", 0) + 1
-                text = re.sub(r"[ \t]+", " ", text).strip()[:MAX_CHARS]
-                w.add(id=str(path), kind="document", ts=from_unix(st.st_mtime), author="me", title=name,
-                      text=text or name, thread=label, thread_name=str(path.parent),
-                      meta={k: v for k, v in (("root", label), ("path", str(path)), ("ext", ext), ("bytes", st.st_size),
-                                              ("created", from_unix(getattr(st, "st_birthtime", 0))),
-                                              ("error", err), ("chars", len(text)),
-                                              ("left_out", "passwords or codes: only its name is kept" if secret else None),
-                                              *vault.items()) if v})
-    write_atomic(READ, json.dumps({"reader": READER, "files": files}))
+        give_back, budget = GiveBack(w.notes), CLOUD_BUDGET
+        previous = signal.getsignal(signal.SIGTERM)
+        if READ_CLOUD:
+            w.notes["reading_cloud_files"] = True  # Your Setup's switch reached this run
+            signal.signal(signal.SIGTERM, stop)  # a SIGTERM would skip the finally below and leave copies on this Mac
+        try:
+            budget = read_all(w, before, was, files, left, give_back, budget)
+        except Stopped:
+            give_back.flush()  # what this run brought down goes back first,
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            os.kill(os.getpid(), signal.SIGTERM)  # then the run ends as the SIGTERM would have ended it
+        finally:
+            give_back.flush()
+            signal.signal(signal.SIGTERM, previous)
+    write_atomic(READ, json.dumps({"reader": READER, "me": who_you_are(), "files": files}))
+
+
+def read_all(w, before, was, files, left, give_back, budget):
+    """Walk every root and add a record a file; with READ_CLOUD, one that's only in the cloud and not read before is
+    brought down, read, and given back, within budget (bytes). Returns what's left of it."""
+    folders, real = roots(w.notes)
+    real |= {Path(p) for _, p in folders}  # each root as found too: a walk meets them by that path, not the real one
+    for label, root in folders:
+        drive = label not in ROOTS and label != "Obsidian"  # a cloud drive's folder
+        away = label if drive else "iCloud" if label in ROOTS else "the cloud"  # where a file not downloaded is
+        only = "in_cloud_drive_only" if drive else "in_icloud_only"
+        vault = {"vault": Path(root).name} if label == "Obsidian" else {}
+        others = real - {Path(os.path.realpath(root)), Path(root)} | not_mine(label, root)
+        if label == "Obsidian" and LIB.is_relative_to(Path(root)):
+            others |= {LIB}  # a vault set at your home folder: never ~/Library
+        left += [str(p) for p in others - real]
+        for path, counts in walk(root, VAULT_SKIP if label == "Obsidian" else SKIP_DIRS, others, w.notes, left,
+                                 downloads=label == "Downloads"):
+            name = path.name
+            if name.endswith(".icloud"):  # not downloaded: ".Name.ext.icloud"
+                real_name = name[1:-len(".icloud")] if name.startswith(".") else name[:-len(".icloud")]
+                ext = os.path.splitext(real_name)[1].lower()
+                if (ext in TEXT_EXT or ext in CREATIVE_EXT) and not (ext in FEW_PER_FOLDER and counts[ext] > 5):
+                    st = path.stat()
+                    w.add(id=str(path), kind="document", ts=from_unix(st.st_mtime), author="me", title=real_name,
+                          text=f"{real_name} (in iCloud, not downloaded)", thread=label, thread_name=str(path.parent),
+                          meta={"root": label, "path": str(path.parent / real_name), "downloaded": False, **vault})
+                continue
+            ext = path.suffix.lower()
+            try:
+                st = path.stat()  # only the file's details: this doesn't download it
+            except OSError:
+                continue
+            if ext in ONLINE_EXT:  # the document itself is online: on disk, only a link to it (not opened)
+                w.add(id=str(path), kind="document", ts=from_unix(st.st_mtime), author="me", title=path.stem,
+                      text=f"{ONLINE_EXT[ext]}: {path.stem}\nFolder: {path.parent.name}", thread=label,
+                      thread_name=str(path.parent),
+                      meta={"root": label, "path": str(path), "type": ONLINE_EXT[ext], "online": True,
+                            "created": from_unix(getattr(st, "st_birthtime", 0))})
+                continue
+            fetched = False
+            if cloud_only(path):  # reading it would download it: its name and dates only, unless you said to read these
+                wanted = (READ_CLOUD and ext in TEXT_EXT and 0 < st.st_size <= MAX_BYTES
+                          and not (ext in FEW_PER_FOLDER and (counts[ext] > 5 or st.st_size > FEW_PER_FOLDER[ext]))
+                          and not (ext in (".md", ".markdown", ".txt", ".rst") and BOILERPLATE.match(name)
+                                   and label not in ("Documents", "Obsidian"))
+                          and not (was.get(str(path)) == [st.st_size, st.st_mtime_ns] and str(path) in before))
+                if wanted and st.st_size > budget:
+                    w.notes["waiting_in_the_cloud"] = w.notes.get("waiting_in_the_cloud", 0) + 1  # the next run's
+                elif wanted:
+                    budget -= st.st_size  # asked for: it counts, whether or not it all came down in time
+                    fetched = fetch(path)
+                    key = "read_from_the_cloud" if fetched else "not_brought_down"
+                    w.notes[key] = w.notes.get(key, 0) + 1
+            if cloud_only(path) and not fetched:
+                if was.get(str(path)) == [st.st_size, st.st_mtime_ns]:
+                    files[str(path)] = was[str(path)]  # read before and given back: still read
+                if (ext in TEXT_EXT or ext in CREATIVE_EXT) and str(path) not in before \
+                        and not (ext in FEW_PER_FOLDER and counts[ext] > 5):
+                    w.add(id=str(path), kind="document", ts=from_unix(st.st_mtime), author="me", title=name,
+                          text=f"{name} (in {away}, not downloaded)", thread=label, thread_name=str(path.parent),
+                          meta={"root": label, "path": str(path), "downloaded": False, "bytes": st.st_size, **vault})
+                w.notes[only] = w.notes.get(only, 0) + 1
+                continue
+            if ext in CREATIVE_EXT:
+                w.add(id=str(path), kind="document", ts=from_unix(st.st_mtime), author="me", is_me=True,
+                      title=path.stem, text=f"{CREATIVE_EXT[ext]}: {path.stem}\nFolder: {path.parent.name}",
+                      thread=label, thread_name=str(path.parent),
+                      meta={"root": label, "path": str(path), "type": CREATIVE_EXT[ext], "bytes": st.st_size,
+                            "created": from_unix(getattr(st, "st_birthtime", 0))})
+                continue
+            if ext not in TEXT_EXT or st.st_size > MAX_BYTES or st.st_size == 0:
+                continue
+            if ext in FEW_PER_FOLDER and (counts[ext] > 5 or st.st_size > FEW_PER_FOLDER[ext]):
+                continue
+            if ext in (".md", ".markdown", ".txt", ".rst") and BOILERPLATE.match(name) \
+                    and label not in ("Documents", "Obsidian"):
+                continue
+            sig = [st.st_size, st.st_mtime_ns]
+            files[str(path)] = sig
+            if was.get(str(path)) == sig and str(path) in before:
+                continue  # unchanged since it was read: its record carries over
+            try:
+                text = extract(path, ext) or ""
+            except Exception as e:  # unreadable / encrypted / malformed file: keep metadata only
+                text, err = "", type(e).__name__
+            else:
+                err = None
+            secret = ext in (".csv", ".tsv", ".xlsx", ".xlsm") and secret_columns(text, ext)
+            if secret:  # passwords or one-time codes: only that the file is there
+                text = ""
+                w.notes["password_files"] = w.notes.get("password_files", 0) + 1
+            text = re.sub(r"[ \t]+", " ", text).strip()[:MAX_CHARS]
+            who = made_by(path, ext)
+            mine = yours(who)  # False: the file names only other people, so it isn't written as yours
+            w.add(id=str(path), kind="document", ts=from_unix(st.st_mtime),
+                  author="me" if mine is not False else who.get("made_by") or who.get("last_saved_by"), is_me=mine, title=name,
+                  text=text or name, thread=label, thread_name=str(path.parent),
+                  meta={k: v for k, v in (("root", label), ("path", str(path)), ("ext", ext), ("bytes", st.st_size),
+                                          ("created", from_unix(getattr(st, "st_birthtime", 0))),
+                                          ("error", err), ("chars", len(text)),
+                                          *((k, v[:200]) for k, v in who.items()),
+                                          ("downloaded_from", where_from(path)),
+                                          ("left_out", "passwords or codes: only its name is kept" if secret else None),
+                                          *vault.items()) if v})
+            if fetched:
+                give_back.add(path)  # read: the copy on this Mac goes back to the cloud
+    return budget
 
 
 if __name__ == "__main__":

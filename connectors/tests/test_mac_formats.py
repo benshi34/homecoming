@@ -18,6 +18,7 @@ import tempfile
 import types
 import unittest
 import uuid
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -484,6 +485,43 @@ class NotesTests(Home):
         self.assertNotIn("tier", got["GZ"]["meta"])
         self.assertEqual(got["NODATA"]["text"], "Only the snippet")
         self.assertEqual(got["NEW"]["ts"], iso(690000000), "macOS 13 on: ZCREATIONDATE3")
+
+    def test_notes_never_downloaded_from_icloud_and_no_creation_date(self):
+        # A note this Mac only knows the name of (ZNEEDSINITIALFETCHFROMCLOUD): no title, text, snippet or body row.
+        self.store(NOTES + "alter table ZICCLOUDSYNCINGOBJECT add column ZNEEDSINITIALFETCHFROMCLOUD int;", rows=[
+            *self.note(20, "PLACEHOLDER", None, ZNEEDSINITIALFETCHFROMCLOUD=1),
+            *self.note(21, "UNTITLED", None, data=gzip.compress(note_proto("A line with no title"))),
+            *self.note(22, "SCAN", None),
+            ("insert into ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZNOTE, ZTYPEUTI, ZTITLE) values (30, 5, 22, 'public.jpeg', 'receipt.jpg')", ()),
+            *self.note(23, "UNDATED", "Packing list", data=gzip.compress(note_proto("Packing list\nSocks")), ZCREATIONDATE1=None),
+            *self.note(24, "NO_DATES", "Bare", data=gzip.compress(note_proto("Bare")), ZCREATIONDATE1=None, ZMODIFICATIONDATE1=None)])
+        self.run_module("apple_notes")
+        got = self.records("apple_notes")
+        self.assertEqual(sorted(got), ["NO_DATES", "SCAN", "UNDATED", "UNTITLED"], "the placeholder is left out")
+        self.assertEqual(self.notes("apple_notes")["not_downloaded"], 1)
+        self.assertEqual(got["UNTITLED"]["text"], "A line with no title")
+        self.assertIn("[attachment: receipt.jpg]", got["SCAN"]["text"], "a note that is only an attachment is kept")
+        self.assertEqual((got["UNDATED"]["ts"], got["UNDATED"]["meta"]["ts_from"]), (iso(700000500), "modified"))
+        self.assertNotIn("ts_from", got["UNTITLED"]["meta"], "dated by its creation date")
+        self.assertNotIn("ts", got["NO_DATES"])
+        self.assertNotIn("ts_from", got["NO_DATES"].get("meta", {}))
+
+    def test_placeholders_kept_by_an_earlier_run_go(self):
+        # Records an earlier run wrote before placeholders were left out, and real notes deleted from Notes since.
+        earlier = [{"id": "PLACEHOLDER", "kind": "note", "author": "me", "is_me": True, "thread": "Notes", "source": "apple_notes"},
+                   {"id": "PLACEHOLDER_TRASH", "kind": "note", "author": "me", "is_me": True, "thread": "Recently Deleted",
+                    "meta": {"deleted": True, "tier": "deleted"}, "source": "apple_notes"},
+                   {"id": "GONE", "kind": "note", "title": "Trip ideas", "text": "Trip ideas\nLisbon", "source": "apple_notes"},
+                   {"id": "GONE_UNTITLED", "kind": "note", "text": "A line with no title", "source": "apple_notes"},
+                   {"id": "GONE_SCAN", "kind": "note", "text": "[attachment: receipt.jpg]",
+                    "meta": {"attachments": [{"type": "public.jpeg", "title": "receipt.jpg"}]}, "source": "apple_notes"}]
+        (self.corpus / "normalized").mkdir()
+        (self.corpus / "normalized" / "apple_notes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in earlier))
+        self.store(rows=self.note(10, "NOW", "Groceries", data=gzip.compress(note_proto("Groceries\nEggs"))))
+        r = self.run_module("apple_notes")
+        got = self.records("apple_notes")
+        self.assertEqual(sorted(got), ["GONE", "GONE_SCAN", "GONE_UNTITLED", "NOW"], "real notes deleted since are still kept")
+        self.assertIn("kept 3 records from earlier runs", r.stdout)
 
     def test_an_older_notes_schema(self):
         self.store("""
@@ -961,6 +999,32 @@ class NotionTests(Home):
         self.assertEqual((page["title"], page["text"]), ("Trip plan", "Trip plan\nPack light"))
         self.assertEqual(page["ts"], "2023-11-14T22:13:20Z")
 
+    def test_pages_someone_else_made(self):
+        # created_by_id against user_root (who's signed in): a page a workspace member made is theirs, named from
+        # notion_user. One with no creator, or a cache with no user_root, is yours as before.
+        me, grace = "aaaaaaaa-0000-0000-0000-000000000001", "bbbbbbbb-0000-0000-0000-000000000002"
+        script = """
+            create table block (id text, type text, properties text, content text, parent_id text, parent_table text, alive int,
+              created_time int, last_edited_time int, created_by_id text);
+            create table notion_user (id text, name text);
+        """
+        rows = [("insert into block values (?,?,?,?,?,?,?,?,?,?)", row) for row in (
+            ("mine", "page", '{"title": [["Reading list"]]}', None, "space", "space", 1, 1700000000000, None, me),
+            ("hers", "page", '{"title": [["Team offsite"]]}', None, "space", "space", 1, 1700000000000, None, grace),
+            ("stranger", "page", '{"title": [["Shared agenda"]]}', None, "space", "space", 1, 1700000000000, None, "cccccccc-0000"),
+            ("unknown", "page", '{"title": [["Old page"]]}', None, "space", "space", 1, 1700000000000, None, None))]
+        rows.append(("insert into notion_user values (?, ?)", (grace, "Grace Hopper")))
+        db = self.lib("Application Support/Notion/notion.db")
+        make_db(db, script + f"create table user_root (id text); insert into user_root values ('{me}');", rows)
+        self.run_module("notion_local")
+        got = {k: (v["author"], v["is_me"]) for k, v in self.records("notion").items()}
+        self.assertEqual(got, {"mine": ("me", True), "hers": ("Grace Hopper", False), "stranger": ("cccccccc-0000", False),
+                               "unknown": ("me", True)})
+        db.unlink()
+        make_db(db, script, rows)
+        self.run_module("notion_local")
+        self.assertEqual({v["is_me"] for v in self.records("notion").values()}, {True}, "no one signed in: can't tell")
+
 
 class AiCodingTests(Home):
     def test_sessions_cut_off_mid_write(self):
@@ -1017,6 +1081,84 @@ class DocumentsTests(Home):
         self.assertEqual(got["locked.md"]["meta"]["error"], "PermissionError")
         self.assertNotIn("gone.md", got)
         self.assertIn("broken.docx", got)
+
+    def test_who_made_a_file_and_where_it_came_from(self):
+        (self.corpus / "identity.json").write_text('{"names":["Ada Lovelace","Ada"],"emails":[],"usernames":[],"phones":[]}')
+        docs = self.home / "Documents"
+        docs.mkdir()
+
+        def office(name, creator, saver):
+            core = ('<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+                    f'xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>{creator}</dc:creator>'
+                    f'<cp:lastModifiedBy>{saver}</cp:lastModifiedBy></cp:coreProperties>')
+            with zipfile.ZipFile(docs / name, "w") as z:
+                z.writestr("docProps/core.xml", core)
+
+        office("essay.docx", "Ada Lovelace", "Ada Lovelace")
+        office("handout.docx", "Grace Hopper", "Grace Hopper")
+        office("edited.docx", "Grace Hopper", "Ada")                           # someone's file you saved last
+        office("form.docx", "Microsoft Office User", "")                       # the app's placeholder names no one
+        from pypdf import PdfWriter
+        for name, meta in (("paper.pdf", {"/Author": "Ada Lovelace and Grace Hopper", "/Creator": "LaTeX with hyperref"}),
+                           ("scan.pdf", {})):
+            pdf = PdfWriter()
+            pdf.add_blank_page(width=72, height=72)
+            if meta:
+                pdf.add_metadata(meta)
+            with open(docs / name, "wb") as f:
+                pdf.write(f)
+        (docs / "lease.md").write_text("The lease")
+        froms = plistlib.dumps(["https://example.test/lease.md?token=abc", "https://example.test/"], fmt=plistlib.FMT_BINARY)
+        subprocess.run(["xattr", "-wx", "com.apple.metadata:kMDItemWhereFroms", froms.hex(), str(docs / "lease.md")], check=True)
+        (docs / "receipt.md").write_text("A receipt")
+        mail = plistlib.dumps(["Shop <shop@example.test>", "Your receipt", "message:%3Cabc@example.test%3E"], fmt=plistlib.FMT_BINARY)
+        subprocess.run(["xattr", "-wx", "com.apple.metadata:kMDItemWhereFroms", mail.hex(), str(docs / "receipt.md")], check=True)
+        self.run_module("documents")
+        got = {Path(k).name: v for k, v in self.records("documents").items()}
+        mine = {n: (got[n].get("is_me"), got[n]["meta"].get("made_by"), got[n]["meta"].get("last_saved_by")) for n in
+                ("essay.docx", "handout.docx", "edited.docx", "form.docx")}
+        self.assertEqual(mine, {"essay.docx": (True, "Ada Lovelace", "Ada Lovelace"), "handout.docx": (False, "Grace Hopper", "Grace Hopper"),
+                                "edited.docx": (True, "Grace Hopper", "Ada"), "form.docx": (None, None, None)})
+        self.assertEqual((got["paper.pdf"].get("is_me"), got["paper.pdf"]["meta"]["made_with"]), (True, "LaTeX with hyperref"))
+        self.assertEqual((got["scan.pdf"].get("is_me"), got["scan.pdf"]["meta"].get("made_by")), (None, None))
+        self.assertEqual(got["lease.md"]["meta"]["downloaded_from"], ["https://example.test/lease.md", "https://example.test/"])
+        self.assertEqual(got["receipt.md"]["meta"]["downloaded_from"], ["a mail"])
+        self.assertNotIn("downloaded_from", got["essay.docx"]["meta"])
+        # someone else's file is written as theirs, so nothing downstream takes author "me" for yours
+        self.assertEqual((got["essay.docx"]["author"], got["handout.docx"]["author"]), ("me", "Grace Hopper"))
+
+    def test_whose_name_a_file_carries(self):
+        (self.corpus / "identity.json").write_text('{"names":["Ada Lovelace","Ada"],"emails":[],"usernames":[],"phones":[]}')
+        docs = self.home / "Documents"
+        docs.mkdir()
+
+        def office(name, core):
+            with zipfile.ZipFile(docs / name, "w") as z:
+                z.writestr("docProps/core.xml", core)
+
+        office("other_prefix.docx", '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+               'xmlns:d="http://purl.org/dc/elements/1.1/"><d:creator xml:lang="en">Ada Lovelace</d:creator></cp:coreProperties>')
+        office("namesake.docx", '<cp:coreProperties xmlns:cp="x" xmlns:dc="y"><dc:creator>Jada Lovelace</dc:creator></cp:coreProperties>')
+        from pypdf import PdfWriter
+        pdf = PdfWriter()
+        pdf.add_blank_page(width=72, height=72)
+        authors = ", ".join(f"Author Number{n}" for n in range(15)) + " and Ada Lovelace"  # you, past 200 characters
+        pdf.add_metadata({"/Author": authors})
+        with open(docs / "consortium.pdf", "wb") as f:
+            pdf.write(f)
+        office("grace.docx", '<cp:coreProperties xmlns:cp="x" xmlns:dc="y"><dc:creator>Grace Hopper</dc:creator></cp:coreProperties>')
+        self.run_module("documents")
+        got = {Path(k).name: v for k, v in self.records("documents").items()}
+        self.assertEqual(got["other_prefix.docx"].get("is_me"), True)
+        self.assertEqual((got["namesake.docx"].get("is_me"), got["namesake.docx"]["author"]), (False, "Jada Lovelace"))
+        self.assertGreater(len(authors), 200)
+        self.assertEqual((got["consortium.pdf"].get("is_me"), len(got["consortium.pdf"]["meta"]["made_by"])), (True, 200))
+        self.assertEqual(got["grace.docx"].get("is_me"), False)
+        # who you are changes: files already read are read again, not carried over as someone else's
+        (self.corpus / "identity.json").write_text('{"names":["Grace Hopper"],"emails":[],"usernames":[],"phones":[]}')
+        self.run_module("documents")
+        got = {Path(k).name: v for k, v in self.records("documents").items()}
+        self.assertEqual((got["grace.docx"].get("is_me"), got["grace.docx"]["author"]), (True, "me"))
 
 
 # ---------------------------------------------------------------- empty and missing databases

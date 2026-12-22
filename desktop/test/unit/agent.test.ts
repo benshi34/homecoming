@@ -10,6 +10,7 @@ import { BY_ID } from '../../src/shared/catalog.ts';
 import { agentPrompt, CONTINUE, outcomeOf, runAgent, visitPrompt } from '../../src/main/export_agent.ts';
 import { type AgentJob, AgentPool } from '../../src/main/agent_pool.ts';
 import { agentsAtOnce } from '../../src/shared/at_once.ts';
+import { inZone } from './helpers.ts';
 
 const FAKE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../fakes/fake_claude_browser.py');
 
@@ -32,9 +33,11 @@ test('the download prompt uses the link from the email', () => {
 });
 
 test('looking for it with no link: the service\'s page if it shows a download there, else the one email in their webmail', () => {
-  const discord = agentPrompt(BY_ID.discord, 'download', undefined, '2026-10-14T20:00:00Z');
+  const discord = inZone('America/Los_Angeles', () => agentPrompt(BY_ID.discord, 'download', undefined, '2026-10-14T20:00:00Z'));
   assert.match(discord, /requested their Discord data on October 14, 2026/);
   assert.match(discord, /search for mail from discord\.com or discordapp\.com since October 14, 2026/);
+  assert.match(inZone('Asia/Tokyo', () => agentPrompt(BY_ID.discord, 'download', undefined, '2026-10-14T20:00:00Z')),
+    /requested their Discord data on October 15, 2026/, 'the day they requested it on this Mac');
   assert.match(discord, /Don't open or read any other email/);
   assert.doesNotMatch(discord, /shows a download button/, 'Discord only emails the link');
   assert.match(discord, /RESULT: not_ready/);

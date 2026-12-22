@@ -4,14 +4,24 @@
 // The app carries everything it needs, so nothing is installed or downloaded when it runs:
 //   Resources/app/         the built interface (dist/, with CHANGELOG.md and build.json: its version's commit and the
 //                          day it was built, which About Homecoming shows), py/ and data/
-//   Resources/connectors/  the connectors, with the vendored iLEAPP and its wheels
+//   Resources/connectors/  the connectors, with the vendored iLEAPP and its packages (vendor/ileapp-packages, installed
+//                          here from its wheels)
 //   Resources/python/      its own Python 3.14, with cryptography and pypdf installed, compiled ahead of time
 // Two things are downloaded here, and each must match its pinned SHA-256: the standalone Python build
 // (astral-sh/python-build-standalone) and pypdf's wheel. Electron is the one npm ci installed, zipped for the packager.
-// The app is signed ad hoc, not with an Apple Developer ID: the first time it's opened, macOS asks you to allow it
-// (System Settings -> Privacy & Security -> Open Anyway).
+//
+// Signing. By default the app is signed ad hoc, not with an Apple Developer ID: built on the Mac that runs it, macOS
+// opens it without asking, but a downloaded one needs System Settings -> Privacy & Security -> Open Anyway.
+//   --sign "Developer ID Application: Name (TEAMID)"  signs every piece with that identity (from the login keychain),
+//                       with the hardened runtime and a secure timestamp, as notarization requires
+//   --notarize <profile>  then has Apple's notary service check the app and the .dmg, and staples its ticket to each.
+//                       The profile is one saved with  xcrun notarytool store-credentials <profile> ; what it holds
+//                       stays in the keychain
+//   --hardened          ad hoc, with the hardened runtime: to try what it changes without a certificate. Library
+//                       validation (each library signed by the app's team) can't pass ad hoc, so it's turned off;
+//                       with a Developer ID, everything here is signed by one team and it stays on.
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -65,7 +75,122 @@ function copyTree(from, to, skip = () => false) {
   });
 }
 
+// Signing (above).
+function option(name) {
+  const i = process.argv.indexOf(name);
+  if (i < 0) return undefined;
+  const value = process.argv[i + 1];
+  if (!value || value.startsWith('--')) throw new Error(`${name} needs a value`);
+  return value;
+}
+const IDENTITY = option('--sign') ?? '-';
+const NOTARY = option('--notarize');
+const HARDENED = IDENTITY !== '-' || process.argv.includes('--hardened');
+// A build for the end-to-end tests. It has an ID of its own: macOS takes a copy with the installed app's ID and another
+// signature for that app when it opens, and turns the installed one's Full Disk Access off.
+const TEST_HOOKS = process.argv.includes('--test-hooks');
+
+// What each part may do beyond the hardened runtime's defaults. Electron's processes compile JavaScript into code they
+// then run (allow-jit). The app sends Apple Events too: to Mail, to send a request the person chose to send (main.ts
+// sendMail), and from an update, asking an old copy to quit (install_app.mjs). Python, its libraries and Electron's
+// small tools need nothing.
+const ENTITLEMENTS = {
+  app: ['com.apple.security.cs.allow-jit', 'com.apple.security.automation.apple-events'],
+  helper: ['com.apple.security.cs.allow-jit'],
+  tool: [],
+};
+const entitlementFiles = {};
+function entitlements(kind) {
+  const keys = [...ENTITLEMENTS[kind], ...(IDENTITY === '-' ? ['com.apple.security.cs.disable-library-validation'] : [])];
+  if (!keys.length) return null;
+  entitlementFiles[kind] ??= path.join(STAGE, `${kind}.entitlements`);
+  fs.writeFileSync(entitlementFiles[kind], `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+${keys.map((k) => `  <key>${k}</key>\n  <true/>\n`).join('')}</dict>
+</plist>
+`);
+  return entitlementFiles[kind];
+}
+
+// 'executable', 'library' (dylibs, Python's extension modules) or null for a file that isn't Mach-O code. 64-bit
+// (as stored on Apple silicon) or universal, whose first architecture's header says; a Java class file starts like a
+// universal one, but with a far larger count of architectures.
+function machO(file) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const head = Buffer.alloc(20);
+    if (fs.readSync(fd, head, 0, 20, 0) < 20) return null;
+    let at = 0;
+    if (head.readUInt32BE(0) === 0xcafebabe && head.readUInt32BE(4) > 0 && head.readUInt32BE(4) < 20) at = head.readUInt32BE(16);
+    else if (head.readUInt32LE(0) !== 0xfeedfacf) return null;
+    const h = Buffer.alloc(16);
+    fs.readSync(fd, h, 0, 16, at);
+    if (h.readUInt32LE(0) !== 0xfeedfacf) return null;
+    return h.readUInt32LE(12) === 2 ? 'executable' : 'library'; // MH_EXECUTE
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function codesign(target, kind) {
+  const args = ['--force', '--sign', IDENTITY];
+  const ent = HARDENED && kind !== 'library' && entitlements(kind);
+  if (HARDENED) args.push('--options', 'runtime');
+  if (ent) args.push('--entitlements', ent);
+  if (IDENTITY !== '-') args.push('--timestamp');
+  const r = spawnSync('codesign', [...args, target], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`codesign ${path.relative(OUT, target)}: ${r.stderr.trim()}`);
+}
+
+// Every piece of code signed on its own, innermost first, then each bundle around it (Electron's helpers and
+// frameworks), then the app: codesign --deep would sign what's nested without the options and entitlements each needs.
+function sign(app) {
+  const code = [];
+  (function walk(dir) {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) { // links aren't followed: what they point to is here too
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        walk(p);
+        if (/\.(app|framework)$/.test(e.name)) code.push([p, e.name.endsWith('.app') ? 'helper' : 'library']);
+      } else if (e.isFile()) {
+        const kind = machO(p);
+        if (kind) code.push([p, kind === 'executable' ? 'tool' : 'library']);
+      }
+    }
+  })(path.join(app, 'Contents'));
+  const depth = (p) => p.split(path.sep).length;
+  for (const [p, kind] of code.sort(([a], [b]) => depth(b) - depth(a))) codesign(p, kind);
+  codesign(app, 'app');
+  return code.length;
+}
+
+// Apple's notary service checks what was signed (usually a few minutes), then its ticket is stapled on, so macOS needn't
+// ask Apple about it when it's first opened. The app goes first, so its copy in the .dmg carries a ticket of its own.
+function notarize(file) {
+  step(`Notarizing ${path.basename(file)}`);
+  let upload = file;
+  if (file.endsWith('.app')) {
+    upload = path.join(STAGE, `${path.basename(file, '.app')}.zip`);
+    run('ditto', ['-c', '-k', '--keepParent', file, upload]);
+  }
+  const r = spawnSync('xcrun', ['notarytool', 'submit', upload, '--keychain-profile', NOTARY, '--wait', '--output-format', 'json'], { encoding: 'utf8' });
+  const said = JSON.parse(r.stdout.trim().split('\n').findLast((l) => l.startsWith('{')) ?? '{}');
+  if (said.status !== 'Accepted') {
+    const log = said.id ? spawnSync('xcrun', ['notarytool', 'log', said.id, '--keychain-profile', NOTARY], { encoding: 'utf8' }).stdout : '';
+    throw new Error(`The notary service didn't accept ${path.basename(file)}: ${said.status ?? r.stderr.trim()}\n${log}`);
+  }
+  if (upload !== file) fs.rmSync(upload);
+  run('xcrun', ['stapler', 'staple', file]);
+}
+
 if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('Build this on a Mac with Apple silicon');
+if (NOTARY && IDENTITY === '-') throw new Error('--notarize needs --sign "Developer ID Application: …"');
+// Checked before the build, which takes a few minutes.
+if (IDENTITY !== '-' && !execFileSync('security', ['find-identity', '-v', '-p', 'codesigning']).toString().includes(IDENTITY)) {
+  throw new Error(`There's no signing identity "${IDENTITY}" in the keychain: security find-identity -v -p codesigning lists them`);
+}
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(STAGE, { recursive: true });
 
@@ -92,6 +217,18 @@ fetchPinned(PYPDF);
 run(py, ['-m', 'pip', 'install', '--no-index', '--find-links', wheels, '--find-links', CACHE, '--no-warn-script-location', '--disable-pip-version-check',
   'cryptography', 'pypdf'], { env: { ...process.env, PIP_NO_INDEX: '1', PYTHONNOUSERSITE: '1' } });
 run(py, ['-c', 'import cryptography, pypdf, sqlite3, venv, ensurepip; print("python ok:", cryptography.__version__, pypdf.__version__)']);
+// iLEAPP's packages, installed into the app here rather than into a virtualenv the first time it runs: code installed
+// after the app is signed doesn't carry the app's signature, and under the hardened runtime macOS won't load it.
+// connectors/ileapp.py runs iLEAPP with them when they're here; the wheels aren't needed after that.
+const ileappPackages = path.join(connectors, 'vendor', 'ileapp-packages');
+run(py, ['-m', 'pip', 'install', '-q', '--no-index', '--find-links', wheels, '--target', ileappPackages, '--no-warn-script-location', '--disable-pip-version-check',
+  '-r', path.join(connectors, 'vendor', 'ileapp-requirements.txt')], { env: { ...process.env, PIP_NO_INDEX: '1', PYTHONNOUSERSITE: '1' } });
+fs.rmSync(path.join(ileappPackages, 'bin'), { recursive: true, force: true }); // console scripts, naming this staging folder's Python
+fs.rmSync(wheels, { recursive: true });
+// Every module iLEAPP will run loads (one that doesn't stops iLEAPP's plugin loader, and iLEAPP with it).
+run(py, ['-c', 'import sys; sys.path.insert(0, "."); from pathlib import Path; from scripts.plugin_loader import PluginLoader; '
+  + 'print("iLEAPP ok:", len(list(PluginLoader([Path("scripts/artifacts"), Path(sys.argv[1])]).plugins)), "modules")', path.join(connectors, 'ileapp_modules')],
+{ cwd: path.join(connectors, 'vendor', 'iLEAPP'), env: { ...process.env, PYTHONPATH: ileappPackages, PYTHONDONTWRITEBYTECODE: '1', PYTHONNOUSERSITE: '1' } });
 // Compiled ahead of time, checked by hash, so the app never writes .pyc files into itself.
 for (const d of [path.join(python, 'lib'), connectors, path.join(appDir, 'py')]) {
   try {
@@ -115,8 +252,10 @@ run('ditto', ['-c', '-k', '--norsrc', '--noextattr', '--noqtn', '--keepParent', 
 step('Homecoming.app');
 const [built] = await packager({
   dir: appDir, out: path.join(STAGE, 'pkg'), name: PKG.productName, platform: 'darwin', arch: 'arm64', electronVersion: ELECTRON, electronZipDir: zips,
-  appBundleId: 'org.homecoming.desktop', appVersion: PKG.version, appCategoryType: 'public.app-category.productivity', icon: path.join(DESKTOP, 'build', 'icon.icns'),
+  appBundleId: TEST_HOOKS ? 'org.homecoming.desktop.test' : 'org.homecoming.desktop', appVersion: PKG.version, appCategoryType: 'public.app-category.productivity', icon: path.join(DESKTOP, 'build', 'icon.icns'),
   asar: false, prune: false, overwrite: true, darwinDarkModeSupport: true,
+  // What macOS shows when it asks whether Homecoming may control Mail (ENTITLEMENTS).
+  extendInfo: { NSAppleEventsUsageDescription: 'Homecoming uses Mail to send the data requests you choose to send.' },
 });
 const appPath = path.join(OUT, `${PKG.productName}.app`);
 fs.renameSync(path.join(built, `${PKG.productName}.app`), appPath);
@@ -132,14 +271,21 @@ const wire = fs.readFileSync(framework);
 const sentinel = wire.indexOf(Buffer.from('dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX'));
 if (sentinel < 0) throw new Error('Electron\'s fuses weren\'t found: is this Electron too new or too old for this script?');
 const at = sentinel + 32; // a version byte, the number of fuses, then '0' or '1' for each
-for (const fuse of [0, 2, 3]) if (fuse < wire[at + 1] && wire[at + 2 + fuse] !== 0x72) wire[at + 2 + fuse] = 0x30; // 'r': removed
+// A build for the end-to-end tests keeps --inspect, which Playwright drives the app through.
+for (const fuse of TEST_HOOKS ? [0, 2] : [0, 2, 3]) if (fuse < wire[at + 1] && wire[at + 2 + fuse] !== 0x72) wire[at + 2 + fuse] = 0x30; // 'r': removed
 fs.writeFileSync(framework, wire);
 // A build for the end-to-end tests keeps the settings they use (src/main/env_guard.ts); one to install doesn't.
-if (process.argv.includes('--test-hooks')) fs.writeFileSync(path.join(appPath, 'Contents/Resources/app/.test-hooks'), '');
-// Ad hoc: every piece signed, so Apple silicon runs it; no Developer ID, so Gatekeeper asks once.
+if (TEST_HOOKS) fs.writeFileSync(path.join(appPath, 'Contents/Resources/app/.test-hooks'), '');
+// Every piece signed, so Apple silicon runs it. Ad hoc, Gatekeeper asks once about a downloaded copy; with a
+// Developer ID and notarized, it doesn't.
+step(IDENTITY === '-' ? `Signing ad hoc${HARDENED ? ', with the hardened runtime' : ''}` : `Signing as ${IDENTITY}`);
 run('find', [appPath, '-name', '._*', '-delete']);
-run('codesign', ['--force', '--deep', '--sign', '-', appPath]);
+console.log(`  ${sign(appPath)} pieces of code, then the app`);
 run('codesign', ['--verify', '--deep', '--strict', appPath]);
+if (NOTARY) {
+  notarize(appPath);
+  run('spctl', ['--assess', '--type', 'execute', '--verbose', appPath]); // "source=Notarized Developer ID"
+}
 
 const mb = (f) => `${(fs.statSync(f).size / 1e6).toFixed(0)} MB`;
 const du = (d) => execFileSync('du', ['-sh', d]).toString().split('\t')[0];
@@ -156,6 +302,8 @@ run('cp', ['-cR', appPath, dmgDir]);
 fs.symlinkSync('/Applications', path.join(dmgDir, 'Applications'));
 const dmg = path.join(OUT, `${PKG.productName}-${PKG.version}-arm64.dmg`);
 run('hdiutil', ['create', '-quiet', '-volname', PKG.productName, '-srcfolder', dmgDir, '-ov', '-format', 'UDZO', dmg]);
+if (IDENTITY !== '-') run('codesign', ['--sign', IDENTITY, '--timestamp', dmg]);
+if (NOTARY) notarize(dmg);
 fs.rmSync(STAGE, { recursive: true, force: true });
 
 console.log(`\n${appPath} (${du(appPath)})\n${dmg} (${mb(dmg)})\nSHA-256 ${sha256(dmg)}`);

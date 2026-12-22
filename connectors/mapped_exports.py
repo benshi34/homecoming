@@ -21,7 +21,8 @@ mapping that names a few lists loses nothing it doesn't name.
 For CSV exports whose rows aren't all alike (the mappings the app ships, data/mappings/, use these):
   time: a list of fields, the first one filled in ("Date Read", then "Date Added"; a date of zeros, 0000-00-00, or with
     an unknown month or day, 2023-00-00, isn't). formats: strptime formats
-    the time is in when it isn't ISO ("%Y/%m/%d"; Strava's "Jan 5, 2024, 3:12:45 PM").
+    the time is in when it isn't ISO ("%Y/%m/%d"; Strava's "Jan 5, 2024, 3:12:45 PM"). One with no hour, minute or
+    second reads a day ("%a %b %d 00:00:00 %Y": IMDb's old ctime is a date padded with midnight).
   where / unless: {field: [values]}: only the rows whose field is (or isn't) one of them ("" for empty: Netflix's
     viewing that isn't a trailer). A file read without a
     path is taken whole, so the rules on it should leave no row out between them.

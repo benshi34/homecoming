@@ -55,13 +55,14 @@ export interface Running {
   errors: string[];
 }
 
-// Tests start in the main window unless they ask for the Setup Assistant (assistant: true).
+// Tests start in the main window unless they ask for the Setup Assistant (assistant: true), on a library set up in
+// the past: both of its parts gone through, so the accounts count as they did (moreDone).
 export async function launch(env: Record<string, string>, opts: { assistant?: boolean } = {}): Promise<Running> {
   if (!opts.assistant && env.UMP_USER_DATA) {
     const f = path.join(env.UMP_USER_DATA, 'state.json');
     if (!fs.existsSync(f)) {
       fs.mkdirSync(env.UMP_USER_DATA, { recursive: true });
-      fs.writeFileSync(f, JSON.stringify({ version: 1, onboarding: { done: true } }));
+      fs.writeFileSync(f, JSON.stringify({ version: 1, onboarding: { done: true, moreDone: true } }));
     }
   }
   const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('UMP_') && k !== 'CORPUS_DIR' && k !== 'ELECTRON_RUN_AS_NODE')) as Record<string, string>;

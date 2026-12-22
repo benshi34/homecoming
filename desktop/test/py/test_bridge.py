@@ -947,11 +947,13 @@ class ResilientImportsTests(Sandbox):
         for needle in ("es = entries()", "with ExitStack() as stack:", "for parser in PARSERS:", "parser(es, W, used)",
                        "accumulate=False", 'avenue = AV.get(source, f"Mailbox export (.mbox) dropped into corpus/imports/{source}/. {DROP}")'):
             self.assertIn(needle, src)
-        # Newer imports.py also lists unclaimed export files at the end; the bridge calls it when it's there.
-        lines = [l for l in src.strip().splitlines() if "unclaimed_ledger" not in l]
+        # Newer imports.py also lists unclaimed export files at the end, and looks up synced mail accounts and Mail's
+        # sorting first; the bridge calls each when it's there.
+        lines = [l for l in src.strip().splitlines() if "unclaimed_ledger" not in l and "look_up_mail" not in l]
         self.assertEqual(len(lines), 19, "imports.main() changed: update bridge.resilient_imports to match")
-        if "unclaimed_ledger" in src:
-            self.assertIn('getattr(im, "unclaimed_ledger"', BRIDGE.read_text())
+        for name in ("unclaimed_ledger", "look_up_mail"):
+            if name in src:
+                self.assertIn(f'getattr(im, "{name}"', BRIDGE.read_text())
 
 
 class IdentityCandidatesTests(Sandbox):

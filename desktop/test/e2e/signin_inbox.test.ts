@@ -30,7 +30,7 @@ before(() => {
   env = sandboxEnv(sb, { UMP_CLAUDE_CMD: path.join(DESKTOP, 'test/fakes/fake_claude.py'), UMP_CODEX_CMD: path.join(DESKTOP, 'test/fakes/fake_codex.py') });
   const st = path.join(sb.userData, 'state.json');
   fs.mkdirSync(sb.userData, { recursive: true });
-  fs.writeFileSync(st, JSON.stringify({ version: 1, onboarding: { done: true }, settings: { autoRefresh: false, watchDownloads: true, aiOn: true, aiAgreedAt: '2026-10-01T00:00:00Z' },
+  fs.writeFileSync(st, JSON.stringify({ version: 1, onboarding: { done: true, moreDone: true }, settings: { autoRefresh: false, watchDownloads: true, aiOn: true, aiAgreedAt: '2026-10-01T00:00:00Z' },
     sources: { discord: { requestedAt: new Date(Date.now() - 3600_000).toISOString() } } }));
 });
 after(async () => {

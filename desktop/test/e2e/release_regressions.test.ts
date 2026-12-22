@@ -20,7 +20,7 @@ db=sqlite3.connect(os.path.join(os.environ['CORPUS_DIR'],'corpus.db'))
 print(json.dumps(dict(db.execute("select source,rowid from records where source in ('documents','photos')"))))`));
     fs.mkdirSync(path.join(sb.userData, 'ask'), { recursive: true });
     const now = new Date().toISOString();
-    fs.writeFileSync(path.join(sb.userData, 'state.json'), JSON.stringify({ onboarding: { done: true }, settings: { aiOn: true, aiAgreedAt: now } }));
+    fs.writeFileSync(path.join(sb.userData, 'state.json'), JSON.stringify({ onboarding: { done: true, moreDone: true }, settings: { aiOn: true, aiAgreedAt: now } }));
     const answer = `Here are [the trip notes](record:${ids.documents}).\n\n[[photos:${ids.photos}]]`;
     fs.writeFileSync(path.join(sb.userData, 'ask', 'saved.json'), JSON.stringify({
       id: 'saved', title: 'My saved trip', createdAt: now, updatedAt: now,

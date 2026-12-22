@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { countFor, listFor, listSummary, navOf, needsYou, setupNeeds, todoBadge } from '../../src/shared/lists.ts';
-import { summarize } from '../../src/shared/status.ts';
+import { progress } from '../../src/shared/progress.ts';
+import { nextUp, summarize } from '../../src/shared/status.ts';
 import type { SourceView } from '../../src/shared/types.ts';
 import { hoursAgo, input, state, stats, views } from './helpers.ts';
 
@@ -16,7 +17,7 @@ test('Setup Checks: what\'s to do first (those that need you have a dot, counted
   ];
   const g = listFor('setup', all);
   assert.deepEqual(ids(g), [
-    ['main', ['retention_shell', 'retention_google']], ['Optional', ['iphone_notifications']], ['Checking', ['disk_space']],
+    ['main', ['retention_shell', 'retention_google']], ['Optional', ['iphone_notifications']], ['Not added yet', []], ['Checking', ['disk_space']],
     ['All set', ['fda']], ['Not available', []],
   ], 'who you are is in Your Setup, not here');
   assert.equal(countFor('setup', all), 0, 'no badge: the ones that need you are counted in To Do');
@@ -41,7 +42,7 @@ test('the line under the title says what the badge counts, and never "all set" w
     web('slack', 'todo', { optional: true }), web('imessage', 'todo', { group: 'mac', blockedBy: 'fda' }), web('x', 'todo'), v('fda', 'todo', { needsYou: true }),
     web('notes', 'todo', { needsYou: true, blockedBy: 'fda' })];
   assert.deepEqual(ids(listFor('todo', mixed)), [['Needs you now', ['instagram', 'discord', 'fda']], ['Not started', ['reddit', 'x']],
-    ['Waiting on Full Disk Access', ['imessage', 'notes']], ['Optional', ['slack']]], 'what waits on a setup check doesn\'t need you: the check does');
+    ['Waiting on Full Disk Access', ['imessage', 'notes']], ['Not added yet', []], ['Optional', ['slack']]], 'what waits on a setup check doesn\'t need you: the check does');
   assert.deepEqual(todoBadge(mixed), { n: 3, alert: true }, 'the badge: what needs you now, in orange');
   assert.equal(listSummary('todo', listFor('todo', mixed)), '3 need you now · 2 not started · 2 waiting on Full Disk Access · 1 optional');
   // With nothing needing you: how many haven't started, plainly.
@@ -98,4 +99,36 @@ test('the Dock badge counts what To Do lists as needing you now', () => {
   for (const vs of [views(), views({ probe: undefined }), views({ stats: stats({ imessage: { count: 10 } }) })]) {
     assert.equal(summarize(vs, input().stats).needsYou, listFor('todo', vs)[0].rows.length);
   }
+});
+
+test('set up with just this Mac: the iPhone, accounts and history settings are not added yet, listed apart and not counted', () => {
+  const after = views({ state: state((s) => { s.onboarding = { done: true }; }) });
+  const later = after.filter((x) => x.later).map((x) => x.id);
+  for (const id of ['google_takeout', 'spotify', 'other_mail', 'iphone_backup', 'retention_google']) assert.ok(later.includes(id), `${id}: ${later.join()}`);
+  for (const id of ['imessage', 'disk_space', 'fda', 'identity']) assert.ok(!later.includes(id), `${id}: this Mac and setting up's own checks are what they are`);
+  const todo = listFor('todo', after);
+  const group = (t: string) => todo.find((g) => g.title === t)!.rows.map((r) => r.id);
+  assert.ok(group('Not added yet').includes('google_takeout'));
+  assert.ok(!group('Not started').some((id) => later.includes(id)), 'not to do yet');
+  assert.ok(group('Optional').includes('google_photos_drive'), 'an optional account stays with the optional ones');
+  assert.equal(todoBadge(after).n, group('Not started').length);
+  assert.equal(summarize(after, null).todo, group('Not started').length, 'the Overview counts the same');
+  assert.ok(listFor('setup', after).find((g) => g.title === 'Not added yet')!.rows.some((r) => r.id === 'retention_google'));
+  assert.equal(countFor('setup', after), listFor('setup', after)[0].rows.filter((r) => !needsYou(r)).length);
+  const next = nextUp(after);
+  const nv = after.find((x) => x.id === next);
+  assert.ok(!nv || (!nv.later && (nv.group !== 'setup' || !!nv.needsYou)), `up next: ${next}, not a check that doesn't need you, nor one not added yet`);
+  assert.ok(!nv?.optional, 'nor an optional one: what\'s not added yet comes first');
+  // The percentage is of what's been added; the phases to come still show what's ahead.
+  const chosen = views({ state: state((s) => { s.onboarding = { done: true, chosen: ['google_takeout', 'spotify'] }; }) });
+  const p = progress(after, new Date());
+  assert.ok(p.applicable < progress(chosen, new Date()).applicable);
+  assert.ok(p.phases.find((x) => x.id === 'request')!.total > 0 && p.phases.find((x) => x.id === 'iphone')!.total === 1);
+  assert.ok(!p.phases.find((x) => x.id === 'setup')!.sourceIds.includes('retention_google'), 'setting up isn\'t waiting on the history settings');
+  // Accounts chosen (the second part's Accounts page, or a setup finished before the split), or it gone through: as before.
+  assert.equal(chosen.filter((x) => x.later).length, 0);
+  assert.equal(views({ state: state((s) => { s.onboarding = { done: true, moreDone: true }; }) }).filter((x) => x.later).length, 0);
+  // Skipped, it's the same as setting up with just this Mac; while setting up, nothing is set apart.
+  assert.ok(views({ state: state((s) => { s.onboarding = { done: false, skippedAt: hoursAgo(1) }; }) }).some((x) => x.later));
+  assert.equal(views().filter((x) => x.later).length, 0);
 });

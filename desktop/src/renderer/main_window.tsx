@@ -3,7 +3,7 @@
 
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { ago, count } from '../shared/format.ts';
-import { type Phase, progress, readyIn, wayTag } from '../shared/progress.ts';
+import { offersMore, partOf, type Phase, progress, readyIn, wayTag } from '../shared/progress.ts';
 import { requestPlan } from '../shared/request_all.ts';
 import { countFor, listFor, listSummary, type Nav, navOf, needsYou, STAGE_WORD, todoBadge } from '../shared/lists.ts';
 import type { Snapshot, SourceView } from '../shared/types.ts';
@@ -29,8 +29,8 @@ const NAV: { id: Nav; label: string; glyph: string }[] = [
   { id: 'done', label: 'Collected', glyph: 'checkCircle' },
 ];
 
-export function MainWindow({ snap, onAssistant, onExport, onWhatsNew, onUpdate, nav, setNav, adding, setAdding, focus }: {
-  snap: Snapshot; onAssistant: () => void; onExport: () => void; onWhatsNew: () => void; onUpdate: () => void; nav: Nav; setNav: (n: Nav) => void;
+export function MainWindow({ snap, onAssistant, onMore, onExport, onWhatsNew, onUpdate, nav, setNav, adding, setAdding, focus }: {
+  snap: Snapshot; onAssistant: () => void; onMore: () => void; onExport: () => void; onWhatsNew: () => void; onUpdate: () => void; nav: Nav; setNav: (n: Nav) => void;
   adding: boolean; setAdding: (v: boolean) => void; focus?: { id: string; n: number } | null;
 }) {
   const [selected, setSelected] = useState<Partial<Record<Nav, string>>>({});
@@ -40,6 +40,8 @@ export function MainWindow({ snap, onAssistant, onExport, onWhatsNew, onUpdate, 
   const selId = (selected[nav] && rows.some((r) => r.id === selected[nav])) ? selected[nav]! : rows[0]?.id;
   const view = all.find((s) => s.id === selId) ?? null;
   const prog = useMemo(() => progress(all, new Date()), [all]);
+  // The toolbar's Setup Assistant: once setting up is done, the part still ahead (the iPhone and accounts), if it is.
+  const signpost = snap.onboarding.done && offersMore(snap.onboarding) ? onMore : onAssistant;
   const loaded = snap.loaded !== false;
   const { banners, popped, dismiss } = useArrivals(all, loaded);
   // Each time another source is collected, a light sweeps along the sidebar's bar (counted once the library is read).
@@ -173,28 +175,28 @@ export function MainWindow({ snap, onAssistant, onExport, onWhatsNew, onUpdate, 
 
       {nav === 'overview' ? (
         <div className="column grouped">
-          <Toolbar title="Overview" onAssistant={onAssistant} snap={snap} />
-          <div className="scroll"><Overview snap={snap} onJump={jump} onAssistant={onAssistant} /></div>
+          <Toolbar title="Overview" onAssistant={signpost} snap={snap} />
+          <div className="scroll"><Overview snap={snap} onJump={jump} onAssistant={onAssistant} onMore={onMore} /></div>
         </div>
       ) : nav === 'ask' && snap.settings.aiOn !== true ? (
         <div className="column grouped">
-          <Toolbar title="Ask" onAssistant={onAssistant} snap={snap} />
+          <Toolbar title="Ask" onAssistant={signpost} snap={snap} />
           <div className="scroll"><AskAiGate snap={snap} onSettings={() => go('ai')} /></div>
         </div>
       ) : nav === 'ask' ? (
-        <AskPage snap={snap} toolbar={<ToolbarButtons onAssistant={onAssistant} />} onExplore={() => go('explore')} />
+        <AskPage snap={snap} toolbar={<ToolbarButtons onAssistant={signpost} />} onExplore={() => go('explore')} />
       ) : nav === 'general' ? (
-        <GeneralPage snap={snap} onAssistant={onAssistant} onExport={onExport} onWhatsNew={onWhatsNew} onUpdate={onUpdate} toolbar={<ToolbarButtons onAssistant={onAssistant} />} />
+        <GeneralPage snap={snap} onAssistant={onAssistant} onExport={onExport} onWhatsNew={onWhatsNew} onUpdate={onUpdate} toolbar={<ToolbarButtons onAssistant={signpost} />} />
       ) : nav === 'yoursetup' ? (
         <YourSetupPage snap={snap} onSource={jump} onAi={() => go('ai')} editing={selected.yoursetup === 'identity'} onEdited={() => setSelected((x) => ({ ...x, yoursetup: undefined }))}
-          toolbar={<ToolbarButtons onAssistant={onAssistant} />} />
+          toolbar={<ToolbarButtons onAssistant={signpost} />} />
       ) : nav === 'ai' ? (
-        <AiPage snap={snap} onGeneral={() => go('general')} toolbar={<ToolbarButtons onAssistant={onAssistant} />} />
+        <AiPage snap={snap} onGeneral={() => go('general')} toolbar={<ToolbarButtons onAssistant={signpost} />} />
       ) : nav === 'explore' ? (
-        <ExplorePage snap={snap} onSource={jump} toolbar={<ToolbarButtons onAssistant={onAssistant} />} />
+        <ExplorePage snap={snap} onSource={jump} toolbar={<ToolbarButtons onAssistant={signpost} />} />
       ) : nav === 'found' || nav === 'hub' ? (
         <div className="column grouped">
-          <Toolbar title={nav === 'hub' ? 'All Sources' : 'Found in Your Data'} onAssistant={onAssistant} snap={snap} />
+          <Toolbar title={nav === 'hub' ? 'All Sources' : 'Found in Your Data'} onAssistant={signpost} snap={snap} />
           <div className="scroll"><Hub snap={snap} filter={nav === 'found' ? 'found' : hubFilter} onOpen={added} onAdded={(ids) => ids.length > 1 && added(ids[0])}
             onAddOther={addOther} onFilter={onHubFilter} /></div>
           {/* A source that isn't collected (skipped, or not on this Mac): its page, over All Sources, to include it again. */}
@@ -229,7 +231,7 @@ export function MainWindow({ snap, onAssistant, onExport, onWhatsNew, onUpdate, 
             </div>
           </div>
           <div className="column grouped" data-testid="right">
-            <Toolbar onAssistant={onAssistant} snap={snap} />
+            <Toolbar onAssistant={signpost} snap={snap} />
             <div className="scroll">
               <div style={vt('detail')}>{view ? <Detail key={view.id} snap={snap} view={view} onActed={(id) => (follow.current = { id, until: Date.now() + 120_000 })}
                 onExplore={(page) => { exploreOpen(page); go('explore'); }} /> : null}</div>
@@ -332,8 +334,12 @@ export function Timeline({ phases, onPhase }: { phases: Phase[]; onPhase?: (p: P
   );
 }
 
-function Overview({ snap, onJump, onAssistant }: { snap: Snapshot; onJump: (id: string) => void; onAssistant: () => void }) {
+function Overview({ snap, onJump, onAssistant, onMore }: { snap: Snapshot; onJump: (id: string) => void; onAssistant: () => void; onMore: () => void }) {
   const now = new Date();
+  // The Setup Assistant's second part, until it's been gone through (progress.ts offersMore). Its card stands in for Ask
+  // for Everything until then: one way in to the same exports.
+  const resume = partOf(snap.onboarding.step) === 'more';
+  const offerMore = offersMore(snap.onboarding);
   const prog = progress(snap.sources, now);
   const next = snap.sources.find((v) => v.id === snap.next);
   // The exports still to ask for, all at once (shared/request_all.ts).
@@ -341,9 +347,10 @@ function Overview({ snap, onJump, onAssistant }: { snap: Snapshot; onJump: (id: 
   const [askAll, setAskAll] = useState(false);
   const toAsk = plan.claude.length + plan.signIn.length + plan.yourself.length + plan.email.length;
   const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-  // Not with the AI picked yet: said, rather than "Claude can ask for them".
-  const notYet = snap.setup?.agent?.fix !== 'provider' ? null : snap.setup.agent.soon ? 'Do It for Me is coming soon with the AI you picked: for now, each has its steps'
-    : 'Do It for Me needs your claude.ai account (AI Settings): for now, each has its steps';
+  // AI off, or not with the AI picked yet: said, rather than "Claude can ask for them".
+  const notYet = snap.settings.aiOn !== true ? 'AI is off, so each has its steps for you to follow (AI Settings turns it on)'
+    : snap.setup?.agent?.fix !== 'provider' ? null : snap.setup.agent.soon ? 'Do It for Me is coming soon with the AI you picked: for now, each has its steps'
+      : 'Do It for Me needs your claude.ai account (AI Settings): for now, each has its steps';
   // Do It for Me said no to (Not Now, or off in AI Settings): they're yours to do, as the Setup Assistant says too.
   const mine = plan.claude.length + plan.signIn.length + plan.yourself.length;
   const declined = snap.settings.agentExports === false ? [mine ? `${mine} for you to do (Do It for Me is off)` : '', plan.email.length ? `${plural(plan.email.length, 'request')} by email` : '']
@@ -395,13 +402,26 @@ function Overview({ snap, onJump, onAssistant }: { snap: Snapshot; onJump: (id: 
             <div style={{ flex: 1 }}>
               <div className="title">{prog.waiting.length ? 'Waiting on exports' : 'All caught up'}</div>
               <div className="status">{prog.waiting.length ? (snap.settings.watchDownloads ? 'Each export is imported as soon as it lands in Downloads.' : 'When each one comes, add it on its page (Watch Downloads is off in Settings).')
-                : 'Everything available is in your library.'}</div>
+                : offerMore ? 'Everything you\'ve added is in your library. Explore it, or add more below.' : 'Everything available is in your library.'}</div>
             </div>
           </div>
         )}
       </Group>
 
-      {plan.claude.length + plan.signIn.length + plan.email.length > 0 && (
+      {offerMore && (
+        <Group title="More of your data">
+          <div className="next-card" data-testid="add-more">
+            <SourceIcon id="iphone_backup" size={36} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div className="title">Your iPhone and your accounts</div>
+              <div className="status">A backup of your iPhone, and the copies of your data that Google, Instagram and the rest send when you ask.</div>
+            </div>
+            <Button kind="primary" onClick={onMore} testAction="add-more">{resume ? 'Carry On…' : 'Add Them…'}</Button>
+          </div>
+        </Group>
+      )}
+
+      {!offerMore && plan.claude.length + plan.signIn.length + plan.email.length > 0 && (
         <Group title="Ask for everything">
           <div className="next-card" data-testid="ask-everything">
             <div className="ask-all-mark"><AiMark size={18} /></div>

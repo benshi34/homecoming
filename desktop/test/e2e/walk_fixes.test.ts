@@ -35,7 +35,7 @@ describe('the walk\'s fixes', () => {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>LSHandlers</key><array><dict><key>LSHandlerURLScheme</key><string>https</string>
 <key>LSHandlerRoleAll</key><string>com.google.chrome</string></dict></array></dict></plist>`);
-    writeState(sb, { onboarding: { done: true }, settings: { autoRefresh: true, watchDownloads: true, aiOn: true, aiAgreedAt: new Date().toISOString() } });
+    writeState(sb, { onboarding: { done: true, moreDone: true }, settings: { autoRefresh: true, watchDownloads: true, aiOn: true, aiAgreedAt: new Date().toISOString() } });
     run = await launch(sandboxEnv(sb, { UMP_NO_AUTORUN: '1', UMP_CLAUDE_CMD: path.join(DESKTOP, 'test/fakes/fake_claude.py'),
       UMP_AGENT_CMD: path.join(DESKTOP, 'test/fakes/fake_claude_browser.py') }));
     p = run.page;
@@ -55,8 +55,8 @@ describe('the walk\'s fixes', () => {
     await p.locator('button[data-testid=open-assistant]').click();
     await p.locator(`[data-testid=assistant][data-step="${id}"]`).waitFor({ timeout: 10_000 });
   }
-  async function leaveAssistant() {
-    await p.locator('button[data-action=assistant-exit]').click();
+  async function leaveAssistant() { // Skip Setup Assistant, or in its second part, Finish Later
+    await p.locator('button[data-action=assistant-exit], button[data-action=assistant-later]').click();
     await p.locator('[data-testid=app][data-mode=main]').waitFor();
   }
 
@@ -264,11 +264,11 @@ describe('read-only mode\'s Setup Assistant', () => {
     await p.locator('button[data-action=assistant-continue]').click();
     await p.locator('[data-testid=assistant][data-step=notifications]').waitFor();
     assert.equal(await p.locator('[data-testid=toasts]').innerText(), '', 'nothing refused: nothing was asked');
-    await p.locator('button[data-action=assistant-exit]').click();
+    await p.locator('button[data-action=assistant-later]').click();
     await p.locator('[data-testid=app][data-mode=main]').waitFor();
     await run!.close();
     run = null;
-    assert.deepEqual(readJson(stateFile()).onboarding, { done: false, step: 'iphone' }, 'where it got to, and skipping it, aren\'t saved');
+    assert.deepEqual(readJson(stateFile()).onboarding, { done: false, step: 'iphone' }, 'where it got to, and leaving it, aren\'t saved');
   });
 
   test('the You page: shown as it is, Continue goes on, in plain words; and Your Setup\'s form is locked too', async () => {
@@ -279,7 +279,7 @@ describe('read-only mode\'s Setup Assistant', () => {
     await p.locator('[data-testid=identity-locked]', { hasText: NOTE }).waitFor();
     assert.equal(await p.locator('button[data-action=identity-later]').count(), 0, 'Continue is the way on');
     await p.locator('button[data-action=assistant-continue]').click();
-    await p.locator('[data-testid=assistant][data-step=keep]').waitFor({ timeout: 5_000 });
+    await p.locator('[data-testid=assistant][data-step=ai]').waitFor({ timeout: 5_000 });
     assert.equal(await p.locator('[data-testid=identity-error]').count(), 0);
     await p.locator('button[data-action=assistant-exit]').click();
     await p.locator('[data-testid=app][data-mode=main]').waitFor();

@@ -1,11 +1,14 @@
 // The Setup Assistant: one thing per page, like setting up a new Mac. Every page shows live status from the
 // same snapshot as the main window, so a step that finishes in the background turns green in place.
+// Two parts (progress.ts assistantSteps): setting up, which ends once this Mac is being read, and adding the iPhone and
+// your accounts, whenever you like (from its last page, or the Overview).
 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { BY_ID } from '../shared/catalog.ts';
 import { READ_ONLY_NOTE, READ_ONLY_OK } from '../shared/status.ts';
 import { count, waitRange } from '../shared/format.ts';
-import { accountChoices, assistantSteps, commonAccounts, defaultChosen, exportHandled, KEEP_GROUPS, LIBRARY_SOURCES, nextExportStep, progress, readyIn, recommended, STEP_GROUPS, type Step, stepIndex } from '../shared/progress.ts';
+import { accountChoices, assistantSteps, commonAccounts, defaultChosen, exportHandled, KEEP_GROUPS, LIBRARY_SOURCES, nextExportStep, type Part, partOf, progress, readyIn, recommended, STEP_GROUPS, type Step, stepIndex } from '../shared/progress.ts';
+import type { Nav } from '../shared/lists.ts';
 import type { Action, FoundService, Snapshot, SourceView } from '../shared/types.ts';
 import { api } from './api.ts';
 import { Glyph, GlyphTile, SourceIcon } from './icons.tsx';
@@ -36,12 +39,21 @@ const and = (xs: string[]) => (xs.length < 3 ? xs.join(' and ') : `${xs.slice(0,
 const lockedHere = (ctx: { snap: Snapshot }) => ctx.snap.readOnly && !ctx.snap.demo;
 const lockTitle = (locked: boolean) => (locked ? READ_ONLY_NOTE : undefined);
 
-export function Assistant({ snap, onFinish, onExit }: { snap: Snapshot; onFinish: (showId?: string) => void; onExit: () => void }) {
+// more: opened to add the iPhone and accounts (the second part), where it was left or from its start.
+// onFinish: to the main window, at a source or a section; more, when it's the second part that was gone through.
+// onExit: setting up, left before the end. onLater: the second part, left for later.
+export function Assistant({ snap, more, onFinish, onExit, onLater }: {
+  snap: Snapshot; more?: boolean; onFinish: (showId?: string, o?: { nav?: Nav; more?: boolean }) => void; onExit: () => void; onLater: () => void;
+}) {
   const views = snap.sources;
-  const steps = useMemo(() => assistantSteps(views, snap.onboarding.chosen), [views, snap.onboarding.chosen]);
+  const [part, setPart] = useState<Part>(() => (more ? 'more' : partOf(snap.onboarding.step)));
+  const steps = useMemo(() => assistantSteps(views, snap.onboarding.chosen, part), [views, snap.onboarding.chosen, part]);
   // The page, by id: when the step list changes (accounts chosen, one dropped), the same page stays up.
   // Opened again once it's all done: from the start, as General's "Go through setting up again" says (part-way, where it was).
-  const [at, setAt] = useState(() => steps[stepIndex(steps, snap.onboarding.done && snap.onboarding.step === 'done' ? 'welcome' : snap.onboarding.step)].id);
+  const [at, setAt] = useState(() => {
+    const saved = snap.onboarding.done && snap.onboarding.step === 'done' ? 'welcome' : snap.onboarding.step;
+    return steps[stepIndex(steps, partOf(saved) === part ? saved : undefined)].id;
+  });
   // What you last chose, plus services added since (from the hub, or the main window) that you haven't turned down.
   const [draft, setDraft] = useState<Set<string>>(() => new Set([...(snap.onboarding.chosen ?? defaultChosen(views)),
     ...views.filter((x) => BY_ID[x.id]?.custom && x.section !== 'unavailable').map((x) => x.id)]));
@@ -76,6 +88,15 @@ export function Assistant({ snap, onFinish, onExit }: { snap: Snapshot; onFinish
     const n = steps.findIndex((s) => s.id === id);
     if (n >= 0) goTo(n, n > i ? 'forward' : 'back');
   };
+  // From the end of setting up, straight on to the second part: setting up is done, and this stays open.
+  const toMore = () => {
+    const first = assistantSteps(views, snap.onboarding.chosen, 'more')[0].id;
+    animate(() => {
+      setPart('more');
+      setAt(first);
+    }, 'forward');
+    void api.onboarding({ done: true, open: true, step: first });
+  };
 
   // Saying you've requested an export is a commitment: the button turns into a checkmark for a beat, then moves on.
   const [justAsked, setJustAsked] = useState<string | null>(null);
@@ -86,7 +107,7 @@ export function Assistant({ snap, onFinish, onExit }: { snap: Snapshot; onFinish
       then();
     }, reducedMotion() ? 150 : 750);
   };
-  const page = renderStep(step, { snap, v, next, jump, onFinish, steps, index: i, draft, setDraft, justAsked, confirmed, seen: seen.current, doIt });
+  const page = renderStep(step, { snap, v, next, jump, onFinish, toMore, steps, index: i, draft, setDraft, justAsked, confirmed, seen: seen.current, doIt });
   return (
     <div className="assistant" data-testid="assistant" data-step={step.id}>
       <StepsBar steps={steps} index={i} />
@@ -99,7 +120,8 @@ export function Assistant({ snap, onFinish, onExit }: { snap: Snapshot; onFinish
       <div className="assistant-work"><ClaudeWork snap={snap} compact /></div>
       <div className="footer-bar">
         {i > 0 && <Button onClick={back} testAction="assistant-back">Back</Button>}
-        {step.kind !== 'done' && <Button kind="plain" onClick={onExit} testAction="assistant-exit">Skip Setup Assistant</Button>}
+        {part === 'setup' && step.kind !== 'done' && <Button kind="plain" onClick={onExit} testAction="assistant-exit">Skip Setup Assistant</Button>}
+        {part === 'more' && step.kind !== 'added' && <Button kind="plain" onClick={onLater} testAction="assistant-later">Finish Later</Button>}
         <div className="spacer" />
         <StepCount steps={steps} index={i} />
         {page.secondary}
@@ -153,7 +175,8 @@ interface Ctx {
   v: (id: string) => SourceView;
   next: () => void;
   jump: (stepId: string) => void;
-  onFinish: (showId?: string) => void;
+  onFinish: (showId?: string, o?: { nav?: Nav; more?: boolean }) => void;
+  toMore: () => void; // from the end of setting up, on to the iPhone and accounts
   steps: Step[];
   index: number;
   draft: Set<string>;
@@ -197,6 +220,7 @@ function renderStep(step: Step, ctx: Ctx): PageSpec {
     case 'exports': return exportsList(ctx);
     case 'export': return exportPage(ctx, step.sourceId!);
     case 'done': return done(ctx);
+    case 'added': return added(ctx);
   }
 }
 
@@ -228,14 +252,14 @@ function IdentityPage({ ctx }: { ctx: Ctx }) {
     <>
       <Hero icon={<SourceIcon id="identity" size={64} />} title={found.length || looking ? 'Which of these are you?' : 'Who are you?'}>
         {found.length
-          ? 'These turned up in your data: on this Mac, in your exports and in your chats. Tick the ones that are you. It decides which messages, emails and commits are marked as yours.'
+          ? 'These turned up in your data on this Mac: in your mail, messages and chats. Tick the ones that are you. It decides which messages, emails and commits are marked as yours.'
           : looking ? 'Your names, email addresses and usernames decide which messages, emails and commits are marked as yours.'
             : 'Nothing that looks like you turned up yet. Type your name and an email address below: they decide which messages, emails and commits are marked as yours.'}
       </Hero>
       {looking && <div className="note" style={{ justifyContent: 'center', marginTop: 14 }}><Spinner size={12} /><span>Looking around this Mac…</span></div>}
       <IdentityPicker snap={ctx.snap} formId="identity-step" busy={false} hideSubmit onSubmit={save} />
       {err && <div className="form-error error" data-testid="identity-error">{err}</div>}
-      <div className="note"><Glyph name="info" size={13} /><span>Nothing was held back while you went through the steps: everything is collected either way. Exports still on their way will turn up more, and the app asks about them then and re-labels what's already in.</span></div>
+      <div className="note"><Glyph name="info" size={13} /><span>Nothing waits on this: everything is collected either way. Your iPhone and your exports, once you add them, may turn up more, and the app asks about them then and re-labels what's already in.</span></div>
       {view.section === 'done' && <div className="note" style={{ justifyContent: 'center' }}><Checkmark size={13} /><span>Saved: {view.status}</span></div>}
     </>
   );
@@ -868,7 +892,39 @@ function ai(ctx: Ctx): PageSpec {
   };
 }
 
+// The end of setting up: this Mac is in your library, or on its way, which is enough to explore and ask questions of.
+// The iPhone and your accounts can come whenever you like: on from here, or from the Overview.
 function done(ctx: Ctx): PageSpec {
+  const mac = ctx.snap.sources.filter((s) => s.group === 'mac' && s.section !== 'unavailable');
+  const read = mac.filter((s) => s.section === 'done');
+  const reading = mac.some((s) => s.section === 'working');
+  const records = read.reduce((n, s) => n + s.records, 0);
+  const waitingOnFda = ctx.v('fda').section === 'todo' && mac.some((s) => s.blockedBy === 'fda');
+  const ask = ctx.snap.settings.aiOn === true;
+  const what = !read.length
+    ? (waitingOnFda ? 'This Mac is read once Full Disk Access is on: it\'s in Setup Checks, in the main window.'
+      : 'This Mac is being read: Explore fills in as each source comes in.')
+    : `${read.length} of ${mac.length} sources on this Mac are in, ${count(records)} records${reading ? ' so far, and the rest are still being read' : ''}. `
+      + `That's enough to explore${ask ? ' and ask questions of' : ''}.`;
+  return {
+    primary: { label: 'Start Exploring', onClick: () => ctx.onFinish(undefined, { nav: 'explore' }) },
+    secondary: <Button onClick={ctx.toMore} testAction="assistant-more">Add iPhone and Accounts…</Button>,
+    body: (
+      <>
+        <Hero icon={<Checkmark size={72} />} title={read.length ? 'Your Mac is in your library' : 'That\'s the setup done'}>{what}</Hero>
+        <Group title="Whenever you like" testId="done-later"
+          footer="Add iPhone and Accounts goes through them one at a time. They're in To Do as well, and the Overview offers them until you've been through them.">
+          <GroupRow icon={<SourceIcon id="iphone_backup" size={26} />} title="Your iPhone" subtitle="Messages, WhatsApp, Health and dozens of apps, from a backup of it on this Mac." />
+          <GroupRow icon={<GlyphTile glyph="tray" color="blue" size={26} />} title="Your accounts"
+            subtitle="Google, Instagram, Spotify and the rest each send you a copy of your data, an hour to 30 days after you ask." />
+        </Group>
+      </>
+    ),
+  };
+}
+
+// The end of adding the iPhone and accounts: what's left for you, and what's on the way.
+function added(ctx: Ctx): PageSpec {
   const now = new Date();
   const prog = progress(ctx.snap.sources, now);
   // What's left for you, every one of it: what needs you, then what's still to start. Each opens its page in the main window.
@@ -882,11 +938,11 @@ function done(ctx: Ctx): PageSpec {
   const aside = ctx.snap.sources.filter((v) => v.deferred);
   const left = [...needs, ...todo, ...aside];
   return {
-    primary: { label: 'Open Overview', onClick: () => ctx.onFinish() },
+    primary: { label: 'Open Overview', onClick: () => ctx.onFinish(undefined, { more: true }) },
     wide: false,
     body: (
       <>
-        <Hero icon={<Checkmark size={72} />} title={left.length ? 'That\'s the setup done' : 'You\'re all set for now'}>
+        <Hero icon={<Checkmark size={72} />} title={left.length ? 'That\'s everything for now' : 'You\'re all set for now'}>
           {`The app keeps going on its own: it ${and([ctx.snap.settings.autoRefresh ? 'reads this Mac every day' : '', ctx.snap.settings.watchDownloads ? 'imports each export as it lands in Downloads' : '',
             'lets you know when one should be ready'].filter(Boolean))}.`}
           {needs.length ? ` ${needs.length === 1 ? 'One thing needs' : `${needs.length} things need`} you: they're at the top of To Do.` : ''}
@@ -897,7 +953,7 @@ function done(ctx: Ctx): PageSpec {
         <Group title={`${Math.round(prog.percent * 100)}% collected · ${prog.collected} of ${prog.applicable} sources`}><Timeline phases={prog.phases} /></Group>
         {([['Needs you', needs, 'done-needs'], ['Still to do', todo, 'done-todo']] as const).filter(([, rows]) => rows.length).map(([title, rows, id]) => (
           <Group key={id} title={title} testId={id}>
-            {rows.map((v) => <GroupRow key={v.id} testId={`left-${v.id}`} icon={<SourceIcon id={v.id} group={v.group} size={24} />} title={v.name} subtitle={v.status} onClick={() => ctx.onFinish(v.id)} />)}
+            {rows.map((v) => <GroupRow key={v.id} testId={`left-${v.id}`} icon={<SourceIcon id={v.id} group={v.group} size={24} />} title={v.name} subtitle={v.status} onClick={() => ctx.onFinish(v.id, { more: true })} />)}
           </Group>
         ))}
         {prog.waiting.length > 0 && (
