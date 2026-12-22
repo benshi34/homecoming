@@ -29,6 +29,8 @@ import { NO_HOOKS, pruneRuns, runDir, runRoot, setRunBase } from './run_dirs.ts'
 import { tieToApp } from './tied.ts';
 import { Bridge, type StreamResult } from './bridge.ts';
 import { exploreRunner } from './explore.ts';
+import { openInPhotos, registerMediaScheme, serveMedia } from './media.ts';
+import { type ShareOp, shareOps } from './share.ts';
 import { agentPrompt, type AgentOutcome, type AgentRun, runAgent, visitPrompt } from './export_agent.ts';
 import { dailyRead, loginItemWanted, trayNeeds } from './background.ts';
 import { FolderWatcher, importDirFor, moveInto } from './downloads.ts';
@@ -48,6 +50,7 @@ const IMPORTS = !READONLY || DEMO; // downloads are read into the library
 // Tests drive the app without it on screen: no Dock icon, never the active app, the window never shown (it still
 // renders, so it can be driven and screenshotted), so a test run doesn't take over the Mac it runs on.
 const HIDDEN = process.env.UMP_HIDDEN === '1';
+registerMediaScheme(); // before the app is ready: videos play from hc-media:// (media.ts)
 if (HIDDEN && process.platform === 'darwin') app.setActivationPolicy('accessory');
 const NO_AUTORUN = process.env.UMP_NO_AUTORUN === '1';
 // A fresh run (scripts/fresh.mjs) labels itself and passes extra iphone.py flags (reuse the last iLEAPP run).
@@ -386,7 +389,7 @@ async function agentBlocked(p: AskProvider = store.state.ask.provider): Promise<
   return need && needText(need);
 }
 
-// Text Yourself (main yourself.ts): who there is to text and which you, a chat as it stood, and a reply. A reply is
+// Query a Past You (main yourself.ts): who there is to text and which you, a chat as it stood, and a reply. A reply is
 // written by your model (YOUR_MODEL, Codex for now), under the same conditions as an answer in Ask: AI on, its data
 // settings confirmed, and it able to answer.
 type YourselfOp = { op: string; version?: string; versions?: string[]; person?: YPerson; text?: string; topic?: string; exchanges?: number; id?: string; photo?: string; photos?: YPortrait[]; name?: string | null; people?: YPerson[] };
@@ -3091,6 +3094,8 @@ function wireIpc() {
     if (READONLY && !DEMO) for (const k of Object.keys(patch) as (keyof typeof patch)[]) if (k !== 'aiOn' && k !== 'aiAgreedAt') delete patch[k];
     const was = { ...store.state.settings };
     if ('agentsAtOnce' in patch) patch.agentsAtOnce = agentsAtOnce(patch); // 1 to 5
+    if ('explorePins' in patch) patch.explorePins = Array.isArray(patch.explorePins) ? [...new Set(patch.explorePins.filter((x) => typeof x === 'string'))].slice(0, 40) : [];
+    if ('introsSeen' in patch) patch.introsSeen = Array.isArray(patch.introsSeen) ? [...new Set(patch.introsSeen.filter((x) => typeof x === 'string'))].slice(0, 20) : [];
     store.update((s) => Object.assign(s.settings, patch));
     setupChanged(was, store.state.settings);
     if ('background' in patch || 'openAtLogin' in patch) syncLoginItem();
@@ -3148,6 +3153,11 @@ function wireIpc() {
   explore = exploreRunner(P, app.getAppPath(), path.join(app.getPath('userData'), 'explore-cache'),
     (key, data) => win?.webContents.send('explore-progress', { key, ...data }));
   maybeWarmExplore();
+  // A record's video, played in the window from its file on this Mac (explore.py media says which, if it's here).
+  serveMedia(async (rowid) => {
+    const m = await explore!('media', [String(rowid)]) as { file?: unknown };
+    return m && typeof m.file === 'string' ? m.file : null;
+  });
   // Where everything Explore is building stands, for a window that opens it while they're under way.
   ipcMain.handle('explore-status', () => explore?.status() ?? []);
   ipcMain.handle('explore-first', (_e, key: string) => explore?.first(String(key)));
@@ -3161,6 +3171,15 @@ function wireIpc() {
       return Promise.resolve({ ok: true });
     }
     if (a.op === 'stream-build' && READONLY) return Promise.resolve({ error: 'read-only' });
+    // A photo or video, shown in Photos (which fetches it from iCloud when only its preview is on this Mac).
+    if (a.op === 'open-in-photos') {
+      return explore!('media', [String(a.args?.[0] ?? '')]).then(async (m) => {
+        const id = m && typeof m === 'object' && typeof (m as { photos_id?: unknown }).photos_id === 'string' ? (m as { photos_id: string }).photos_id : null;
+        if (!id) return { error: 'It isn’t in Photos.' };
+        const err = await openInPhotos(id);
+        return err ? { error: err } : { ok: true };
+      });
+    }
     return explore!(a.op, a.args);
   });
   // Export Your Library (library_export.ts): what it would take, then one export at a time to where the save dialog says.
@@ -3200,6 +3219,10 @@ function wireIpc() {
     }
     return { error: `unknown ${a.op}` };
   });
+  // Share pictures (share.ts): an Explore page's picture out through the Share menu, the clipboard or a save dialog.
+  // It only reads, so read-only mode and the demo can share too.
+  const share = shareOps(() => win, P.corpus);
+  ipcMain.handle('share-image', (_e, a: ShareOp) => share(a));
   ipcMain.handle('icons', () => {
     try {
       return JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'data/service_icons.json'), 'utf8')) as Record<string, [string, string]>;

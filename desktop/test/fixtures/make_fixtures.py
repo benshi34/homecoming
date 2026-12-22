@@ -359,10 +359,11 @@ def explore_corpus(corpus):
     # Grace: "Grace H" in Messages (a few times a week since 2024), "Grace Hopper" on Instagram. She starts most
     # conversations; you start the rest.
     for i, day in enumerate(["2024-03-12", "2024-03-14", "2025-03-12", "2025-07-01", "2026-03-12", "2026-03-13"]):
+        # From the fourth day on, a word and an emoji you both use: "compilers", 🐛.
         add("imessage", kind="message", ts=f"{day}T17:00:00Z", author="Grace H", is_me=False, thread="g1", thread_name="Grace H",
-            text=f"hey! day {i}", meta={"group": False})
+            text=f"hey! day {i}" + (", compilers tonight? 🐛" if i >= 3 else ""), meta={"group": False})
         add("imessage", kind="message", ts=f"{day}T17:05:00Z", author="me", is_me=True, thread="g1", thread_name="Grace H",
-            text="hi Grace", meta={"group": False})
+            text="compilers sound good 🐛" if i >= 3 else "hi Grace", meta={"group": False})
     add("instagram", kind="message", ts="2024-01-02T10:00:00Z", author="me", is_me=True, thread="ig1",
         thread_name="Grace Hopper", participants=["Ada Lovelace", "Grace Hopper"], text="saw your post!")
     add("instagram", kind="message", ts="2024-01-02T10:10:00Z", author="Grace Hopper", is_me=False, thread="ig1",
@@ -448,6 +449,76 @@ def explore_corpus(corpus):
     add("x", kind="post", ts="2025-05-01T09:00:00Z", author="me", is_me=True, text="Shipped the engine")
     add("x", kind="post", ts="2025-05-01T10:00:00Z", author="me", is_me=True, text="RT @grace_h: Compilers are fun",
         meta={"retweet_of": "grace_h"})
+    for source, rows in sets.items():
+        with (norm / f"{source}.jsonl").open("w") as fh:
+            for r in rows:
+                fh.write(json.dumps(r) + "\n")
+    env = {**os.environ, "CORPUS_DIR": str(corpus)}
+    subprocess.run([sys.executable, str(REPO / "connectors" / "build_index.py")], check=True, env=env, capture_output=True)
+    return str(corpus)
+
+
+VIDEO_IN_ICLOUD, VIDEO_HERE, PHOTO_ID = ("A1111111-1111-4111-8111-111111111111", "B2222222-2222-4222-8222-222222222222",
+                                         "C3333333-3333-4333-8333-333333333333")
+LIVE_ID = "E5555555-5555-4555-8555-555555555555"
+
+
+def videos_faces_corpus(corpus, library):
+    """A corpus for videos and people's pictures, beside a made-up Photos library: on 9 September 2025, a video only in
+    iCloud (its preview here, and a Live Photo's moving part that isn't it), a video whose original is here, a photo, and
+    a Live Photo (its moving part here, in San Francisco); a message with a video attached. People: Grace (whose card has a photo, by her email), Alan (named in Photos, a
+    large face), Kay (named in Photos, a face too small to show), and Dorothy, in a group, named in Photos. Everyone is
+    made up. Returns the corpus folder."""
+    corpus, library = Path(corpus), Path(library)
+    norm = corpus / "normalized"
+    norm.mkdir(parents=True, exist_ok=True)
+    (corpus / "identity.json").write_text(json.dumps({"names": ["Ada Lovelace"], "emails": ["ada@example.com"], "usernames": [], "phones": []}))
+
+    def preview(uid, w=400, h=300):
+        f = library / "resources/derivatives" / uid[0] / f"{uid}_1_105_c.jpeg"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(png(w, h, (120, 160, 200)))  # sips reads it by what it is
+        return str(f)
+
+    # A real second of one color (test/fixtures/clip.mov, H.264), so the window can play it.
+    clip_bytes = (Path(__file__).parent / "clip.mov").read_bytes()
+    for uid, name in ((VIDEO_HERE, f"{VIDEO_HERE}.mov"), (VIDEO_IN_ICLOUD, f"{VIDEO_IN_ICLOUD}_3.mov"), (LIVE_ID, f"{LIVE_ID}_3.mov")):
+        f = library / "originals" / uid[0] / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(clip_bytes)
+    clip = corpus / "files" / "clip.mov"
+    clip.parent.mkdir(parents=True, exist_ok=True)
+    clip.write_bytes(clip_bytes)
+    sets = {"photos": [], "imessage": [], "phone_whatsapp": []}
+    n = iter(range(1, 10 ** 6))
+
+    def add(source, **f):
+        sets[source].append({"id": f.pop("id", None) or f"{source}-{next(n)}", "source": source, "kind": f.pop("kind", "record"), **f})
+
+    add("photos", id=VIDEO_IN_ICLOUD, kind="photo", ts="2025-09-09T15:00:00Z", is_me=True, title="IMG_0002.MOV", text="Video",
+        meta={"type": "video", "seconds": 12, "files": [preview(VIDEO_IN_ICLOUD)]})
+    add("photos", id=VIDEO_HERE, kind="photo", ts="2025-09-09T16:00:00Z", is_me=True, title="IMG_0003.MOV", text="Video",
+        meta={"type": "video", "seconds": 75, "files": [preview(VIDEO_HERE)]})
+    add("photos", id=PHOTO_ID, kind="photo", ts="2025-09-09T17:00:00Z", is_me=True, title="IMG_0004.HEIC", text="Photo",
+        meta={"type": "photo", "files": [preview(PHOTO_ID)]})
+    # As Photos records a Live Photo whose original is here: its file is the moving part (the still is the preview).
+    preview(LIVE_ID, 300, 400)
+    add("photos", id=LIVE_ID, kind="photo", ts="2025-09-09T19:00:00Z", is_me=True, title="IMG_0005.HEIC", text="Photo\nPlace: Mission District, San Francisco, California, United States",
+        meta={"type": "photo", "files": [str(library / "originals" / LIVE_ID[0] / f"{LIVE_ID}_3.mov")]})
+    # People in photos: Alan large and alone, Kay too small to make a picture of, Dorothy (who has no page) close.
+    for i, (who, face) in enumerate((("Alan Turing", {"x": 0.5, "y": 0.45, "size": 0.3}), ("Kay Smith", {"x": 0.5, "y": 0.5, "size": 0.03}),
+                                     ("Dorothy Vaughan", {"x": 0.4, "y": 0.4, "size": 0.2}))):
+        uid = f"D{i}000000-0000-4000-8000-000000000000"
+        add("photos", id=uid, kind="photo", ts=f"2025-08-0{i + 1}T12:00:00Z", is_me=True, title="IMG.HEIC", text=f"Photo\nPeople: {who}",
+            participants=[who], meta={"type": "photo", "face_count": 1, "faces": [{"name": who, **face}], "files": [preview(uid, 600, 800)]})
+    for who, thread in (("Grace Hopper", "iMessage;-;grace@example.com"), ("Alan Turing", "iMessage;-;+14155550123")):
+        for i in range(3):
+            add("imessage", kind="message", ts=f"2025-09-0{i + 1}T17:00:00Z", author=who, is_me=False, thread=thread, thread_name=who,
+                text="hi", meta={"group": False})
+    add("imessage", kind="message", ts="2025-09-09T18:00:00Z", author="Grace Hopper", is_me=False, thread="iMessage;-;grace@example.com",
+        thread_name="Grace Hopper", text="look at this", meta={"group": False, "files": [str(clip)]})
+    add("phone_whatsapp", kind="message", ts="2025-09-02T10:00:00Z", author="Kay Smith", is_me=False, thread="442079460958@s.whatsapp.net",
+        thread_name="Kay Smith", text="hello")
     for source, rows in sets.items():
         with (norm / f"{source}.jsonl").open("w") as fh:
             for r in rows:
@@ -580,6 +651,85 @@ def media_corpus(corpus):
         end = f"2025-03-{day + 1:02d}T07:00:00Z" if not late else f"2025-03-{day + 1:02d}T09:00:00Z"
         add("health", kind="sleep", ts=start, ts_end=end, title="Sleep", text="Slept", meta={"asleep_min": 420 if not late else 470, "tz": "UTC"})
     add("health", kind="sleep", ts="2025-03-10T14:00:00Z", ts_end="2025-03-10T14:40:00Z", title="Nap", text="Slept", meta={"asleep_min": 40, "tz": "UTC"})
+    for source, rows in sets.items():
+        with (norm / f"{source}.jsonl").open("w") as fh:
+            for r in rows:
+                fh.write(json.dumps(r) + "\n")
+    env = {**os.environ, "CORPUS_DIR": str(corpus)}
+    subprocess.run([sys.executable, str(REPO / "connectors" / "build_index.py")], check=True, env=env, capture_output=True)
+    return str(corpus)
+
+
+def making_corpus(corpus):
+    """A corpus for Explore's Curiosity and What You Made (times UTC; tests run with UMP_TZ=UTC). Searches in 2024
+    (knitting) and 2025 (Tokyo, before a trip there in March), with one evening's rabbit hole about a sourdough
+    starter, questions of each kind, one search Chrome named by its tab ("... - Google Search") a minute after
+    Google's, and a bakery looked up in Maps by its address, twice. Commits to two projects, one of them also in a second
+    folder (the same commits); notes, a Notion page and a document of different lengths; AI conversations in ChatGPT
+    and Codex. Everything is made up."""
+    corpus = Path(corpus)
+    norm = corpus / "normalized"
+    norm.mkdir(parents=True, exist_ok=True)
+    (corpus / "identity.json").write_text(json.dumps({"names": ["Ada Lovelace"], "emails": ["ada@example.com"], "usernames": [], "phones": []}))
+    n = iter(range(1, 10 ** 6))
+    sets = collections.defaultdict(list)
+
+    def add(source, **f):
+        sets[source].append({"id": f"{source}-{next(n)}", "source": source, "kind": f.pop("kind", "record"), "author": "me", "is_me": True, **f})
+
+    def search(ts, q, source="google_activity"):
+        add(source, kind="search", ts=ts, title=q, text=q, meta={"product": "Search"} if source == "google_activity" else {})
+
+    # 2024: knitting, a few months running.
+    for i, q in enumerate(["knitting patterns", "knitting patterns scarf", "knitting needles size", "chunky knitting yarn", "knitting a hat",
+                           "how to cast on knitting", "knitting stitch markers", "knitting patterns socks"] * 3):
+        search(f"2024-{i % 8 + 2:02d}-{i % 27 + 1:02d}T19:00:00Z", q)
+    # 2025: Tokyo in the weeks before the trip, questions, the weather again and again.
+    for i, q in enumerate(["tokyo ramen", "tokyo hotels", "tokyo subway map", "is the tokyo jr pass worth it", "tokyo cherry blossoms", "tokyo in march",
+                           "tokyo day trips", "tokyo food markets"]):
+        search(f"2025-03-{i + 1:02d}T12:00:00Z", q)
+    for i, q in enumerate(["how do tides work", "how to fold a paper crane", "what is a leap second", "what time is sunset", "why is the sky blue",
+                           "why do cats purr", "where is the nearest bakery", "who invented the loom", "when does spring start", "is it going to rain",
+                           "can dogs eat rice", "which tea has the most caffeine"]):
+        search(f"2025-{i % 9 + 1:02d}-15T1{i % 10}:30:00Z", q)
+    for m in range(1, 9):
+        search(f"2025-{m:02d}-02T08:00:00Z", "weather")
+    for i in range(10):
+        search(f"2025-0{i % 9 + 1}-20T10:00:00Z", f"loom parts {i}")
+    # One evening down a rabbit hole: each search within minutes of the last, all about the starter.
+    for ts, q in (("21:00", "sourdough starter"), ("21:04", "sourdough starter feeding schedule"), ("21:09", "why is my sourdough starter flat"),
+                  ("21:15", "sourdough starter rye flour"), ("21:22", "sourdough starter in the fridge")):
+        search(f"2025-04-12T{ts}:00Z", q)
+    # Chrome's tab title for a search Google also kept, and a place looked up in Maps.
+    search("2025-05-05T09:00:00Z", "paper cranes")
+    search("2025-05-05T09:00:20Z", "paper cranes - Google Search", source="browser_history")
+    search("2025-05-06T09:00:00Z", "Corner+Bakery/@40.35,-74.66,17z", source="browser_history")
+    search("2025-05-07T09:00:00Z", "Corner+Bakery/@40.3512,-74.6598,15z", source="browser_history")
+    # Home in Princeton, then Tokyo for three days: a trip.
+    for d in ("2025-01-05", "2025-01-20", "2025-02-11", "2025-03-01", "2025-04-02", "2025-04-20"):
+        add("photos", kind="photo", ts=f"{d}T15:00:00Z", title="Princeton", text="Photo\nPlace: Princeton, New Jersey, United States", meta={"lat": 40.35, "lon": -74.66})
+    for d in ("2025-03-20", "2025-03-21", "2025-03-22"):
+        add("photos", kind="photo", ts=f"{d}T03:00:00Z", title="Shinjuku", text="Photo\nPlace: Shinjuku, Tokyo, Japan", meta={"lat": 35.69, "lon": 139.70, "timezone": "Asia/Tokyo"})
+    # Code: the engine since 2024 (also checked out in a second folder: the same commits), the loom in 2025.
+    remote = "git@example.com:ada/engine.git"
+    for i, d in enumerate(("2024-06-03", "2024-06-04", "2024-11-12", "2025-02-10", "2025-02-11", "2025-02-12")):
+        for folder in ("/code/engine", "/code/engine-copy"):
+            add("git_commits", kind="commit", ts=f"{d}T20:00:00Z", thread=folder, thread_name=folder.rsplit("/", 1)[1], title=f"Engine change {i}",
+                meta={"repo": folder, "remote": remote})
+    for i, d in enumerate(("2025-07-01", "2025-07-02", "2025-07-03", "2025-08-15")):
+        add("git_commits", kind="commit", ts=f"{d}T21:00:00Z", thread="/code/loom", thread_name="loom", title=f"Loom change {i}", meta={"repo": "/code/loom"})
+    # Writing: a long essay, a short list, a Notion page, a document.
+    add("apple_notes", kind="note", ts="2025-03-10T08:00:00Z", title="Packing list", text="passport charger socks")
+    add("apple_notes", kind="note", ts="2025-06-01T08:00:00Z", title="On weaving", text=" ".join(["warp and weft"] * 400))
+    add("notion", kind="note", ts="2025-06-02T08:00:00Z", title="Loom plans", text=" ".join(["shuttle"] * 120))
+    add("documents", kind="document", ts="2025-09-09T08:00:00Z", title="Engine notes.docx", text=" ".join(["gears"] * 60))
+    add("apple_notes", kind="note", ts="2024-04-04T08:00:00Z", title="Yarn to buy", text="wool")
+    # AI: two ChatGPT conversations and one in Codex (several turns each, one conversation apiece).
+    for conv, ts in (("c1", "2025-05-01T10:00:00Z"), ("c2", "2025-05-03T10:00:00Z")):
+        for t in range(3):
+            add("chatgpt", kind="ai_turn", ts=ts.replace("10:00", f"10:0{t}"), thread=conv, thread_name="Looms", text=f"question {t}")
+    for t in range(3):
+        add("ai_coding", kind="ai_turn", ts=f"2025-07-01T1{t}:00:00Z", thread="s1", thread_name="", text=f"fix the loom {t}", meta={"tool": "codex"})
     for source, rows in sets.items():
         with (norm / f"{source}.jsonl").open("w") as fh:
             for r in rows:
@@ -822,6 +972,13 @@ if __name__ == "__main__":
         print(json.dumps({"corpus": cited_corpus(target)}))
     elif cmd == "media-corpus":
         print(media_corpus(target))
+    elif cmd == "videos-faces-corpus":  # videos-faces-corpus CORPUS HOME: the library in HOME's Pictures, Grace's card in HOME
+        home_dir = Path(sys.argv[3])
+        out = videos_faces_corpus(target, home_dir / "Pictures" / "Test.photoslibrary")
+        contact_photos(home_dir, cards=[("Grace Hopper", ["grace@example.com"], png(300, 200, (214, 120, 60)))])
+        print(json.dumps({"corpus": out, "library": str(home_dir / "Pictures" / "Test.photoslibrary")}))
+    elif cmd == "making-corpus":
+        print(making_corpus(target))
     elif cmd == "explore-corpus":
         print(json.dumps({"corpus": explore_corpus(target)}))
     elif cmd == "inserts-corpus":

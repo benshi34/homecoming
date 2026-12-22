@@ -39,6 +39,9 @@ const G: Record<string, ReactNode> = {
   music: <><path d="M9 17.5V6.5l10-2.5v11" /><circle cx="6.5" cy="17.5" r="2.5" /><circle cx="16.5" cy="15" r="2.5" /></>,
   envelope: <><rect x="3.5" y="5.5" width="17" height="13" rx="2.2" /><path d="m4 7 8 6 8-6" /></>,
   pin: <><path d="M12 20.5s6-5.6 6-10.5a6 6 0 0 0-12 0c0 4.9 6 10.5 6 10.5Z" /><circle cx="12" cy="10" r="2.2" /></>,
+  // a pushpin, leaning (pinned to the top), and filled in while it's pinned
+  pushpin: <g transform="rotate(45 12 12)"><path d="M8.6 3.5h6.8" /><path d="M10.2 3.5v5.4l-2.9 3.8h9.4l-2.9-3.8V3.5" /><path d="M12 12.7v7.8" /></g>,
+  pushpinFill: <g transform="rotate(45 12 12)"><path d="M8.6 3.5h6.8" /><path d="M10.2 3.5v5.4l-2.9 3.8h9.4l-2.9-3.8V3.5" fill="currentColor" /><path d="M12 12.7v7.8" /></g>,
   sync: <><path d="M19 12a7 7 0 0 1-12.3 4.6M5 12a7 7 0 0 1 12.3-4.6" /><path d="M17.5 3.8v3.8h-3.8M6.5 20.2v-3.8h3.8" /></>,
   card: <><rect x="3.5" y="5.5" width="17" height="13" rx="2.2" /><circle cx="9" cy="11" r="2" /><path d="M6 15.8c.6-1.6 1.7-2.4 3-2.4s2.4.8 3 2.4M14.5 10h3M14.5 13h3" /></>,
   hash: <><path d="M9.5 4 8 20M16 4l-1.5 16M4.5 9h15M4 15h15" /></>,
@@ -49,6 +52,9 @@ const G: Record<string, ReactNode> = {
   bell: <><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5Z" /><path d="M10 20.5a2.2 2.2 0 0 0 4 0" /></>,
   arrows: <><path d="M19 12a7 7 0 0 1-12.3 4.6M5 12a7 7 0 0 1 12.3-4.6" /><path d="M17.5 3.8v3.8h-3.8M6.5 20.2v-3.8h3.8" /></>,
   check: <><path d="m5 12.5 4.5 4.5L19 7.5" /></>,
+  share: <><path d="M8.5 9.5H7a1.5 1.5 0 0 0-1.5 1.5v7.5A1.5 1.5 0 0 0 7 20h10a1.5 1.5 0 0 0 1.5-1.5V11A1.5 1.5 0 0 0 17 9.5h-1.5" /><path d="M12 14V3.8M8.8 6.8 12 3.6l3.2 3.2" /></>,
+  copy: <><rect x="8.5" y="8.5" width="11" height="11" rx="2" /><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5" /></>,
+  download: <><path d="M12 4v10.5M8 10.8l4 4 4-4" /><path d="M5 15.5V18a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 18v-2.5" /></>,
   plus: <><path d="M12 5v14M5 12h14" /></>,
   xmark: <><path d="M7 7l10 10M17 7 7 17" /></>,
   search: <><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.4-4.4" /></>,
@@ -72,6 +78,8 @@ const G: Record<string, ReactNode> = {
   reload: <><path d="M19 12a7 7 0 1 1-2.2-5.1M19 4.5V9h-4.5" /></>,
   external: <><path d="M13.5 5H19v5.5M19 5l-8 8M17 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 4 18.5v-10A1.5 1.5 0 0 1 5.5 7H10" /></>,
   info: <><circle cx="12" cy="12" r="8.5" /><path d="M12 11v5.5M12 7.8h.01" /></>,
+  // Photos' Live Photo mark: a dotted ring, a ring, a dot.
+  live: <><circle cx="12" cy="12" r="9" strokeDasharray="0.1 2.6" strokeWidth={2} /><circle cx="12" cy="12" r="5.4" /><circle cx="12" cy="12" r="2.1" fill="currentColor" stroke="none" /></>,
   warning: <><path d="M12 4.5 20.5 19h-17Z" /><path d="M12 10v4M12 16.8h.01" /></>,
   sidebar: <><rect x="3.5" y="5" width="17" height="14" rx="2.5" /><path d="M9.5 5v14" /></>,
   shield: <><path d="M12 3.5 19 6v5.5c0 4.2-3 7.6-7 9-4-1.4-7-4.8-7-9V6Z" /><path d="m9 12 2.2 2.2L15.5 10" /></>,
@@ -132,6 +140,17 @@ function useBrands(): Record<string, [string, string]> | null {
 }
 
 const LETTER_COLORS = ['blue', 'purple', 'pink', 'red', 'orange', 'green', 'teal', 'indigo', 'brown', 'graphite'];
+
+// Whether an app's icon is a picture (a brand's logo, or one of the app's own glyphs) rather than its first letter: for a
+// row of logos to leave out the letters when it has enough of the rest.
+export function useHasLogo(): (id: string) => boolean {
+  const logos = useBrands();
+  return (id) => {
+    const src = BY_ID[id];
+    const key = src?.custom ? (src.slug ?? id) : id.replace(/^(found|dir|sender):/, '');
+    return !!logos?.[key] || (!src?.custom && !/^(found|dir|sender):/.test(id) && !!SOURCES[id]);
+  };
+}
 
 // A source's icon. Services (built-in web accounts, added ones, ones found in your data or listed in the directory:
 // ids "svc_...", "found:<slug>", "dir:<slug>", "sender:<domain>") show their brand's logo when there is one, else

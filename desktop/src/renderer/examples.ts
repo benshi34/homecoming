@@ -1,13 +1,18 @@
 // Made-up data for the welcome page's tour: one invented person's people, places, trips, rhythms, firsts and year,
-// in the shapes py/explore.py returns, so the tour can show the real Explore pages. Every name is invented and every
-// "photo" is a drawn gradient (no rowid here is ever looked up). Dates are relative to today, like real data would be.
+// in the shapes py/explore.py returns, so the tour can show the real Explore pages. Every name is invented, and every
+// photo is a public one of the place it's said to be from (no rowid here is ever looked up). Dates are relative to today,
+// like real data would be.
 
 import type {
   Curiosity, EmbedData, FirstItem, FirstKind, GroupChat, GroupChats, JourneyPlace, Journeys, Leg, Listening, Made, MadeKind, Movement, OnThisDay, People, Person, PersonDetail,
-  Places, Rhythm, Rhythms, Stream, StreamEvent, Trip, Watching, YearStory, AdHow, Advertiser, Decided, TheyKnow, Told,
+  Places, Rhythm, Rhythms, Stream, StreamEvent, Trip, Watching, YearStory, AdHow, Advertiser, Decided, TheyKnow, Told, PassportStamp, HomeBase,
 } from '../shared/explore.ts';
 import { count } from '../shared/format.ts';
 import type { ExampleSet } from './explore.tsx';
+import KITCHEN from './demo_photos/kitchen.jpg';
+import SKYLINE from './demo_photos/skyline.jpg';
+import BEACH from './demo_photos/beach.jpg';
+import BIKE from './demo_photos/bike.jpg';
 
 // A small seeded random, so the examples are the same every time.
 let seed = 20251012;
@@ -20,6 +25,47 @@ const rand = () => {
 const int = (lo: number, hi: number) => Math.floor(lo + rand() * (hi - lo + 1));
 let nextRow = 100_000;
 const row = () => nextRow++;
+
+// Photos are real and public (CC0: demo_photos/README.md), each of the city it was said to be taken in: a made-up photo's
+// rowid is tagged with its city as it's made, and one without a city is everyday life at home. They sit beside the page
+// (build.mjs copies demo_photos/explore to dist) rather than in the bundle, and the Ask demo's lakefront three join Chicago's.
+const PICS: Record<string, string[]> = Object.fromEntries(Object.entries({
+  Chicago: ['chicago-river', 'chicago-l-train', 'chicago-street', 'chicago-loop'],
+  Denver: ['denver-mountains', 'denver-downtown'],
+  Kyoto: ['kyoto-shrine', 'fushimi-inari', 'kyoto-gates', 'byodoin', 'kyoto-canal-night', 'kyoto-street-night'],
+  Lisbon: ['lisbon-hill', 'lisbon-shop', 'lisbon-mural'],
+  London: ['london-thames-night', 'london-thames'],
+  'Mexico City': ['mexico-city-street', 'mexico-city-courtyard', 'bellas-artes'],
+  'New York': ['new-york-skyline', 'new-york-night', 'brooklyn-bridge', 'brooklyn-bridge-walk'],
+  Oaxaca: ['oaxaca-lane', 'oaxaca-aqueduct', 'oaxaca-market', 'oaxaca-market-hall'],
+  Paris: ['paris-cafe', 'paris-night'],
+  Porto: ['porto-ribeira', 'porto-river'],
+  Seattle: ['seattle-waterfront', 'seattle-skyline'],
+  'San Francisco': ['golden-gate-bay', 'pelican', 'golden-gate', 'golden-gate-hill', 'painted-ladies', 'painted-ladies-skyline'],
+  Tokyo: ['shibuya', 'shibuya-night', 'tokyo-night'],
+  Vancouver: ['vancouver-river', 'vancouver-forest'],
+  everyday: ['latte-hand', 'latte-cup', 'latte-art', 'climbing-wall', 'climbing-gym', 'rice-bowl', 'ramen', 'ramen-egg', 'hike', 'sunset-boats'],
+}).map(([k, names]) => [k, names.map((n) => `demo_photos/explore/${n}.jpg`)]));
+PICS.Chicago.push(SKYLINE, BEACH, BIKE);
+PICS.home = [...PICS.everyday, ...PICS.Chicago];
+// A tagged photo is its city's next one, so a city's photos come round in turn however its rowids fall.
+const shotIn = new Map<number, string>();
+const nextIn = new Map<string, number>();
+// The rowids, each tagged with a city in turn.
+const taken = (places: string[], rowids: number[]) => {
+  rowids.forEach((r, i) => {
+    const place = places[i % places.length], pool = PICS[place] ?? PICS.home, k = nextIn.get(place) ?? 0;
+    nextIn.set(place, k + 1);
+    shotIn.set(r, pool[k % pool.length]);
+  });
+  return rowids;
+};
+const rowIn = (place: string) => taken([place], [row()])[0];
+// A few photos for a hover card, from these places in turn: as many as there are pictures to go round, up to three.
+const shotsIn = (...places: string[]) => taken(places, Array.from({ length: Math.min(3, places.reduce((a, p) => a + (PICS[p] ?? PICS.home).length, 0)) }, row));
+function thumb(rowid: number): string {
+  return shotIn.get(rowid) ?? PICS.home[rowid % PICS.home.length];
+}
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const TODAY = new Date();
 const THIS_YEAR = TODAY.getFullYear();
@@ -108,7 +154,18 @@ const PERSON: PersonDetail = {
   call_count: 64, photos: Array.from({ length: 18 }, row), photo_count: 142,
   busiest_days: Array.from({ length: 5 }, (_, i) => ({ date: `${STORY_YEAR}-0${8 - i}-0${i + 1}`, messages: 240 - i * 31, rowid: row() })),
   first: row(), last: row(),
+  story: {}, photo_months: {}, longest_call: null,
+  words: ['boulder', 'ramen', 'tonight', 'lisbon', 'playlist', 'crimp', 'sunset', 'brunch'].map((word, i) => ({ word, mine: 120 - i * 13 + (i % 3) * 9, theirs: 104 - i * 10 + (i % 2) * 14, rowid: 0 })),
+  emoji: ['😂', '🧗', '🍜', '❤️', '🔥'].map((emoji, i) => ({ emoji, mine: 220 - i * 37, theirs: 180 - i * 25 + (i % 2) * 30 })),
 };
+// The story of you two and the words you both use, from what's above: no more random draws, so the rest stays as it was.
+Object.entries(months).forEach(([m, a], i) => {
+  const n = a.imessage + a.instagram, mine = Math.round(n * (0.42 + ((i * 7) % 11) / 100));
+  PERSON.story[m] = [mine, n - mine, PERSON.first!];
+  if (i % 3 === 1) PERSON.photo_months[m] = 2 + ((i * 5) % 9);
+});
+PERSON.words.forEach((w) => { w.rowid = PERSON.first!; });
+PERSON.longest_call = { ...PERSON.calls[2], minutes: 134 };
 
 // ---------------------------------------------------------------- places, trips and journeys
 
@@ -137,7 +194,7 @@ const ROUTE: [string, string][] = [
 ];
 const LEGS: Leg[] = ROUTE.slice(1).map(([to, arrived], i) => {
   const from = place(ROUTE[i][0]), dest = place(to), d = km(from, dest);
-  return { from, to: dest, left: arrived, arrived, km: d, flew: d > 600, from_rowid: row(), to_rowid: row() };
+  return { from, to: dest, left: arrived, arrived, km: d, flew: d > 600, from_rowid: rowIn(ROUTE[i][0]), to_rowid: rowIn(to) };
 }).reverse();
 const byYear: Journeys['by_year'] = {};
 for (const l of LEGS) {
@@ -150,13 +207,14 @@ for (const l of LEGS) {
 }
 const firstVisit = new Map<string, string>();
 for (const [c, d] of ROUTE) if (!firstVisit.has(CITY[c][2])) firstVisit.set(CITY[c][2], d);
+const citiesOf = (country: string) => [...new Set(ROUTE.map(([c]) => c).filter((c) => CITY[c][2] === country))];
 const JOURNEYS: Journeys = {
   legs: LEGS, km: LEGS.reduce((a, l) => a + l.km, 0), flights: LEGS.filter((l) => l.flew).length,
   km_flown: LEGS.filter((l) => l.flew).reduce((a, l) => a + l.km, 0), longest: LEGS.reduce((a, l) => (l.km > a.km ? l : a)),
   by_year: byYear,
-  countries: [...firstVisit].map(([country, date]) => ({ country, date, rowid: row() })),
+  countries: [...firstVisit].map(([country, date]) => ({ country, date, rowid: rowIn(ROUTE.find(([c]) => CITY[c][2] === country)![0]), sample: shotsIn(...citiesOf(country)) })),
   cities: [['San Francisco', 1210], ['Chicago', 440], ['Lisbon', 6], ['Tokyo', 6], ['Mexico City', 5], ['Seattle', 7], ['London', 6], ['Kyoto', 5], ['Porto', 5], ['New York', 8]]
-    .sort((a, b) => (b[1] as number) - (a[1] as number)).map(([c, days]) => ({ place: c as string, country: CITY[c as string][2], days: days as number, rowid: row() })),
+    .sort((a, b) => (b[1] as number) - (a[1] as number)).map(([c, days]) => ({ place: c as string, country: CITY[c as string][2], days: days as number, rowid: rowIn(c as string), sample: shotsIn(c as string) })),
   points: 8412, first: ROUTE[0][1],
 };
 
@@ -164,9 +222,20 @@ const photos = (n: number) => Array.from({ length: n }, row);
 function trip(id: string, cities: string[], start: string, days: number, n: number, with_: string[]): Trip {
   const end = iso(new Date(new Date(`${start}T12:00:00`).getTime() + (days - 1) * 864e5));
   const p = place(cities[0]);
+  // Day by day: the first city, then the next, two or three stops a day around town, the photos shared out.
+  const route = Array.from({ length: days }, (_, d) => {
+    const c = cities[Math.min(cities.length - 1, Math.floor((d * cities.length) / days))];
+    const date = iso(new Date(new Date(`${start}T12:00:00`).getTime() + d * 864e5));
+    return Array.from({ length: int(1, 3) }, () => ({ date, lat: CITY[c][0] + (rand() - 0.5) * 0.08, lon: CITY[c][1] + (rand() - 0.5) * 0.1, place: c, photos: 0, rowid: 0 }));
+  }).flat();
+  route.forEach((s, i) => { s.photos = Math.floor(n / route.length) + (i < n % route.length ? 1 : 0); });
+  const ids = photos(n);
+  let at = 0;
+  for (const s of route) { s.rowid = ids[at]; taken([s.place], ids.slice(at, at + s.photos)); at += s.photos; }
   return {
     id, start, end, days, photos: n, places: cities, countries: [...new Set(cities.map((c) => CITY[c][2]))], farthest_km: km(place('San Francisco'), p),
-    lat: p.lat, lon: p.lon, sample: photos(8), people: with_.map((name) => ({ key: keyOf(name), name, messages: int(20, 140) })), money: int(400, 2600),
+    lat: p.lat, lon: p.lon, sample: taken(cities, photos(8)), photo_ids: ids, route, home: { lat: CITY['San Francisco'][0], lon: CITY['San Francisco'][1], place: 'San Francisco' },
+    people: with_.map((name) => ({ key: keyOf(name), name, messages: int(20, 140) })), money: int(400, 2600),
   };
 }
 const TRIPS: Trip[] = [
@@ -180,11 +249,26 @@ const TRIPS: Trip[] = [
 const POINTS: Places['points'] = Object.keys(CITY).map((c) => {
   const [lat, lon] = CITY[c];
   const home = c === 'San Francisco' || c === 'Chicago';
-  return { lat, lon, photos: home ? int(1800, 3400) : int(40, 400), days: home ? int(300, 1200) : int(3, 12), place: c, first: ROUTE.find((r) => r[0] === c)?.[1] ?? y(3, '01-01'), last: y(0, '02-18'), rowid: row() };
+  const first = ROUTE.find((r) => r[0] === c)?.[1] ?? y(3, '01-01'), photos = home ? int(1800, 3400) : int(40, 400);
+  // A home's photos spread over its years; a trip's in the year you went.
+  const ys = home ? YEARS.filter((yy) => yy >= first.slice(0, 4) && (c === 'Chicago' || yy < String(THIS_YEAR))) : [first.slice(0, 4)];
+  const years = Object.fromEntries(ys.map((yy, i) => [yy, Math.floor(photos / ys.length) + (i < photos % ys.length ? 1 : 0)]));
+  return { lat, lon, photos, days: home ? int(300, 1200) : int(3, 12), place: c, first, last: home ? y(0, '02-18') : first, rowid: rowIn(c), years, sample: shotsIn(c) };
 });
 const countries: Record<string, number> = {};
 for (const p of POINTS) countries[CITY[p.place!][2]] = (countries[CITY[p.place!][2]] ?? 0) + p.photos;
-const PLACES: Places = { points: POINTS, trips: TRIPS, photos_with_place: POINTS.reduce((a, p) => a + p.photos, 0), countries, places: 212, first: ROUTE[0][1], last: y(0, '02-18') };
+const PASSPORT: PassportStamp[] = [...firstVisit].map(([country, first]) => {
+  const ps = POINTS.filter((p) => CITY[p.place!][2] === country);
+  return { country, first, last: ps.map((p) => p.last).sort().pop() ?? first, photos: ps.reduce((a, p) => a + p.photos, 0), days: ps.reduce((a, p) => a + p.days, 0),
+    places: ps.map((p) => p.place!).slice(0, 3), years: [...new Set(ps.flatMap((p) => Object.keys(p.years ?? {})))].sort(), trips: TRIPS.filter((t) => t.countries.includes(country)).length, rowid: rowIn(ps[0]?.place ?? 'home'),
+    sample: shotsIn(...(ps.length ? ps.map((p) => p.place!) : ['home'])) };
+});
+const HOMES: HomeBase[] = [
+  { place: 'San Francisco', country: 'United States', lat: CITY['San Francisco'][0], lon: CITY['San Francisco'][1], from: ROUTE[0][1], to: y(1, '07-30'), photos: 9200, days: 1460, rowid: rowIn('San Francisco'), sample: shotsIn('San Francisco') },
+  { place: 'Chicago', country: 'United States', lat: CITY.Chicago[0], lon: CITY.Chicago[1], from: y(1, '08-01'), to: y(0, '02-18'), photos: 1400, days: 180, rowid: rowIn('Chicago'), sample: shotsIn('Chicago') },
+];
+const PLACES: Places = { points: POINTS, trips: TRIPS, photos_with_place: POINTS.reduce((a, p) => a + p.photos, 0), countries, places: 212, first: ROUTE[0][1], last: y(0, '02-18'),
+  passport: PASSPORT, homes: HOMES };
 
 // ---------------------------------------------------------------- rhythms
 
@@ -241,6 +325,15 @@ const MADE: Made = {
   days: madeDays, totals: madeTotals,
   busiest: { code: { count: 41, date: y(1, '11-02'), rowid: row() }, writing: { count: 6, date: y(1, '03-09'), rowid: row() } },
   streak: { days: 23, start: iso(new Date(TODAY.getTime() - 25 * 864e5)), end: iso(new Date(TODAY.getTime() - 3 * 864e5)) },
+  // What it was made in: three projects, a few notes and documents, AI conversations by app.
+  projects: ([['trail-map', 412, 2], ['recipe-box', 188, 1], ['dotfiles', 96, 3]] as const).map(([name, commits, since]) => {
+    const ms = YEARS.filter((yy) => Number(yy) >= THIS_YEAR - since).flatMap((yy) => Array.from({ length: 12 }, (_, m) => `${yy}-${String(m + 1).padStart(2, '0')}`))
+      .filter((m) => m <= iso(TODAY).slice(0, 7));
+    return { name, commits, first: `${ms[0]}-04T10:00:00Z`, last: `${iso(TODAY)}T18:20:00Z`, rowid: row(), months: Object.fromEntries(ms.map((m) => [m, Math.round(commits / ms.length)])) };
+  }),
+  writing: ([['Half marathon plan', 620, 'Notes'], ['Lisbon packing list', 140, 'Notes'], ['Reading list', 380, 'Notion'], ['Climbing goals', 210, 'Notes'], ['Cover letter', 540, 'Documents']] as const)
+    .map(([title, words, from], i) => ({ title, words, ts: `${y(i % 2, '03-1' + i)}T20:00:00Z`, rowid: row(), from })),
+  ai: { [String(THIS_YEAR - 1)]: { ChatGPT: 164, Claude: 58 }, [String(THIS_YEAR)]: { ChatGPT: 92, Claude: 214 } },
 };
 
 // ---------------------------------------------------------------- group chats
@@ -249,7 +342,7 @@ function group(name: string, app: string, source: string, members: string[], mes
   const ms: Record<string, number> = {};
   for (const yy of YEARS.filter((x) => Number(x) >= THIS_YEAR - since)) for (let m = 1; m <= 12; m++) ms[`${yy}-${String(m).padStart(2, '0')}`] = int(5, 90);
   const share = members.map((m, i) => ({ name: m, messages: Math.round((messages / (i + 1.6)) * 0.9) }));
-  return {
+  const g: GroupChat = {
     key: keyOf(name), source, app, name, named, messages, mine: Math.round(messages * 0.22), member_count: members.length + 1,
     members: [{ name: 'You', messages: Math.round(messages * 0.22) }, ...share],
     first: { ts: `${THIS_YEAR - since}-02-11T18:00:00Z`, rowid: row() }, last: { ts: `${iso(TODAY)}T20:00:00Z`, rowid: row() },
@@ -261,7 +354,12 @@ function group(name: string, app: string, source: string, members: string[], mes
       { title: 'Night owl', glyph: 'clock', name: members[members.length - 1], value: '41% after 11 pm' },
       { title: 'Fastest reply', glyph: 'sparkle', name: members[1] ?? members[0], value: 'under a minute' },
     ],
+    liveliest: [],
   };
+  // Its liveliest days, from its busiest (no more random draws, so the rest stays as it was).
+  g.liveliest = [[1, '08-01', 1], [1, '06-14', 0.82], [2, '12-31', 0.71], [1, '03-02', 0.62], [0, '01-20', 0.55]]
+    .filter(([back]) => (back as number) <= since).map(([back, md, k]) => ({ date: y(back as number, md as string), messages: Math.round(g.busiest.messages * (k as number)), rowid: g.busiest.rowid }));
+  return g;
 }
 const GROUP_LIST: GroupChat[] = [
   group('Climbing crew', 'Messages', 'imessage', ['Grace Kim', 'Noah Bennett', 'Maya Chen', 'Marcus Lee'], 6210, 3, ['send', 'tonight', 'gym', 'beta', 'project'], ['🧗', '🔥', '😂', '💪']),
@@ -278,6 +376,8 @@ const GROUPS: GroupChats = { groups: GROUP_LIST, messages: GROUP_LIST.reduce((a,
 
 const top = (yy: string, n: number) => circle[yy].slice(0, n);
 const storyLegs = LEGS.filter((l) => l.arrived.startsWith(STORY_YEAR));
+// Where the story's year was spent, month by month: San Francisco, the spring trips, the move to Chicago, New York at Christmas.
+const MONTH_IN = ['San Francisco', 'San Francisco', 'Tokyo', 'Kyoto', 'Lisbon', 'San Francisco', 'San Francisco', 'Chicago', 'Chicago', 'Chicago', 'Chicago', 'New York'];
 const YEAR: YearStory = {
   year: STORY_YEAR, years: YEARS.slice(-3, -1), so_far: false, through: null,
   counts: { messages: 58_087, 'songs played': 9_412, 'searches': 6_208 },
@@ -287,12 +387,12 @@ const YEAR: YearStory = {
   trips: TRIPS.filter((t) => t.start.startsWith(STORY_YEAR)).map((t) => ({ id: t.id, start: t.start, end: t.end, days: t.days, places: t.places, countries: t.countries, sample: t.sample })),
   trip_count: 6,
   travel: { km: storyLegs.reduce((a, l) => a + l.km, 0), flights: storyLegs.filter((l) => l.flew).length, countries: ['United States', 'Japan', 'Portugal'], new_countries: ['Japan', 'Portugal'], legs: storyLegs },
-  photos: { count: 3_412, months: Array.from({ length: 12 }, (_, m) => ({ month: `${STORY_YEAR}-${String(m + 1).padStart(2, '0')}`, rowid: row(), count: int(120, 520) })) },
+  photos: { count: 3_412, months: Array.from({ length: 12 }, (_, m) => ({ month: `${STORY_YEAR}-${String(m + 1).padStart(2, '0')}`, rowid: rowIn(MONTH_IN[m]), count: int(120, 520) })) },
   made: { days: 212, totals: { code: 1_840, writing: 96, posts: 41, ai: 230 }, streak: { days: 23, start: `${STORY_YEAR}-10-02`, end: `${STORY_YEAR}-10-24` } },
   rhythm: { peak_hour: 21, bedtime: 25.1 },
   steps: { total: 3_120_400, days: 312, average: 10_001, best: { date: `${STORY_YEAR}-05-19`, steps: 31_240 } },
   firsts: { count: 38, highlights: FIRSTS_LIST.filter((f) => f.ts.startsWith(STORY_YEAR)).slice(0, 6) },
-  busiest: { date: `${STORY_YEAR}-08-01`, count: 412, kinds: { messages: 380, photos: 32 }, photo: row() },
+  busiest: { date: `${STORY_YEAR}-08-01`, count: 412, kinds: { messages: 380, photos: 32 }, photo: rowIn('Chicago') },
 };
 
 const md = `${String(TODAY.getMonth() + 1).padStart(2, '0')}-${String(TODAY.getDate()).padStart(2, '0')}`;
@@ -300,29 +400,13 @@ const OTD: OnThisDay = {
   date: md, label: TODAY.toLocaleDateString(undefined, { month: 'long', day: 'numeric' }),
   years: [1, 3, 5].map((ago) => ({
     year: THIS_YEAR - ago, date: `${THIS_YEAR - ago}-${md}`, ago,
-    photos: { count: int(6, 40), sample: photos(8), places: [['Chicago', 'Lisbon', 'Kyoto'][ago % 3]] },
+    photos: { count: int(6, 40), sample: taken([['Chicago', 'Lisbon', 'Kyoto'][ago % 3]], photos(8)), places: [['Chicago', 'Lisbon', 'Kyoto'][ago % 3]] },
     messages: { count: int(40, 180), conversations: int(3, 9), threads: top(String(THIS_YEAR - ago), 3).map((p) => ({ name: p.name, app: 'imessage', messages: int(5, 60), rowid: row() })) },
     calls: [{ name: 'Mom', rowid: row(), minutes: int(8, 40) }],
     searches: [{ text: ['climbing gyms near me', 'how long to boil an egg', 'cheap flights lisbon'][ago % 3], rowid: row() }], search_count: int(10, 40),
     watched: [], watch_count: 0, made: [], made_count: 0, events: [{ title: ['Dinner with Maya', 'Dentist', 'Bouldering'][ago % 3], rowid: row() }], steps: int(4000, 16_000),
   })),
 };
-
-// Photos are drawn: soft skies, seas and sunsets, the same one for the same rowid.
-const SKIES = [['#ffb88c', '#de6262'], ['#89f7fe', '#66a6ff'], ['#a8e063', '#2f8f4e'], ['#f6d365', '#fda085'], ['#5f2c82', '#49a09d'], ['#43cea2', '#185a9d'], ['#fbc2eb', '#a6c1ee'], ['#f093fb', '#f5576c']];
-const drawn = new Map<number, string>();
-function thumb(rowid: number): string {
-  let u = drawn.get(rowid);
-  if (!u) {
-    const [a, b] = SKIES[rowid % SKIES.length], sun = 20 + (rowid * 37) % 60, hill = 58 + (rowid * 13) % 22;
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs>`
-      + `<rect width="100" height="100" fill="url(#s)"/><circle cx="${sun}" cy="34" r="9" fill="#fff" opacity="0.55"/>`
-      + `<path d="M0 ${hill} Q 30 ${hill - 14} 55 ${hill - 2} T 100 ${hill - 6} V100 H0Z" fill="#000" opacity="0.18"/><path d="M0 ${hill + 14} Q 40 ${hill + 2} 100 ${hill + 12} V100 H0Z" fill="#000" opacity="0.22"/></svg>`;
-    u = `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-    drawn.set(rowid, u);
-  }
-  return u;
-}
 
 // ---------------------------------------------------------------- the stream
 
@@ -597,12 +681,13 @@ const THEY_KNOW: TheyKnow = {
 // The evening Maya found the Chicago apartment, and that summer by the lake: what the tour's (and the launch video's)
 // Ask answers show in place. Rowids here are the examples' own.
 const FOUND = `${STORY_YEAR}-06-14`;
-const said = (rowid: number, hm: string, me: boolean, text: string, image = false) => ({
-  rowid, ts: `${FOUND}T${hm}:00`, at: `${FOUND}T${hm}:00`, me, author: me ? 'me' : 'Maya Chen', kind: 'message' as const, text, files: image ? 1 : 0, image,
-  ...(image ? { thumb: thumb(rowid) } : {}),
+// photo: a real photo (public, CC0: demo_photos/README.md), sent with the message.
+const said = (rowid: number, hm: string, me: boolean, text: string, photo?: string) => ({
+  rowid, ts: `${FOUND}T${hm}:00`, at: `${FOUND}T${hm}:00`, me, author: me ? 'me' : 'Maya Chen', kind: 'message' as const, text, files: photo ? 1 : 0, image: !!photo,
+  ...(photo ? { thumb: photo } : {}),
 });
 const FOUND_IT = [
-  said(201, '18:42', false, '', true),
+  said(201, '18:42', false, '', KITCHEN),
   said(202, '18:42', false, 'ok I think I found it. 2 bedrooms in Logan Square, light everywhere'),
   said(203, '18:44', true, 'WAIT that kitchen'),
   said(204, '18:44', true, 'that’s the one. send it before someone else does'),
@@ -614,9 +699,10 @@ const chat = (from: number, to: number): EmbedData => ({ kind: 'chat', rowid: fr
 const EMBEDS: Record<string, EmbedData> = {
   'chat:201-206': chat(201, 206), // with the photo of the place
   'chat:202-206': chat(202, 206),
+  // Real photos (public, CC0: demo_photos/README.md), as Ask shows yours.
   'photos:401,402,403': {
-    kind: 'photos', photos: [[401, '07-04T20:31'], [402, '07-19T19:58'], [403, '08-09T07:12']].map(([rowid, md]) => (
-      { rowid: rowid as number, ts: `${STORY_YEAR}-${md}:00`, place: 'Montrose Beach, Chicago', thumb: thumb(rowid as number) })),
+    kind: 'photos', photos: ([[401, '08-09T07:42', SKYLINE], [402, '08-23T14:10', BEACH], [403, '09-06T18:25', BIKE]] as const).map(([rowid, md, src]) => (
+      { rowid, ts: `${STORY_YEAR}-${md}:00`, place: 'Lakefront Trail, Chicago', thumb: src })),
   },
 };
 export const exampleEmbed = async (key: string): Promise<EmbedData | { error: string }> => EMBEDS[key] ?? { error: 'no example of this' };

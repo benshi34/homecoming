@@ -19,8 +19,20 @@ export interface ExploreProgress {
 }
 export const isError = (x: unknown): x is ExploreError => !!x && typeof x === 'object' && 'error' in x;
 
+// A photo or video beyond its picture (explore.py media): whether it's a video and how long; the video's file on this
+// Mac, when it's here to play (with "Optimize Mac Storage", Photos keeps only its preview here); its id in Photos, to
+// show it there.
+// live: a Live Photo whose moving part is on this Mac (file is that part, to play over the still).
+export interface ExploreMedia { video: boolean; live?: boolean; seconds: number | null; file: string | null; photos_id: string | null }
+
+// A video's length as a clock: 0:07, 12:30, 1:02:03.
+export function videoLength(s: number): string {
+  const t = Math.max(0, Math.round(s)), h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), sec = String(t % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+}
+
 export interface ExploreSummary {
-  on_this_day: { label: string; years: number; photos: number; cover: number | null };
+  on_this_day: { label: string; years: number; photos: number; videos?: number; cover: number | null }; // photos: videos included
   people: { count: number; messages: number; top: string[] };
   places: { trips: number; countries: number; places: number; photos: number };
   rhythms: { peak_hour: number | null; kinds: number };
@@ -39,7 +51,7 @@ export interface OnThisDayYear {
   year: number;
   date: string;
   ago: number;
-  photos: { count: number; sample: number[]; ids?: number[]; places: string[] }; // ids: every one; sample: a dozen through the day
+  photos: { count: number; videos?: number; sample: number[]; ids?: number[]; places: string[] }; // ids: every one; sample: a dozen through the day; count: videos included
   // One a person (whichever apps: `apps`, the busiest conversation's rowid) or a group chat (members: who wrote).
   messages: { count: number; conversations: number; threads: { name: string; app: string; apps?: string[]; messages: number; rowid: number; group?: boolean; members?: string[]; key?: string | null }[] };
   calls: { name: string; rowid: number; minutes: number }[];
@@ -86,17 +98,30 @@ export interface PersonDetail {
   busiest_days: { date: string; messages: number; rowid: number }[];
   first: number | null;
   last: number | null;
+  story: Record<string, [number, number, number]>; // "2024-03" -> [yours, theirs, the month's first message]
+  photo_months: Record<string, number>;
+  words: { word: string; mine: number; theirs: number; rowid: number }[]; // words you both use, with the first message either used it in
+  emoji: { emoji: string; mine: number; theirs: number }[];
+  longest_call: { ts: string; rowid: number; minutes: number } | null;
 }
 
 export interface Places {
-  points: { lat: number; lon: number; photos: number; days: number; place: string | null; first: string; last: string; rowid: number }[];
+  points: { lat: number; lon: number; photos: number; days: number; place: string | null; first: string; last: string; rowid: number;
+    years?: Record<string, number>; sample?: number[] }[]; // years: photos there each year; sample: a few of its photos, first to last
   trips: Trip[];
   photos_with_place: number;
   countries: Record<string, number>;
   places: number;
   first: string | null;
   last: string | null;
+  passport?: PassportStamp[]; // every country, in the order you were first there
+  homes?: HomeBase[]; // where you lived, in order
 }
+// sample, on these and the Journeys places below: a few of the photos there, first to last (from VERSION 8 on).
+export interface PassportStamp { country: string; first: string; last: string; photos: number; days: number; places: string[]; years: string[]; trips: number; rowid: number; sample?: number[] }
+export interface HomeBase { place: string | null; country: string | null; lat: number; lon: number; from: string; to: string; photos: number; days: number; rowid: number; sample?: number[] }
+// A trip's stop: where its photos were, one after another (a new stop on a new day or 15 km on).
+export interface TripStop { date: string; lat: number; lon: number; place: string | null; photos: number; rowid: number }
 export interface Trip {
   id: string;
   start: string;
@@ -110,6 +135,8 @@ export interface Trip {
   lon: number;
   sample: number[];
   photo_ids?: number[]; // every photo of the trip, in order
+  route?: TripStop[]; // its stops in order; each stop's photos are the next ones in photo_ids
+  home?: { lat: number; lon: number; place: string | null };
   people: { key: string; name: string; messages: number }[];
   money: number;
 }
@@ -123,11 +150,12 @@ export interface Rhythm {
   after_midnight: number;
   weekend: number;
   years: Record<string, number[]>;
+  grids?: Record<string, number[][]>; // each year's own [weekday][hour]
   bedtime: Record<string, number>; // hours after midnight of the day's last activity (25.5 = 1:30 am)
 }
 export interface Rhythms {
   kinds: Record<string, Rhythm>;
-  steps: { weekday: number[]; months: Record<string, number>; days: number } | null;
+  steps: { weekday: number[]; months: Record<string, number>; days: number; goal?: number } | null;
   timezone: string;
 }
 
@@ -142,7 +170,13 @@ export interface Made {
   totals: Record<string, Partial<Record<MadeKind, number>>>;
   busiest: Partial<Record<MadeKind, { count: number; date: string; rowid: number }>>;
   streak: { days: number; start: string | null; end: string | null };
+  // Each project committed to (copies of one repository are one), every note and document, AI conversations by app.
+  projects?: MadeProject[];
+  writing?: MadeWriting[];
+  ai?: Record<string, Record<string, number>>;
 }
+export interface MadeProject { name: string; commits: number; first: string; last: string; rowid: number; months: Record<string, number> }
+export interface MadeWriting { title: string; words: number; ts: string; rowid: number; from: string }
 
 export interface World { rings: [number, number][][] }
 
@@ -151,19 +185,29 @@ export interface World { rings: [number, number][][] }
 export interface ArtistPlays { name: string; plays: number; minutes: number; first: string; last: string; rowid: number; years: Record<string, number> }
 export interface TrackPlays { title: string; artist: string; plays: number; rowid: number; first?: string }
 export interface OnRepeat { title: string; artist: string; date: string; plays: number; rowid: number }
+// Plays step by step, the step sized to how long they run ("2026-09-21" weeks by their Monday, "2026-09" months,
+// "2026-Q3" quarters): each step's count and most-played song, and the top artists' plays in each.
+export interface SongTimeline {
+  unit: 'week' | 'month' | 'quarter'; keys: string[]; plays: number[];
+  top: ({ title: string; artist: string; plays: number; rowid: number } | null)[];
+  artists: { name: string; values: number[]; rowid: number }[];
+}
 export interface Listening {
   plays: number; minutes: number; artists: number; songs: number;
   first: { title: string; artist: string; ts: string; rowid: number } | null; last: string | null; from: Record<string, number>;
   top_artists: ArtistPlays[]; top_tracks: TrackPlays[];
   // A year's own: its top lists (each opening its latest play that year), when you listened, its songs on repeat.
   years: Record<string, { plays: number; minutes: number; artists: number; new_artists: number; top_artists: { name: string; plays: number; rowid: number }[]; top_tracks: TrackPlays[];
-    by_hour?: number[]; on_repeat?: OnRepeat[] }>;
+    by_hour?: number[]; on_repeat?: OnRepeat[]; weekday?: number[]; timeline?: SongTimeline | null }>;
   eras: { artist: string; start: string; end: string; plays: number; rowid: number }[]; // quarters, "2024-Q3"
   on_repeat: OnRepeat[];
   months: Record<string, number>; by_hour: number[]; weekday: number[];
+  timeline?: SongTimeline | null;
 }
 
 // Moving and sleep (explore.py movement): Health's days and nights.
+// A night: the evening it began, bedtime (hours after midnight; 25 = 1 am), waking (hours), minutes asleep, its record.
+export type SleepNight = [began: string, bed: number, wake: number, minutes: number, rowid: number];
 export interface StepDay { date: string; steps: number; km: number; rowid: number }
 export interface Movement {
   days: number; first: string | null; last: string | null; steps: number; km: number; avg: number;
@@ -171,6 +215,7 @@ export interface Movement {
   years: Record<string, { days: number; avg: number; steps: number; km: number; flights: number; best: StepDay; goal_days?: number;
     streak?: { days: number; start: string | null; end: string | null }; weekday?: number[]; top_days?: (StepDay & { place: string | null; trip: boolean })[] }>;
   months: Record<string, number>; weekday: number[];
+  daily?: Record<string, [steps: number, km: number, rowid: number]>; // every day
   top_days: (StepDay & { place: string | null; trip: boolean })[];
   trips: { avg: number; days: number; home_avg: number } | null;
   sleep: {
@@ -178,33 +223,42 @@ export interface Movement {
     years: Record<string, { nights: number; avg_min: number; bedtime: number; wake: number; weekday?: number[]; longest?: { date: string; minutes: number; rowid: number } }>; // hours after midnight; 25 = 1 am
     bedtime_months: Record<string, number>; weekday: number[];
     longest: { date: string; minutes: number; rowid: number }; shortest: { date: string; minutes: number; rowid: number };
+    each?: SleepNight[]; // every night, in order
   } | null;
 }
 
 // Curiosity (explore.py curiosity): every search, once.
 export interface SearchRef { q: string; ts: string; rowid: number }
+// A year's own word: how often, month by month, and a few of its latest searches.
+export interface SearchTopic { word: string; count: number; rowid: number; months?: number[]; examples?: { q: string; rowid: number }[] }
+// A run of searches close together that share a word, in order.
+export interface RabbitHole { word: string; start: string; end: string; count: number; searches: SearchRef[] }
 export interface Curiosity {
   searches: number; queries: number; questions: number; first: SearchRef | null; last: string | null;
   top: { q: string; count: number; first: string; last: string; rowid: number }[];
   // A year's: its own words, every question first asked that year, what it searched again and again, by hour.
-  years: Record<string, { count: number; topics: { word: string; count: number; rowid: number }[]; questions: SearchRef[];
-    top?: { q: string; count: number; first: string; last: string; rowid: number }[]; by_hour?: number[] }>;
+  years: Record<string, { count: number; topics: SearchTopic[]; questions: SearchRef[];
+    top?: { q: string; count: number; first: string; last: string; rowid: number }[]; by_hour?: number[]; holes?: RabbitHole[] }>;
   months: Record<string, number>; by_hour: number[];
   before_trips: { trip: string; places: string[]; start: string; days: number; searches: SearchRef[]; count: number }[];
 }
 
 // Watching (explore.py watching): YouTube, Netflix, TikTok, and video apps the Mac said were playing.
 export interface Rewatched { title: string; channel: string | null; count: number; rowid: number; service: string }
-export interface Binge { date: string; count: number; rowid: number; channel: string | null }
+export interface Binge { date: string; count: number; rowid: number; channel: string | null; videos?: { ts: string; title: string; channel: string | null; rowid: number }[] }
+export interface ChannelCount { name: string; count: number; rowid: number; service?: string; titles?: number }
 export interface Watching {
   videos: number; channels: number; from: Record<string, number>;
   first: { title: string; channel: string | null; ts: string; rowid: number } | null; last: string | null;
-  top_channels: { name: string; count: number; first: string; last: string; rowid: number; service: string; years: Record<string, number> }[];
+  top_channels: (ChannelCount & { first: string; last: string; service: string; years: Record<string, number> })[];
   rewatched: Rewatched[];
-  years: Record<string, { count: number; channels: number; top_channels: { name: string; count: number; rowid: number }[]; rewatched?: Rewatched[]; binges?: Binge[];
+  years: Record<string, { count: number; channels: number; top_channels: ChannelCount[]; rewatched?: Rewatched[]; binges?: Binge[];
     after_midnight?: number; by_hour?: number[] }>;
   binges: Binge[];
   after_midnight: number; months: Record<string, number>; by_hour: number[]; weekday: number[];
+  nights?: Record<string, [number, number, string | null]>; // every evening: videos, the first one's rowid, what you watched most
+  service_months?: Record<string, Record<string, number>>;
+  youtube_history?: boolean; // Google's own YouTube history is in the library (else YouTube is only browser visits)
 }
 
 // Group chats (explore.py groups): every conversation with two or more others, from any app.
@@ -223,6 +277,7 @@ export interface GroupChat {
   months: Record<string, number>;
   hours: number[];
   busiest: { date: string; messages: number; rowid: number };
+  liveliest: { date: string; messages: number; rowid: number }[]; // its busiest days, the busiest first
   words: { word: string; count: number }[];
   emoji: { emoji: string; count: number }[];
   superlatives: { title: string; glyph: string; name: string; value: string }[];
@@ -232,6 +287,8 @@ export interface GroupChats { groups: GroupChat[]; messages: number; apps: strin
 // Journeys (explore.py journeys): moves of more than 150 km between places you were, worked out from where things
 // with a location (photos, mostly) were made.
 export interface JourneyPlace { lat: number; lon: number; place: string | null; country: string | null }
+export interface JourneyCountry { country: string; date: string; rowid: number; sample?: number[] }
+export interface JourneyCity { place: string; country: string | null; days: number; rowid: number; sample?: number[] }
 export interface Leg { from: JourneyPlace; to: JourneyPlace; left: string; arrived: string; km: number; flew: boolean; from_rowid: number; to_rowid: number }
 export interface Journeys {
   legs: Leg[]; // newest first
@@ -240,10 +297,9 @@ export interface Journeys {
   km_flown: number;
   longest: Leg | null;
   // A year's: its countries in the order you went that year, and the places its days were.
-  by_year: Record<string, { km: number; flights: number; legs: number; countries: string[]; order?: { country: string; date: string; rowid: number }[];
-    cities?: { place: string; country: string | null; days: number; rowid: number }[] }>;
-  countries: { country: string; date: string; rowid: number }[]; // in the order you first went
-  cities: { place: string; country: string | null; days: number; rowid: number }[];
+  by_year: Record<string, { km: number; flights: number; legs: number; countries: string[]; order?: JourneyCountry[]; cities?: JourneyCity[] }>;
+  countries: JourneyCountry[]; // in the order you first went
+  cities: JourneyCity[];
   points: number;
   first: string | null;
 }
@@ -255,14 +311,21 @@ export interface YearStory {
   so_far: boolean;
   through: string | null;
   counts: Record<string, number>; // "messages" -> 58,087
-  messages: { sent: number; received: number; apps: { app: string; messages: number }[] };
-  people: { count: number; top: { key: string; name: string; messages: number }[]; new: number; new_top: { key: string; name: string; messages: number }[] };
+  // Each number's months, January first: a shape to draw (counted from the year's records, or made's days; the totals
+  // above are counted where each is shown). And by day: what you made, your steps, messages.
+  months?: Record<string, number[]>;
+  days?: { made: Record<string, number>; steps: Record<string, number>; messages: Record<string, number> };
+  messages: { sent: number; received: number; apps: { app: string; messages: number }[]; months?: [number, number][] }; // months: [yours, theirs]
+  people: { count: number; top: { key: string; name: string; messages: number }[]; new: number; new_top: { key: string; name: string; messages: number }[];
+    circle?: { key: string; name: string; messages: number; new: boolean }[]; new_months?: number[] };
+  timeline?: { id: string; start: string; end: string; days: number; places: string[]; countries: string[] }[]; // every trip that year, in order
+  listening?: { minutes: number; artists: number; artist: { name: string; plays: number; rowid: number } | null; track: { title: string; artist: string; plays: number; rowid: number } | null } | null;
   trips: { id: string; start: string; end: string; days: number; places: string[]; countries: string[]; sample: number[] }[];
   trip_count: number;
   travel: { km: number; flights: number; countries: string[]; new_countries: string[]; legs: Leg[] };
   photos: { count: number; months: { month: string; rowid: number; count: number }[] };
   made: { days: number; totals: Record<string, number>; streak: { days: number; start: string | null; end: string | null } };
-  rhythm: { peak_hour: number | null; bedtime: number | null };
+  rhythm: { peak_hour: number | null; bedtime: number | null; hours?: number[] | null }; // hours: messages in each hour of the day
   steps: { total: number; days: number; average: number; best: { date: string; steps: number } } | null;
   firsts: { count: number; highlights: FirstItem[] };
   busiest: { date: string; count: number; kinds: Record<string, number>; photo: number | null } | null;
@@ -331,19 +394,28 @@ export function kindName(kind: string, source?: string): string {
   return KIND_NAME[kind] ?? (kind ? kind[0].toUpperCase() + kind.slice(1).replace(/_/g, ' ') : 'Record');
 }
 
+// What a record is, in a word or two: a video in Photos is a video (its kind is photo, its meta says which).
+export function recordKind(r: { kind: string; source: string; meta?: Record<string, unknown> }): string {
+  return r.meta?.type === 'video' ? 'Video' : kindName(r.kind, r.source);
+}
+
 // A record's title in plain words: a photo by where it was taken ("Photo in the West Loop"), a day in Health by its
 // date, else what its source called it. Null when there's nothing better than a file name, or nothing.
-export function recordTitle(r: { kind: string; source: string; title?: string | null; text?: string | null }): string | null {
-  const what = kindName(r.kind, r.source);
-  if (r.kind === 'photo' || r.kind === 'video') {
-    // Photos lists a place from the spot out to the country ("the Lakefront Trail, Chicago, Illinois, United
-    // States"): the city is the part before the state, or the one named twice ("Tokyo, Tokyo, Japan").
-    const parts = (/^Place: (.+)$/m.exec(r.text ?? '')?.[1] ?? '').split(',').map((p) => p.trim()).filter(Boolean);
-    const inner = parts.length > 1 ? parts.slice(0, -1) : parts;
-    const twice = inner.find((p, i) => i > 0 && p.toLowerCase() === inner[i - 1].toLowerCase());
-    const city = twice ?? (inner.length >= 3 ? inner[inner.length - 2] : inner[0]);
-    if (city) return inner[0] && inner[0] !== city ? `${what} at ${inner[0]}, ${city}` : `${what} in ${city}`;
-  }
+// Where a photo or video was taken, short: the spot and its city ("the Lakefront Trail, Chicago"), or the city alone.
+// Photos lists a place from the spot out to the country ("the Lakefront Trail, Chicago, Illinois, United States"): the
+// city is the part before the state, or the one named twice ("Tokyo, Tokyo, Japan").
+export function placeOf(r: { text?: string | null }): { spot: string | null; city: string } | null {
+  const parts = (/^Place: (.+)$/m.exec(r.text ?? '')?.[1] ?? '').split(',').map((p) => p.trim()).filter(Boolean);
+  const inner = parts.length > 1 ? parts.slice(0, -1) : parts;
+  const twice = inner.find((p, i) => i > 0 && p.toLowerCase() === inner[i - 1].toLowerCase());
+  const city = twice ?? (inner.length >= 3 ? inner[inner.length - 2] : inner[0]);
+  return city ? { spot: inner[0] && inner[0] !== city ? inner[0] : null, city } : null;
+}
+
+export function recordTitle(r: { kind: string; source: string; title?: string | null; text?: string | null; meta?: Record<string, unknown> }): string | null {
+  const what = recordKind(r);
+  const place = r.kind === 'photo' || r.kind === 'video' ? placeOf(r) : null;
+  if (place) return place.spot ? `${what} at ${place.spot}, ${place.city}` : `${what} in ${place.city}`;
   const t = (r.title ?? '').trim();
   const day = /^Health (\d{4}-\d\d-\d\d)$/.exec(t);
   if (day) return `${what}: ${new Date(`${day[1]}T12:00:00`).toLocaleDateString(undefined, { dateStyle: 'medium' })}`;
@@ -498,7 +570,9 @@ export interface Told { name: string; service: string; events: number; types: Re
   timeline: { type: string | null; ts: string }[] }
 export interface TheyKnow {
   advertisers: number; on_lists: number; from_activity: number; emailed: number; decided_count: number; told_count: number; ads_count: number;
-  services: { service: string; advertisers: number; how: Partial<Record<AdHow, number>>; decided: number; told: number; ads: number }[];
+  // since: the service's earliest record with a date; months: its records with a date, by month (both from what it exported)
+  services: { service: string; advertisers: number; how: Partial<Record<AdHow, number>>; decided: number; told: number; ads: number; since?: string | null; months?: Record<string, number> }[];
   advertiser_list: Advertiser[]; decided: Decided[]; told: Told[]; told_months: Record<string, number>;
-  ads: { by_service: Record<string, number>; top: { name: string; count: number; rowid: number }[]; months: Record<string, number> };
+  ads: { by_service: Record<string, number>; top: { name: string; count: number; rowid: number }[]; months: Record<string, number>;
+    brands?: { name: string; count: number; rowid: number; services: string[] }[] }; // brands: every one, most first
 }

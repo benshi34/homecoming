@@ -23,6 +23,9 @@ export interface Api {
   exploreFirst(key: string): Promise<void>; // the page you're on, next in line
   onExploreProgress(cb: (p: ExploreProgress) => void): () => void;
   libraryExport: LibraryExportApi;
+  // Share pictures (main share.ts): a PNG out through the Share menu (at: where the menu opens, in the window), the
+  // clipboard or a save dialog; or the last one saved, shown in Finder.
+  shareImage(op: { op: 'share' | 'copy' | 'save'; png: Uint8Array; name: string; at?: { x: number; y: number } } | { op: 'reveal' }): Promise<{ ok?: boolean; canceled?: boolean; error?: string; file?: string; folder?: string }>;
   // What's new (main.ts "whats-new"): this version's, for the menu's What's New; or the one shown once, seen now.
   whatsNew(op: 'get' | 'seen'): Promise<Release[]>;
   // A newer Homecoming (main.ts "update"): look now, update to it (error: why not, or how it updates instead), or put
@@ -40,7 +43,7 @@ export interface LibraryExportApi {
   (op: 'stop' | 'clear' | 'reveal'): Promise<{ ok: boolean }>;
 }
 
-// Text Yourself (main.ts yourselfOp). A failed op answers { error }.
+// Query a Past You (main.ts yourselfOp). A failed op answers { error }.
 type YFailed = { error: string; provider?: AskProvider };
 export interface YourselfApi {
   (op: { op: 'versions' }): Promise<string[] | YFailed>;

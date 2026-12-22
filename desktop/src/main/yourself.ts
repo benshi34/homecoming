@@ -1,4 +1,4 @@
-// Text Yourself: you or a model write as someone you text. A model answers as you, from your library as it stood at a time
+// Query a Past You: you or a model write as someone you text. A model answers as you, from your library as it stood at a time
 // you pick. The reply is made by desktop/py/yourself.py (the harness's own loop: the chat, lookups, a draft, the draft
 // put in your words); this runs it, answers its model calls with the AI picked in AI Settings (text in, text out: the
 // model has no tools, and every lookup runs in that Python on this Mac), and keeps the conversations.
@@ -144,7 +144,7 @@ export class Yourself {
     return (await this.py<{ faceless: YFaceless }>(['faceless'], JSON.stringify({ also: this.inPhotos() }))).faceless;
   }
 
-  // The name your face has in Photos, when it's none of Your Setup's: said here, and kept by Text Yourself alone, so it
+  // The name your face has in Photos, when it's none of Your Setup's: said here, and kept by Query a Past You alone, so it
   // finds your photos and never marks a message or a mail as yours. null forgets it.
   private get inPhotosFile() {
     return path.join(this.folder, 'photos-name.json');
@@ -174,11 +174,12 @@ export class Yourself {
     return (await this.py<{ pictures: Record<string, string> }>(['pictures'], JSON.stringify({ photos: want, cache: path.join(this.folder, 'pictures') }))).pictures;
   }
 
-  // A picture of each person you have one of (the photo on their card, or the one they shared with you in Messages), by
-  // their id: found by the number or email their chat is with, made on this Mac and kept beside the conversations.
+  // A picture of each person you have one of (py/faces.py: the photo on their card, or the one they shared with you in
+  // Messages, found by the number or email their chat is with; else their face from a photo Photos names them in), by
+  // their id: made on this Mac and kept beside the conversations.
   async faces(people: YPerson[]): Promise<Record<string, string>> {
     const want = people.filter((p) => p && !p.self && typeof p.id === 'string' && typeof p.source === 'string' && typeof p.thread === 'string')
-      .slice(0, 5000).map((p) => ({ id: p.id, source: p.source, thread: p.thread }));
+      .slice(0, 5000).map((p) => ({ id: p.id, source: p.source, thread: p.thread, name: typeof p.name === 'string' ? p.name : null }));
     if (!want.length) return {};
     return (await this.py<{ faces: Record<string, string> }>(['faces'], JSON.stringify({ people: want, cache: path.join(this.folder, 'faces') }))).faces;
   }
@@ -221,7 +222,7 @@ export class Yourself {
       fs.mkdirSync(this.folder, { recursive: true, mode: 0o700 });
       fs.appendFileSync(this.logFile, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
     } catch (e) {
-      this.host.log(`Text Yourself couldn't add to its log: ${(e as Error).message}`);
+      this.host.log(`Query a Past You couldn't add to its log: ${(e as Error).message}`);
     }
   }
 

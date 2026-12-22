@@ -28,7 +28,7 @@ export function AiAgreement({ snap, onDecided, actions = true }: { snap: Snapsho
       <div className="ai-agree-head"><AiMark size={22} /><b>Use AI in Homecoming?</b></div>
       <ul>
         <li><b>Ask</b> answers questions about your data.</li>
-        <li><b>Text Yourself</b> writes replies as you.</li>
+        <li><b>Query a Past You</b> writes replies as you.</li>
         <li><b>Do It for Me</b> requests your exports in your {snap.setup?.agentBrowser?.name ?? 'Chrome'}.</li>
         <li><b>New downloads</b>: it works out files the app doesn't know.</li>
         <li>Your library stays on this Mac. Nothing goes to an AI until you turn this on, and then only what it looks up.</li>
@@ -194,7 +194,7 @@ function YourModelCard({ snap, onRetention }: { snap: Snapshot; onRetention: (p:
         </div>
         <div className="ai-card-status" data-testid="ai-your-model-status"><ChoiceStatus snap={snap} p={YOUR_MODEL} /></div>
       </div>
-      <UsedBy names={['Text Yourself']} />
+      <UsedBy names={['Query a Past You']} />
       <DataLine snap={snap} provider={YOUR_MODEL} onOpen={onRetention} testId="ai-your-model-retention" />
     </section>
   );

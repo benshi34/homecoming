@@ -1,4 +1,4 @@
-"""Tests for desktop/py/yourself.py (Text Yourself), run as the app runs it: a subprocess per step over a small made-up
+"""Tests for desktop/py/yourself.py (Query a Past You), run as the app runs it: a subprocess per step over a small made-up
 library (make_fixtures.ask_corpus), with this test standing in for the app's model calls."""
 
 import json

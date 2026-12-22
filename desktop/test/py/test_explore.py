@@ -1,6 +1,7 @@
 """Tests for desktop/py/explore.py, the Explore page's artifacts, run as the app runs them (a subprocess with
 CORPUS_DIR pointed at a made-up corpus, make_fixtures.explore_corpus) in UTC."""
 
+import base64
 import json
 import re
 import os
@@ -60,6 +61,23 @@ class Explore(unittest.TestCase):
         self.assertEqual(out["months"]["2024-01"], {"instagram": 2})
         self.assertEqual((out["call_count"], out["photo_count"]), (1, 3))
         self.assertEqual(out["hours"][17], 12)
+        # The story of you two, month by month: yours, theirs, and the month's first message to read it from.
+        self.assertEqual(out["story"]["2024-01"][:2], [1, 1])
+        self.assertEqual(out["story"]["2024-03"][:2], [2, 2])
+        self.assertEqual(sum(a + b for a, b, _ in out["story"].values()), 14)
+        first = self.run_explore("thread", str(out["story"]["2024-01"][2]))
+        self.assertIn("saw your post!", [m["text"] for m in first["messages"]])
+        self.assertEqual(sum(out["photo_months"].values()), 3)
+        self.assertEqual(out["longest_call"]["minutes"], 10)
+        # Words you both use: "compilers" (each of you, three times, and in no other chat); her "hey" is only hers.
+        words = {w["word"]: w for w in out["words"]}
+        self.assertIn("compilers", words)
+        self.assertEqual((words["compilers"]["mine"], words["compilers"]["theirs"]), (3, 3))
+        self.assertNotIn("hey", words, "a word only one of you uses isn't one you both do")
+        self.assertNotIn("grace", words, "nor is their name")
+        said = self.run_explore("thread", str(words["compilers"]["rowid"]))
+        self.assertTrue(any("compilers" in m["text"] for m in said["messages"]), "it opens where it was first said")
+        self.assertEqual(out["emoji"], [{"emoji": "🐛", "mine": 3, "theirs": 3}])
 
     def test_on_this_day(self):
         out = self.run_explore("on-this-day", "03-12")
@@ -102,6 +120,50 @@ class Explore(unittest.TestCase):
         self.assertEqual((trip["places"], trip["countries"]), (["Shinjuku"], ["Japan"]))
         self.assertGreater(trip["farthest_km"], 10000)
         self.assertEqual(len(out["points"]), 2, "home and Tokyo")
+        tokyo = next(p for p in out["points"] if p["place"] == "Shinjuku")
+        self.assertEqual(tokyo["years"], {"2025": 3}, "photos there each year, for the map's year by year")
+        # The passport: every country in the order you were first there, with its days and trips.
+        self.assertEqual([(s["country"], s["first"], s["days"], s["trips"], s["years"]) for s in out["passport"]],
+                         [("United States", "2025-03-01", 8, 0, ["2025", "2026"]), ("Japan", "2025-03-20", 3, 1, ["2025"])])
+        # Home stays Princeton through three days away: one home base, not a move to Tokyo and back.
+        [home] = out["homes"]
+        self.assertEqual((home["place"], home["country"], home["from"], home["to"]), ("Princeton", "United States", "2025-03-01", "2026-03-12"))
+        # The trip day by day: a stop a day, from home, each stop's photos the next ones in photo_ids.
+        self.assertEqual([(s["date"], s["place"], s["photos"]) for s in trip["route"]],
+                         [("2025-03-20", "Shinjuku", 1), ("2025-03-21", "Shinjuku", 1), ("2025-03-22", "Shinjuku", 1)])
+        self.assertEqual([s["rowid"] for s in trip["route"]], trip["photo_ids"])
+        self.assertEqual(trip["home"]["place"], "Princeton")
+        # A few photos of each place, stamp and home, for the hover cards: the ones taken there, first to last.
+        self.assertEqual(sorted(tokyo["sample"]), sorted(trip["photo_ids"]), "Tokyo's three photos are the trip's")
+        self.assertEqual(tokyo["sample"][0], tokyo["rowid"], "the first is the one a click opens")
+        japan = out["passport"][1]
+        self.assertEqual(sorted(japan["sample"]), sorted(trip["photo_ids"]))
+        self.assertTrue(all(1 <= len(p["sample"]) <= 4 for p in out["points"] + out["passport"] + out["homes"]))
+        self.assertNotIn("ids", out["passport"][0], "only the sample goes out, not every rowid")
+        self.assertEqual(home["sample"][0], home["rowid"])
+
+    def test_home_bases_and_trip_stops(self):
+        """Where you lived, as runs of days with the same home (a few weeks away isn't a move), and a trip's stops: a
+        new one on a new day or more than 15 km on."""
+        import importlib.util
+        from datetime import datetime, timedelta
+        spec = importlib.util.spec_from_file_location("explore_in_process", EXPLORE)
+        explore = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(explore)
+
+        def at(day, lat, lon, place, country="United States", rowid=0):
+            return (datetime(2024, 1, 1) + timedelta(days=day, hours=12), lat, lon, place, country, rowid)
+        oldtown, newtown = (42.36, -71.06, "Oldtown"), (39.74, -104.99, "Newtown")
+        pts = [at(d, *oldtown, rowid=d) for d in range(0, 200, 3)]  # Oldtown for half a year...
+        pts += [at(d, 48.86, 2.35, "Farville", "France", d) for d in range(100, 120)]  # ...with three weeks in Farville...
+        pts += [at(d, *newtown, rowid=d) for d in range(200, 420, 3)]  # ...then a move to Newtown
+        by_day, home = explore.homes_by_day(sorted(pts))
+        homes = explore.home_bases(by_day, home)
+        self.assertEqual([h["place"] for h in homes], ["Oldtown", "Newtown"])
+        self.assertLess(homes[0]["to"], homes[1]["from"])
+        stops = explore.trip_route([at(0, *oldtown, rowid=1), at(0, 42.37, -71.10, "Nextdoor", rowid=2), at(0, 42.0, -71.0, "Elsewhere", rowid=3),
+                                    at(1, 42.0, -71.0, "Elsewhere", rowid=4)])
+        self.assertEqual([(s["place"], s["photos"], s["rowid"]) for s in stops], [("Oldtown", 2, 1), ("Elsewhere", 1, 3), ("Elsewhere", 1, 4)])
 
     def test_rhythms(self):
         out = self.run_explore("rhythms")
@@ -112,6 +174,10 @@ class Explore(unittest.TestCase):
         self.assertEqual(out["kinds"]["coding"]["count"], 3, "only your own commits")
         self.assertEqual(out["kinds"]["searches"]["count"], self.run_explore("curiosity")["searches"], "the searches Curiosity counts")
         self.assertEqual(out["steps"]["weekday"][2], 9000, "12 March 2025 was a Wednesday")
+        # Each year's own day-by-hour grid adds up to that year's hours, and to the whole grid.
+        self.assertEqual(sum(map(sum, m["grids"]["2025"])), sum(m["years"]["2025"]))
+        self.assertEqual(sum(sum(map(sum, g)) for g in m["grids"].values()), 42)
+        self.assertEqual(out["steps"]["goal"], 10000)
 
     def test_firsts(self):
         out = self.run_explore("firsts")
@@ -222,6 +288,8 @@ class Explore(unittest.TestCase):
         self.assertEqual(club["emoji"], [{"emoji": "🥐", "count": 8}])
         self.assertEqual({m["name"] for m in club["members"]}, {"Alan Turing", "Grace H", "You"})
         self.assertEqual(club["mine"], 8)
+        self.assertEqual(club["liveliest"][0], club["busiest"], "its liveliest days, the busiest first")
+        self.assertEqual([d["messages"] for d in club["liveliest"]], sorted((d["messages"] for d in club["liveliest"]), reverse=True))
         sig = by["Katherine, Dorothy"]
         self.assertEqual(sig["messages"], 35, "the three whose writer wasn't kept count toward the chat")
         self.assertEqual({m["name"] for m in sig["members"]}, {"Katherine Johnson", "Dorothy Vaughan"}, "but aren't a person in it")
@@ -240,6 +308,13 @@ class Explore(unittest.TestCase):
         self.assertEqual(out["flights"], 2)
         self.assertTrue(21000 < out["km"] < 22500, out["km"])
         self.assertEqual([c["country"] for c in out["countries"]], ["United States", "Japan"])
+        # Each country and place has a few of its photos for its hover card, and only those.
+        japan = out["countries"][1]
+        self.assertEqual(len(japan["sample"]), 3)
+        self.assertEqual(japan["sample"][0], japan["rowid"])
+        self.assertNotIn("ids", japan)
+        self.assertTrue(all(c["sample"] and c["sample"][0] == c["rowid"] for c in out["cities"]))
+        self.assertTrue(all("ids" not in c for y in out["by_year"].values() for c in y["order"] + y["cities"]))
         self.assertNotIn("Australia", json.dumps(self.run_explore("places")), "places and trips leave them out too")
         self.assertNotIn("Australia", json.dumps(self.run_explore("firsts")))
 
@@ -256,6 +331,24 @@ class Explore(unittest.TestCase):
         self.assertEqual(out["busiest"]["date"], "2025-03-12")
         self.assertEqual(self.run_explore("year")["year"], "2025", "the latest year with data, by default")
 
+    def test_your_year_widgets(self):
+        """What Your Year's widgets draw: each number by month, steps and messages by day, the year's people with the new
+        ones marked, every trip on the year's line, and the hours you messaged."""
+        out = self.run_explore("year", "2025")
+        self.assertTrue(all(len(ms) == 12 for ms in out["months"].values()))
+        ms = out["messages"]["months"]
+        self.assertEqual((sum(m for m, _ in ms), sum(t for _, t in ms)), (out["messages"]["sent"], out["messages"]["received"]))
+        self.assertEqual(sum(out["days"]["steps"].values()), 13000)
+        self.assertEqual(out["days"]["steps"]["2025-03-12"], 9000)
+        self.assertEqual(len(out["days"]["made"]), out["made"]["days"])
+        circle = {c["name"]: c["new"] for c in out["people"]["circle"]}
+        self.assertEqual(circle, {"Grace Hopper": False, "lin": True}, "lin was new this year")
+        self.assertEqual(sum(out["people"]["new_months"]), out["people"]["new"])
+        self.assertEqual(len(out["timeline"]), out["trip_count"])
+        rh = out["rhythm"]
+        self.assertEqual(len(rh["hours"]), 24)
+        self.assertEqual(rh["hours"].index(max(rh["hours"])), rh["peak_hour"], "the clock's longest bar is the busiest hour")
+
     def test_no_corpus(self):
         env = {**self.env, "CORPUS_DIR": str(Path(self.tmp.name) / "nowhere")}
         p = subprocess.run([sys.executable, str(EXPLORE), "summary"], capture_output=True, text=True, env=env, timeout=60)
@@ -264,6 +357,77 @@ class Explore(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VideosAndFaces(unittest.TestCase):
+    """Videos (which they are, how long, the file to play when it's on this Mac, the id to open one in Photos) and a
+    picture of each person (faces.py), on make_fixtures.videos_faces_corpus."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = Path(cls.tmp.name).resolve()
+        cls.library = root / "home" / "Pictures" / "Test.photoslibrary"
+        cls.corpus = Path(make_fixtures.videos_faces_corpus(root / "corpus", cls.library))
+        cls.card = make_fixtures.png(300, 200, (214, 120, 60))
+        make_fixtures.contact_photos(root / "home", cards=[("Grace Hopper", ["Grace@Example.com"], cls.card)])
+        cls.env = {k: v for k, v in os.environ.items() if k != "CORPUS_DIR"}
+        cls.env.update(CORPUS_DIR=str(cls.corpus), UMP_REPO=str(REPO), UMP_TZ="UTC", UMP_EXPLORE_CACHE=str(root / "cache"),
+                       HOME=str(root / "home"), UMP_PHONE_REGION="US", UMP_PHOTOS_LIBRARY=str(cls.library), PYTHONDONTWRITEBYTECODE="1")
+        with closing(sqlite3.connect(cls.corpus / "corpus.db")) as con:
+            cls.rowid = {i: r for i, r in con.execute("select id, rowid from records")}
+            cls.clip = con.execute("select rowid from records where source = 'imessage' and text = 'look at this'").fetchone()[0]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    run_explore = Explore.run_explore
+
+    def test_a_days_photos_say_which_are_videos(self):
+        [y] = self.run_explore("on-this-day", "09-09")["years"]
+        self.assertEqual((y["photos"]["count"], y["photos"]["videos"]), (4, 2))
+
+    def test_thumbnails_say_which_are_videos_and_how_long(self):
+        v, here, photo = (self.rowid[x] for x in (make_fixtures.VIDEO_IN_ICLOUD, make_fixtures.VIDEO_HERE, make_fixtures.PHOTO_ID))
+        t = self.run_explore("thumbs", f"{v},{here},{photo}")
+        self.assertTrue(all(t[str(r)].startswith("data:image/jpeg;base64,") for r in (v, here, photo)), "a video's picture is its preview")
+        self.assertEqual(t["videos"], {str(v): 12, str(here): 75})
+
+    def test_a_video_plays_only_when_its_file_is_here(self):
+        away = self.run_explore("media", str(self.rowid[make_fixtures.VIDEO_IN_ICLOUD]))
+        self.assertEqual((away["video"], away["seconds"], away["file"]), (True, 12, None), "only in iCloud: a Live Photo's moving part isn't it")
+        self.assertEqual(away["photos_id"], f"{make_fixtures.VIDEO_IN_ICLOUD}/L0/001")
+        here = self.run_explore("media", str(self.rowid[make_fixtures.VIDEO_HERE]))
+        self.assertEqual((here["video"], here["seconds"]), (True, 75))
+        self.assertEqual(Path(here["file"]), self.library / "originals" / "B" / f"{make_fixtures.VIDEO_HERE}.mov")
+        photo = self.run_explore("media", str(self.rowid[make_fixtures.PHOTO_ID]))
+        self.assertEqual((photo["video"], photo["live"], photo["file"], photo["photos_id"]), (False, False, None, f"{make_fixtures.PHOTO_ID}/L0/001"))
+        live = self.run_explore("media", str(self.rowid[make_fixtures.LIVE_ID]))
+        self.assertEqual((live["video"], live["live"], live["seconds"]), (False, True, None), "a Live Photo is a photo, its moving part to play")
+        self.assertEqual(Path(live["file"]).name, f"{make_fixtures.LIVE_ID}_3.mov")
+        self.assertFalse(away["live"], "a video is never a Live Photo")
+        clip = self.run_explore("media", str(self.clip))
+        self.assertEqual((clip["video"], Path(clip["file"]).name, clip["photos_id"]), (True, "clip.mov", None), "a video sent in Messages")
+        self.assertIn("error", self.run_explore("media", "999999"))
+
+    def test_each_persons_picture_is_their_card_else_their_face_in_photos(self):
+        people = self.run_explore("people")["people"]
+        self.assertFalse(any("handles" in p for p in people), "the numbers and emails a picture is found by stay here")
+        faces = self.run_explore("faces", "gracehopper", "alanturing", "kaysmith", "Dorothy Vaughan", "Nobody Here")
+        # Grace by the photo on her card (her email, written another way); Alan and Dorothy by their faces in Photos; Kay's
+        # face is too small to make a picture of; nobody else has one.
+        self.assertEqual(sorted(faces), ["Dorothy Vaughan", "alanturing", "gracehopper"])
+        sizes = {}
+        for k, url in faces.items():
+            f = Path(self.tmp.name) / f"{k}.jpg"
+            f.write_bytes(base64.b64decode(url.split(",", 1)[1]))
+            said = subprocess.run(["/usr/bin/sips", "-g", "pixelWidth", "-g", "pixelHeight", str(f)], capture_output=True, text=True).stdout
+            sizes[k] = tuple(int(x) for x in re.findall(r"pixel(?:Width|Height): (\d+)", said))
+        self.assertEqual(sizes["gracehopper"], (192, 192), "her card's photo, cut square and no larger than drawn")
+        self.assertEqual(sizes["alanturing"], (192, 192), "2.4 face widths round his face, made smaller")
+        self.assertEqual(sizes["Dorothy Vaughan"], (192, 192))
+        self.assertEqual(self.run_explore("faces", "gracehopper", "alanturing", "kaysmith", "Dorothy Vaughan", "Nobody Here"), faces, "the same, from what's kept")
 
 
 class ExploreMedia(unittest.TestCase):
@@ -331,6 +495,15 @@ class ExploreMedia(unittest.TestCase):
         self.assertEqual(s["nights"], 15, "a nap isn't a night")
         self.assertEqual(s["years"]["2025"]["bedtime"], 23.5)
         self.assertEqual(max(s["weekday"]), 470, "the late nights are longer")
+        # Every day for the calendar, and every night for the sleep chart (the night after midnight counts from the evening before).
+        self.assertEqual(len(out["daily"]), 20)
+        self.assertEqual(out["daily"]["2025-03-22"][0], out["best"]["steps"])
+        self.assertEqual(out["daily"]["2025-03-22"][2], out["best"]["rowid"])
+        self.assertEqual(len(s["each"]), 15)
+        self.assertEqual(s["each"][0], [*s["each"][0][:1], 23.5, 7.0, 420, s["each"][0][4]])
+        self.assertEqual(s["each"][0][0], "2025-03-03")
+        late = [n for n in s["each"] if n[1] > 24]
+        self.assertEqual((late[0][0], late[0][1], late[0][3]), ("2025-03-07", 25.0, 470), "1 am on the 8th is the night of the 7th")
 
     def test_your_year_counts_what_the_pages_count(self):
         """Your Year's numbers are the other pages' numbers for that year: songs past a skip, every video service but
@@ -369,6 +542,195 @@ class ExploreMedia(unittest.TestCase):
         self.assertEqual(looms["last"][:10], "2025-07-30")
         latest = self.run_explore("records", str(looms["rowid"]))[0]
         self.assertEqual(latest["ts"][:10], "2025-07-30", "the latest play, not the first")
+
+    def test_listening_step_by_step(self):
+        """The song of each step and the top artists' plays in each, the step sized to how long the plays run: months
+        for February to September, weeks for a year's few months; and a year's weekdays."""
+        out = self.run_explore("listening")
+        tl = out["timeline"]
+        self.assertEqual((tl["unit"], tl["keys"][0], tl["keys"][-1], len(tl["keys"])), ("month", "2025-02", "2025-09", 8), "every month, the quiet ones too")
+        self.assertEqual(tl["plays"], [30, 0, 0, 0, 0, 45, 3, 2])
+        self.assertEqual([(t or {}).get("title") for t in tl["top"]][4:], [None, "Spindle", "Loom Song", "Warp (Official Audio)"])
+        self.assertEqual([a["name"] for a in tl["artists"]], ["The Looms", "The Weavers", "Ada's Band"])
+        self.assertEqual(sum(tl["artists"][0]["values"]), 45)
+        july = self.run_explore("records", str(tl["top"][5]["rowid"]))[0]
+        self.assertEqual((july["title"], july["ts"][:7]), ("Spindle", "2025-07"), "a month's song opens its latest play that month")
+        y = out["years"]["2025"]
+        self.assertEqual(sum(y["weekday"]), 80)
+        self.assertEqual(y["timeline"]["keys"], tl["keys"])
+
+    def test_watching_evenings(self):
+        """Every evening (one past midnight counts for the evening before), a long night's videos in order, the
+        services by month, and how many different things a show or channel had."""
+        out = self.run_explore("watching")
+        self.assertEqual(out["nights"]["2025-10-10"][0], 5, "four before midnight and one after")
+        self.assertNotIn("2025-10-11", out["nights"])
+        self.assertEqual(sum(n for n, _, _ in out["nights"].values()), out["videos"])
+        long = out["binges"][0]
+        self.assertEqual([v["title"] for v in long["videos"]], [f"Gears, part {i}" for i in range(5)])
+        self.assertEqual(long["videos"][-1]["ts"][:16], "2025-10-11T00:30")
+        self.assertEqual(out["service_months"]["Netflix"], {"2025-08": 1, "2025-11": 2})
+        by = {c["name"]: c for c in out["top_channels"]}
+        self.assertEqual((by["Our Planet"]["titles"], by["Engine Lab"]["titles"]), (2, 10))
+        self.assertEqual(out["years"]["2025"]["top_channels"][0]["service"], "YouTube")
+
+
+class WatchingBookmarks(unittest.TestCase):
+    """The iPhone's Netflix keeps where you stopped in each title, once in each app version's cache, and often names an
+    episode without its show (all made up)."""
+
+    def test_a_bookmark_counts_once_and_an_episode_alone_is_no_show(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t).resolve()
+            norm = root / "corpus" / "normalized"
+            norm.mkdir(parents=True)
+            rows = []
+            for i, (title, kind, ts) in enumerate([("Episode 5", "Episode", "2025-03-01T21:00:00Z"), ("Episode 5", "Episode", "2025-03-01T21:00:00Z"),
+                                                   ("Episode 5", "Episode", "2025-03-01T21:00:00Z"), ("Episode 5", "Episode", "2025-03-08T21:00:00Z"),
+                                                   ("The Long Film", "Movie", "2025-03-02T20:00:00Z"), ("The Long Film", "Movie", "2025-03-02T20:00:00Z")]):
+                rows.append({"id": f"nf-{i}", "source": "phone_netflix", "kind": "media", "author": "me", "is_me": True, "ts": ts, "title": title,
+                             "meta": {"artifact": "Netflix - Playback Bookmarks", "fields": {"Title": title, "Entity Type (as stored)": kind, "App Version (from file name)": f"18.{i}"}}})
+            (norm / "phone_netflix.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+            env = {k: v for k, v in os.environ.items() if k != "CORPUS_DIR"}
+            env.update(CORPUS_DIR=str(root / "corpus"), UMP_REPO=str(REPO), UMP_TZ="UTC", UMP_EXPLORE_CACHE=str(root / "cache"), PYTHONDONTWRITEBYTECODE="1")
+            subprocess.run([sys.executable, str(REPO / "connectors" / "build_index.py")], check=True, env=env, capture_output=True)
+            p = subprocess.run([sys.executable, str(EXPLORE), "watching"], capture_output=True, text=True, env=env, timeout=120)
+            self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+            out = json.loads(p.stdout)
+            self.assertEqual(out["videos"], 3, "one each: the episode twice a week apart, the film once")
+            self.assertEqual([c["name"] for c in out["top_channels"]], ["The Long Film"], "an episode with no show named isn't a show")
+            self.assertEqual(out["rewatched"], [], "\"Episode 5\" a week later may be another show's")
+
+
+class WatchingInTheBrowser(unittest.TestCase):
+    """YouTube watch pages in browsing history are videos too, once each however often the page was loaded, and once
+    when Google's own YouTube history has the same watch (all made up)."""
+
+    def watching(self, rows):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t).resolve()
+            norm = root / "corpus" / "normalized"
+            norm.mkdir(parents=True)
+            by = {}
+            for i, r in enumerate(rows):
+                by.setdefault(r["source"], []).append({"id": f"{r['source']}-{i}", "author": "me", "is_me": True, **r})
+            for source, rs in by.items():
+                (norm / f"{source}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rs))
+            env = {k: v for k, v in os.environ.items() if k != "CORPUS_DIR"}
+            env.update(CORPUS_DIR=str(root / "corpus"), UMP_REPO=str(REPO), UMP_TZ="UTC", UMP_EXPLORE_CACHE=str(root / "cache"), PYTHONDONTWRITEBYTECODE="1")
+            subprocess.run([sys.executable, str(REPO / "connectors" / "build_index.py")], check=True, env=env, capture_output=True)
+            p = subprocess.run([sys.executable, str(EXPLORE), "watching"], capture_output=True, text=True, env=env, timeout=120)
+            self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+            with closing(sqlite3.connect(root / "corpus" / "corpus.db")) as con:
+                records = {rowid: (title, ts) for rowid, title, ts in con.execute("select rowid, title, ts from records")}
+            return json.loads(p.stdout), records
+
+    def test_watch_pages_count_once_each(self):
+        def visit(ts, url, title, source="browser_history"):
+            if source == "phone_safarihistory":  # the iPhone's keeps the page's address among its fields
+                return {"source": source, "kind": "visit", "ts": ts, "title": title, "meta": {"fields": {"URL": url, "Title": title}}}
+            return {"source": source, "kind": "visit", "ts": ts, "title": title, "url": url, "text": f"{title}\n{url}"}
+
+        def google(ts, title, channel=None, url=None):
+            return {"source": "google_activity", "kind": "media", "ts": ts, "title": f"Watched {title}", "url": url,
+                    "text": "\n".join(x for x in (title, channel) if x), "meta": {"product": "YouTube"}}
+        yt = "https://www.youtube.com/watch?v="
+        browsing = [
+            # A scarf video: loaded, reloaded, opened again at a moment in it, and the same visit synced from Chrome; two days later, again.
+            visit("2025-04-01T20:00:00Z", yt + "knitScarf01", "Knitting a Scarf - YouTube"),
+            visit("2025-04-01T20:00:05Z", yt + "knitScarf01", "Knitting a Scarf - YouTube", "chrome_synced"),
+            visit("2025-04-01T20:03:00Z", yt + "knitScarf01", "Knitting a Scarf - YouTube"),
+            visit("2025-04-01T20:25:00Z", yt + "knitScarf01&t=95s", "Knitting a Scarf - YouTube"),
+            visit("2025-04-03T20:00:00Z", yt + "knitScarf01", "Knitting a Scarf - YouTube"),
+            # A short link with notifications waiting, a short on the phone's site, and the iPhone's Safari.
+            visit("2025-04-01T21:00:00Z", "https://youtu.be/tinyKitch02", "(2) Tiny Kitchen Tour - YouTube"),
+            visit("2025-04-02T09:00:00Z", "https://m.youtube.com/shorts/paperBoat03", "Paper Boat #shorts - YouTube"),
+            visit("2025-04-07T08:00:00Z", "https://m.youtube.com/watch?v=clayPots009", "Clay Pots - YouTube", "phone_safarihistory"),
+            # Saved before the page had its title: named from another visit to it, or left out when none was.
+            visit("2025-04-05T10:00:00Z", "https://youtu.be/tinyKitch02", "YouTube"),
+            visit("2025-04-02T10:00:00Z", yt + "noTitle0004", "YouTube"),
+            # Not a video: YouTube's home page, a channel, a search, and YouTube Music (songs).
+            visit("2025-04-02T11:00:00Z", "https://www.youtube.com/", "YouTube"),
+            visit("2025-04-02T11:01:00Z", "https://www.youtube.com/@MadeUpChannel", "Made Up Channel - YouTube"),
+            visit("2025-04-02T11:02:00Z", "https://www.youtube.com/results?search_query=scarf", "scarf - YouTube"),
+            visit("2025-04-02T11:03:00Z", "https://music.youtube.com/watch?v=loomSong005", "Loom Song - YouTube Music"),
+            # Watches Google's history has too: by the video, by its title; and a song of an artist's channel.
+            visit("2025-04-04T18:04:00Z", yt + "gearRatio06", "Gear Ratios Explained - YouTube"),
+            visit("2025-04-06T12:05:00Z", yt + "breadHome08", "Bread at Home - YouTube"),
+            visit("2025-04-08T12:00:00Z", yt + "loomSong010", "Loom Song - YouTube"),
+            # The gear video again days later, which only the browser saw: its channel is Google's.
+            visit("2025-04-09T18:00:00Z", yt + "gearRatio06", "Gear Ratios Explained - YouTube"),
+        ]
+        out, records = self.watching(browsing + [
+            google("2025-04-04T18:00:00Z", "Gear Ratios Explained", "Engine Lab", yt + "gearRatio06"),
+            google("2025-04-06T12:00:00Z", "Bread at Home"),
+            google("2025-03-01T08:00:00Z", "Loom Song", "The Looms - Topic", yt + "loomSong010"),
+        ])
+        # Google's two, and from the browser: the scarf twice, the kitchen twice, the boat, the pots, and the gears again.
+        self.assertEqual((out["videos"], out["from"]), (9, {"YouTube": 9}))
+        self.assertEqual(sorted((r["title"], r["count"]) for r in out["rewatched"]),
+                         [("Gear Ratios Explained", 2), ("Knitting a Scarf", 2), ("Tiny Kitchen Tour", 2)])
+        self.assertEqual([(c["name"], c["count"]) for c in out["top_channels"]], [("Engine Lab", 2)])
+        night = out["nights"]["2025-04-01"]
+        self.assertEqual(night[0], 2, "the scarf and the kitchen, that evening")
+        self.assertEqual(records[night[1]], ("Knitting a Scarf - YouTube", "2025-04-01T20:00:00Z"), "it opens the first visit")
+        self.assertTrue(out["youtube_history"])
+        # Browsing alone: every watch page is a video (the gears twice, the bread, the song), none with a channel, and
+        # the page says Google's history would add more.
+        alone, _ = self.watching(browsing)
+        self.assertEqual((alone["videos"], alone["channels"], alone["top_channels"]), (10, 0, []))
+        self.assertIn("Gear Ratios Explained", [r["title"] for r in alone["rewatched"]])
+        self.assertFalse(alone["youtube_history"])
+
+
+class ExploreMaking(unittest.TestCase):
+    """Curiosity and What You Made, on make_fixtures.making_corpus."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = Path(cls.tmp.name).resolve()
+        cls.corpus = Path(make_fixtures.making_corpus(root / "corpus"))
+        cls.env = {k: v for k, v in os.environ.items() if k != "CORPUS_DIR"}
+        cls.env.update(CORPUS_DIR=str(cls.corpus), UMP_REPO=str(REPO), UMP_TZ="UTC", UMP_EXPLORE_CACHE=str(root / "cache"),
+                       PYTHONDONTWRITEBYTECODE="1")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    run_explore = Explore.run_explore
+
+    def test_curiosity_words_holes_and_tidied_searches(self):
+        out = self.run_explore("curiosity")
+        y = out["years"]["2025"]
+        # Chrome's "paper cranes - Google Search" a few seconds after Google's "paper cranes" is the one search.
+        self.assertEqual((out["searches"], y["count"]), (70, 46))
+        self.assertNotIn("paper cranes - Google Search", [e["q"] for t in y["topics"] for e in t["examples"]] + [q["q"] for q in y["top"]])
+        self.assertIn(("Corner Bakery", 2), [(q["q"], q["count"]) for q in y["top"]], "a place looked up in Maps, by its name, the same each time")
+        tokyo = next(t for t in y["topics"] if t["word"] == "tokyo")
+        self.assertEqual(tokyo["months"], [0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0], "every Tokyo search in March")
+        self.assertEqual(sum(tokyo["months"]), tokyo["count"])
+        self.assertEqual(tokyo["examples"][0]["q"], "tokyo food markets", "the latest first")
+        self.assertLessEqual(len(tokyo["examples"]), 6)
+        self.assertEqual(len(y["holes"]), 1, "one evening down a rabbit hole; Tokyo's searches were days apart")
+        hole = y["holes"][0]
+        self.assertEqual((hole["word"], hole["count"]), ("sourdough starter", 5), "named for the phrase they all share")
+        self.assertEqual([s["q"] for s in hole["searches"]][:2], ["sourdough starter", "sourdough starter feeding schedule"])
+        self.assertEqual(out["years"]["2024"]["holes"], [])
+
+    def test_made_projects_writing_and_ai(self):
+        out = self.run_explore("made")
+        projects = {p["name"]: p for p in out["projects"]}
+        self.assertEqual(set(projects), {"engine", "loom"}, "the engine's second folder is the same project")
+        self.assertEqual(projects["engine"]["commits"], 6, "each commit once, not once per folder")
+        self.assertEqual(projects["engine"]["months"], {"2024-06": 2, "2024-11": 1, "2025-02": 3})
+        self.assertEqual(out["projects"][0]["name"], "loom", "the latest worked on first")
+        w = {p["title"]: p for p in out["writing"]}
+        self.assertEqual((w["On weaving"]["words"], w["On weaving"]["from"]), (1200, "Notes"))
+        self.assertEqual((w["Loom plans"]["from"], w["Engine notes.docx"]["from"]), ("Notion", "Documents"))
+        self.assertEqual([p["ts"] for p in out["writing"]], sorted(p["ts"] for p in out["writing"]), "oldest first")
+        self.assertEqual(out["ai"], {"2025": {"ChatGPT": 2, "Codex": 1}}, "each conversation once, by app")
 
 
 class ExploreNotEnough(unittest.TestCase):
@@ -445,6 +807,20 @@ class TheyKnow(unittest.TestCase):
         self.assertEqual(self.out["ads_count"], 4)
         svc = {s["service"]: s for s in self.out["services"]}
         self.assertEqual((svc["Facebook"]["advertisers"], svc["Facebook"]["told"], svc["X"]["advertisers"]), (2, 2, 1))
+
+    def test_each_service_since_when_and_every_ad(self):
+        """What each one keeps: a service's earliest dated record and its dated records by month (ads, and each time
+        a company told it what you did); every company whose ads you saw, most first, with where."""
+        svc = {s["service"]: s for s in self.out["services"]}
+        self.assertEqual(svc["Facebook"]["since"], "2026-01-01T00:00:00Z", "the first time Night Owl Games told on you")
+        self.assertEqual(svc["Facebook"]["months"], {"2026-01": 2})
+        self.assertEqual(svc["Instagram"]["months"], {"2026-01": 1, "2026-02": 1})
+        self.assertEqual(svc["X"]["since"], "2026-02-03T10:00:00Z")
+        self.assertIsNone(svc["LinkedIn"]["since"], "nothing from LinkedIn has a date")
+        self.assertEqual(svc["LinkedIn"]["months"], {})
+        brands = self.out["ads"]["brands"]
+        self.assertEqual([(b["name"], b["count"], b["services"]) for b in brands], [("Acme Outdoor", 2, ["Instagram"]), ("Corner Bakery", 1, ["X"])])
+        self.assertEqual(brands[0]["rowid"], self.out["ads"]["top"][0]["rowid"])
 
 
 class ExploreCited(unittest.TestCase):

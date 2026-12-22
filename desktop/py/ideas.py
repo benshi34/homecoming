@@ -1,4 +1,4 @@
-"""Ideas for what to text in Text Yourself, when you don't know what to say: openers the person you type as might send,
+"""Ideas for what to text in Query a Past You, when you don't know what to say: openers the person you type as might send,
 fitted to that you's day. Made by rules, with no model: on this Mac, at once, whichever AI is picked.
 
 From the library, and only from before that you's time (the conversation's clock):

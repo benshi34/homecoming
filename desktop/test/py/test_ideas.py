@@ -1,4 +1,4 @@
-"""Tests for Text Yourself's ideas (desktop/py/ideas.py, through yourself.py ideas, as the app runs it): what to text as
+"""Tests for Query a Past You's ideas (desktop/py/ideas.py, through yourself.py ideas, as the app runs it): what to text as
 someone, from a small made-up library, at different yous' times. Everyone in it is made up; times are UTC, the Mac in
 Los Angeles. 2 March 2026 is a Monday."""
 

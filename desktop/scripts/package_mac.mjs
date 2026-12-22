@@ -6,7 +6,7 @@
 //                          day it was built, which About Homecoming shows), py/ and data/
 //   Resources/connectors/  the connectors, with the vendored iLEAPP and its packages (vendor/ileapp-packages, installed
 //                          here from its wheels)
-//   Resources/harness/, Resources/training/  the few harness files Text Yourself's reply is made with (below)
+//   Resources/harness/, Resources/training/  the few harness files Query a Past You's replies are made with (below)
 //   Resources/python/      its own Python 3.14, with cryptography and pypdf installed, compiled ahead of time
 // Two things are downloaded here, and each must match its pinned SHA-256: the standalone Python build
 // (astral-sh/python-build-standalone) and pypdf's wheel. Electron is the one npm ci installed, zipped for the packager.
@@ -206,7 +206,7 @@ step('The connectors');
 const connectors = path.join(STAGE, 'connectors');
 copyTree(path.join(REPO, 'connectors'), connectors, (rel) => rel === 'tests' || rel.startsWith('tests/'));
 
-// Text Yourself's reply is the harness's own (desktop/py/yourself.py): the few files of it that run without the training
+// Query a Past You's reply is the harness's own (desktop/py/yourself.py): the few files of it that run without the training
 // stack, at the places they have in the repository (Resources/harness, Resources/training).
 step('The reply loop');
 const harness = path.join(STAGE, 'harness');
@@ -266,7 +266,7 @@ const [built] = await packager({
   appBundleId: TEST_HOOKS ? 'org.homecoming.desktop.test' : 'org.homecoming.desktop', appVersion: PKG.version, appCategoryType: 'public.app-category.productivity', icon: path.join(DESKTOP, 'build', 'icon.icns'),
   asar: false, prune: false, overwrite: true, darwinDarkModeSupport: true,
   // What macOS shows when it asks whether Homecoming may control Mail (ENTITLEMENTS).
-  extendInfo: { NSAppleEventsUsageDescription: 'Homecoming uses Mail to send the data requests you choose to send.' },
+  extendInfo: { NSAppleEventsUsageDescription: 'Homecoming uses Mail to send the data requests you choose to send, and Photos to show you a photo or video you open there.' },
 });
 const appPath = path.join(OUT, `${PKG.productName}.app`);
 fs.renameSync(path.join(built, `${PKG.productName}.app`), appPath);

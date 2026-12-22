@@ -182,16 +182,18 @@ function HomeDemo() {
 
 const LAST_YEAR = new Date().getFullYear() - 1; // the examples' last whole year, when this person moved to Chicago
 const QUESTION = 'Who did I talk to most the year I moved to Chicago?';
-const ANSWER = `Mostly **Maya Chen**: [4,212 messages](record:101) in ${LAST_YEAR}, almost twice anyone else. Then Jordan Reyes (2,180) and your [Climbing crew](record:102) group chat (1,544). August was your busiest month, the month you moved.\n\nThe evening Maya found the apartment:\n[[chat:202-206]]`;
+const ANSWER = `Mostly **Maya Chen**: [4,212 messages](record:101) in ${LAST_YEAR}, almost twice anyone else. Then Jordan Reyes (2,180) and your [Climbing crew](record:102) group chat (1,544). August was your busiest month, the month you moved.\n\nThe evening Maya found the apartment:\n[[chat:201-206]]\n\nAnd your first weeks there, by the lake:\n[[photos:401,402,403]]`;
 const LOOKUPS: { at: number; done: number; e: Extract<AskEvent, { t: 'tool' }>; text: string; seconds: number }[] = [
   { at: 500, done: 1300, seconds: 0.4, e: { t: 'tool', id: 'a', name: 'search', input: { query: 'moving to Chicago', source: 'imessage' } },
     text: `3 matches\n${LAST_YEAR}-08-02  Maya Chen: "first night in the Chicago apartment!!"\n${LAST_YEAR}-07-14  You: "the move is Aug 1, help me pack?"\n${LAST_YEAR}-06-30  Jordan Reyes: "so Chicago is really happening"` },
   { at: 1500, done: 2200, seconds: 0.3, e: { t: 'tool', id: 'b', name: 'sql', input: { query: `SELECT author, count(*) AS n FROM records WHERE kind = 'message' AND ts LIKE '${LAST_YEAR}%' GROUP BY author ORDER BY n DESC LIMIT 4` } },
     text: 'author        | n\nMaya Chen     | 4212\nJordan Reyes  | 2180\nClimbing crew | 1544\nMom           | 1306' },
+  { at: 2400, done: 3000, seconds: 0.3, e: { t: 'tool', id: 'c', name: 'search', input: { query: 'Chicago', source: 'photos' } },
+    text: `3 photos\n${LAST_YEAR}-08-09  Lakefront Trail, Chicago\n${LAST_YEAR}-08-23  Lakefront Trail, Chicago\n${LAST_YEAR}-09-06  Lakefront Trail, Chicago` },
 ];
 // Tokens of the answer as it streams in: a link or bold phrase arrives whole, so no half-written markup shows.
 const TOKENS = ANSWER.match(/(\[[^\]]*\]\([^)]*\)|\*\*[^*]+\*\*|\S+)\s*/g) ?? [ANSWER];
-const TEXT_AT = 2500, PER_TOKEN = 55;
+const TEXT_AT = 3300, PER_TOKEN = 55;
 const STARTED = `${LAST_YEAR + 1}-01-12T19:00:00.000Z`, ENDED = `${LAST_YEAR + 1}-01-12T19:00:06.000Z`;
 
 function turnAt(t: number): { turn: AskTurn; live: boolean } {
@@ -224,16 +226,20 @@ function ExploreDemo({ stop }: { stop: () => void }) {
   );
 }
 
-function AskDemo() {
-  const t = useElapsed(TEXT_AT + TOKENS.length * PER_TOKEN + 200);
+// How long the Ask demo takes to play through (Ask's start page plays it again after a pause: intro.tsx).
+export const ASK_DEMO_MS = TEXT_AT + TOKENS.length * PER_TOKEN + 200;
+
+export function AskDemo() {
+  const t = useElapsed(ASK_DEMO_MS);
   const { turn, live } = turnAt(t);
-  // The answer outgrows the stage once the conversation comes in: follow it down, the way Ask does.
+  // The answer outgrows the stage once the conversation comes in: follow it down, the way Ask does. Shown finished, with
+  // Reduce Motion, it stays at the top, the question in view.
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = box.current;
-    if (el && el.scrollHeight > el.clientHeight) el.scrollTo({ top: el.scrollHeight, behavior: reducedMotion() ? 'auto' : 'smooth' });
+    if (el && !reducedMotion() && el.scrollHeight > el.clientHeight) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }, [Math.floor(t / 150), live]);
-  return <div className="demo-ask" ref={box}><EmbedSourceContext.Provider value={exampleEmbed}><Turn turn={turn} live={live} onRecord={() => {}} /></EmbedSourceContext.Provider></div>;
+  return <div className="demo-ask" ref={box}><EmbedSourceContext.Provider value={exampleEmbed}><Turn turn={turn} live={live} onRecord={() => {}} meta={false} /></EmbedSourceContext.Provider></div>;
 }
 
 // The Explore page at a desktop size, scaled to fit, and a pointer that browses it: the home tiles, then into Your

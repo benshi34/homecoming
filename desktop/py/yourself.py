@@ -1,4 +1,4 @@
-"""Text Yourself: a model answers as you in one of your own chats, from your library as it stood at a time you pick.
+"""Query a Past You: a model answers as you in one of your own chats, from your library as it stood at a time you pick.
 
 The reply is the harness's, as its evaluations run it (harness/codex_loop.py with the SQL tool of harness/sqlview.py, then
 harness/revise.py): the last turns of the chat, lookups on the `records` table cut at the reply's time, a draft, and the
@@ -41,7 +41,6 @@ import json
 import os
 import re
 import sqlite3
-import subprocess
 import sys
 import tempfile
 from contextlib import closing
@@ -58,6 +57,8 @@ import codex_loop  # noqa: E402
 import index  # noqa: E402
 import revise  # noqa: E402
 import selves  # noqa: E402  (beside this file)
+import faces as pictures_of  # noqa: E402  (beside this file: faces.py; this file has its own faces())
+from faces import CROP, FACE, FRAME, TIGHTEST, handle_of, person_pictures, shown  # noqa: E402
 import sqlview  # noqa: E402
 
 # The setting the evaluations run (harness/messages_app.py's defaults for a model with the SQL tool).
@@ -162,26 +163,13 @@ def people(at):
 
 PORTRAIT_DAYS = 91  # a photo from the three months up to a you's day is of that you
 PORTRAITS = 12  # offered for each you: the first is shown, the rest are there to pick from
-# Your face this wide, as a share of the photo's longer side, is a photo of you rather than one you're in; wider still,
-# a portrait. And turned no further than this from upright (degrees): a selfie taken lying down is the right way up.
-# A portrait also shows your face clearly, by Photos' own score of it (0 to 1; blurred or blown out scores low).
-CLOSE, PORTRAIT = 0.1, 0.15
-UPRIGHT = 45
-CLEAR = 0.4
 PICTURE = 392  # a picture's side in pixels at most: twice the largest it's drawn (the 196-point picture under the pointer, on a Retina screen)
-FRAME = 2.4  # the square cut round your face, in face widths: the face, hair and shoulders
-# Near an edge the square is narrower, so your face stays in its middle, but never narrower than this (in face widths):
-# a face too close to an edge for that isn't a portrait (ranked after ones that are).
-TIGHTEST = 1.3
-CROP = 2  # how pictures are cut: a new number makes the pictures kept from before be made again
 FACELESS_NAMES = 5  # with no photo of you, the names in your photos offered as maybe yours
 
 
-def fits(face):
-    """Whether a square TIGHTEST face widths across could fit round your face with it in the middle. Its place is a
-    share of each side and its width a share of the longer one, and which side is longer isn't known here: so only a
-    face that couldn't, whichever side is the longer, counts as too near an edge (the cut itself measures the picture)."""
-    return 2 * min(face["x"], 1 - face["x"], face["y"], 1 - face["y"]) >= TIGHTEST * face["size"]
+def square(path, face, out, size=PICTURE):
+    """A picture of you cut square round your face (faces.square), PICTURE pixels a side at most unless asked for another."""
+    return pictures_of.square(path, face, out, size)
 
 
 def names_written():
@@ -195,7 +183,7 @@ def names_written():
 
 def my_names(also=()):
     """The names you go by, as Photos would have your face named: Your Setup's, and `also`, the one you said is you in
-    Photos when it's another (kept by Text Yourself alone: it never marks a message or a mail as yours)."""
+    Photos when it's another (kept by Query a Past You alone: it never marks a message or a mail as yours)."""
     return {n.casefold() for n in names_written()} | {str(n).strip().casefold() for n in also or () if str(n).strip()}
 
 
@@ -280,12 +268,6 @@ def portraits(cuts, picks=None, also=()):
         alone = m["face_count"] == 1 if isinstance(m.get("face_count"), int) else len(who) == 1
         mine.append((rowid, rid, ts, alone, face))
 
-    def shown(face):  # how well a photo shows you: 0 a portrait, 1 close, 2 small, turned over, or not known
-        if not face or abs(face.get("roll") or 0) > UPRIGHT or face["size"] < CLOSE:
-            return 2
-        clear = not isinstance(face.get("quality"), (int, float)) or face["quality"] >= CLEAR
-        return 0 if face["size"] >= PORTRAIT and clear and fits(face) else 1
-
     for version, cut in cuts.items():
         day = dt.datetime.fromisoformat(cut.replace("Z", "+00:00"))
         near = (day - dt.timedelta(days=PORTRAIT_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -307,44 +289,6 @@ def portraits(cuts, picks=None, also=()):
             out[version].append(one)
         out[version] += more[:PORTRAITS - len(out[version])]
     return out
-
-
-SIPS = "/usr/bin/sips"
-
-
-def square(path, face, out, size=PICTURE):
-    """The photo at `path` as a square JPEG at `out`, `size` pixels at most: cut round the face (its centre and width, as shares of the
-    picture) when there is one, with the face in its middle (narrower near an edge, down to TIGHTEST face widths), else
-    the middle of the photo, a little above centre where a head usually is. False when the picture can't be read."""
-    said = subprocess.run([SIPS, "-g", "pixelWidth", "-g", "pixelHeight", "-g", "orientation", str(path)], capture_output=True, text=True, timeout=30).stdout
-    dims = dict(re.findall(r"(pixelWidth|pixelHeight|orientation): (\S+)", said))
-    try:
-        w, h = int(dims["pixelWidth"]), int(dims["pixelHeight"])
-    except (KeyError, ValueError):
-        return False
-    small = min(w, h)
-    # Photos' own previews are stored as they're displayed. A file that's turned when shown (an original) isn't cut
-    # round a face: its place is measured on the picture as displayed, not as stored.
-    if face and dims.get("orientation") in (None, "<nil>", "1"):
-        fx, fy, width = face["x"] * w, face["y"] * h, face["size"] * max(w, h)
-        room = 2 * min(fx, fy, w - fx, h - fy)  # the widest square with the face in its middle
-        side = int(min(small, max(min(FRAME * width, max(room, TIGHTEST * width)), small * 0.15)))
-        x, y = fx - side / 2, fy - side / 2
-    else:
-        side, x, y = small, (w - small) / 2, (h - small) * 0.3
-    x, y = int(min(max(x, 0), w - side)), int(min(max(y, 0), h - side))
-    # Told to start at 0 0, sips cuts from the middle instead: a face in the top left corner was cut out. One pixel in,
-    # along a side with room, is the corner as near as makes no difference.
-    if (x, y) == (0, 0) and side < max(w, h):
-        x, y = (0, 1) if side < h else (1, 0)
-    # Cut, then sized, as two steps: asked for both at once, sips sizes the cut piece by the whole picture's scale.
-    cut = subprocess.run([SIPS, "-s", "format", "jpeg", "-s", "formatOptions", "90", "-c", str(side), str(side), "--cropOffset", str(y), str(x),
-                          str(path), "--out", str(out)], capture_output=True, timeout=60)
-    if cut.returncode or not Path(out).exists():
-        return False
-    if side <= size:  # a smaller cut is kept as it is: never blown up past what the photo has
-        return True
-    return subprocess.run([SIPS, "-s", "formatOptions", "80", "-Z", str(size), str(out)], capture_output=True, timeout=60).returncode == 0
 
 
 def pictures(photos, cache):
@@ -369,7 +313,7 @@ def pictures(photos, cache):
             f = cache / f"{name}.jpg"
             if not f.exists():
                 with tempfile.TemporaryDirectory(dir=cache) as tmp:  # whole, or not there: two asking at once is fine
-                    if not square(path, face, Path(tmp) / "picture.jpg"):
+                    if not square(path, face, Path(tmp) / "picture.jpg", PICTURE):
                         continue
                     (Path(tmp) / "picture.jpg").replace(f)
             out[str(p["rowid"])] = "data:image/jpeg;base64," + base64.b64encode(f.read_bytes()).decode()
@@ -378,58 +322,16 @@ def pictures(photos, cache):
 
 # ---------------------------------------------------------------- a picture of each person
 
-FACE = 96  # a person's picture's side in pixels: more than twice the largest it's drawn (28 points, in the list)
-
-
-def handle_of(source, thread):
-    """The number or email a one-to-one chat is with, when its id says it: a Messages chat's id ends with it
-    (iMessage;-;+14155550123), and a WhatsApp chat's is the number at WhatsApp's server. None for the rest."""
-    thread = thread or ""
-    if source == "imessage" and ";-;" in thread:
-        return thread.split(";-;", 1)[1]
-    if source == "phone_whatsapp":
-        user, _, server = thread.partition("@")
-        return f"+{user}" if server in ("s.whatsapp.net", "c.us") and user.isdigit() else None
-    return None
-
-
 def faces(people, cache):
-    """{person id: data URL}: a small square picture of each person you have one of, by the number or email their chat
-    is with (contacts.pictures: the photo on their card on this Mac or the iPhone, else the one they shared with you in
-    Messages). A number saved without its country code matches by its last digits, when only one does. Made on this Mac
-    and kept in `cache`, by what the picture is."""
-    if str(REPO / "connectors") not in sys.path:
-        sys.path.append(str(REPO / "connectors"))
-    import contacts  # connectors/contacts.py
-    found = contacts.pictures()
-    if not found:
-        return {}
-    tails = {}
-    for k in found:
-        if t := contacts.tail(k):
-            tails.setdefault(t, []).append(k)
-    cache = Path(cache)
-    cache.mkdir(parents=True, exist_ok=True)
-    out = {}
-    for p in people:
-        handle = contacts.norm_handle(handle_of(p.get("source"), p.get("thread")) or "")
-        if not handle:
-            continue
-        pic = found.get(handle)
-        if pic is None and (t := contacts.tail(handle)) and len(tails.get(t, ())) == 1:
-            pic = found[tails[t][0]]
-        if pic is None:
-            continue
-        f = cache / f"{hashlib.sha256(pic + json.dumps([FACE, CROP]).encode()).hexdigest()}.jpg"
-        if not f.exists():
-            with tempfile.TemporaryDirectory(dir=cache) as tmp:  # whole, or not there
-                photo = Path(tmp) / "photo"
-                photo.write_bytes(pic)
-                if not square(photo, None, Path(tmp) / "face.jpg", FACE):
-                    continue
-                (Path(tmp) / "face.jpg").replace(f)
-        out[p["id"]] = "data:image/jpeg;base64," + base64.b64encode(f.read_bytes()).decode()
-    return out
+    """{person id: data URL}: a small square picture of each person you have one of (faces.py: the photo on their card,
+    found by the number or email their chat is with, else their face from a photo Photos names them in, by their name
+    there), made on this Mac and kept in `cache`."""
+    import explore  # desktop/py/explore.py, beside this file: its way to a photo's picture
+    want = [{"id": p["id"], "handles": [handle_of(p.get("source"), p.get("thread"))], "names": [p["name"]] if p.get("name") else []} for p in people]
+    if not DB.is_file():
+        return person_pictures(want, cache, size=FACE)
+    with closing(ro(DB)) as con:
+        return person_pictures(want, cache, con, explore.preview_file, size=FACE)
 
 
 def history(con, person, at, zone, name):

@@ -1,4 +1,4 @@
-"""Text Yourself between two yous: you on one day texting you on another, each written by the model as that you.
+"""Query a Past You between two yous: you on one day texting you on another, each written by the model as that you.
 
 Each side is the same reply as a chat with someone else (yourself.py: the SQL lookups of harness/sqlview.py, then a
 rewrite into your words), with three things changed:
@@ -105,6 +105,7 @@ def messages(job, side, system_text, zone, name):
     mine = 0 if side == "me" else 1
     zones = SimpleNamespace(zone=lambda t: zone)
     sender = label(name, clocks(job)[1 - mine].astimezone(zone))
+    # The chat's app as the model reads it: still "Text Yourself" (the tab's old name), so replies don't change with the rename.
     head = f"Chat: {sender} (Text Yourself, {build_sft.place(zone.key)} time)"
     msgs = [dict(role="system", content=system_text)]
     incoming = []

@@ -1,5 +1,5 @@
 {
-  "about": "Text Yourself's ideas (ideas.py). everyday: the study's 100 chat prompts (Chat Prompts v2, IRB 89519), each as a text a friend would open with; n is the prompt's number there, changes marks one whose answer moves over the years (shown more with a past you). dates: by the month and day of the you's date (from and to are MM-DD, both days included; from after to runs over New Year), {year} its year, {next_year} the one after. week: by the weekday (0 Monday) and the hour on that you's clock.",
+  "about": "Query a Past You: its ideas (ideas.py). everyday: the study's 100 chat prompts (Chat Prompts v2, IRB 89519), each as a text a friend would open with; n is the prompt's number there, changes marks one whose answer moves over the years (shown more with a past you). dates: by the month and day of the you's date (from and to are MM-DD, both days included; from after to runs over New Year), {year} its year, {next_year} the one after. week: by the weekday (0 Monday) and the hour on that you's clock.",
   "everyday": [
     {"n": 1, "theme": "People", "text": "ok who's your favorite person rn", "changes": true},
     {"n": 2, "theme": "People", "text": "who have you been texting the most lately", "changes": true},

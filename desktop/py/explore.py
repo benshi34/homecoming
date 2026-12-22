@@ -10,11 +10,11 @@ open it.
     python3 explore.py places               where your photos were taken, and trips: stretches of days away from home
     python3 explore.py rhythms              when in the day and week you message, browse, search, watch and code
     python3 explore.py firsts               firsts: each person, country, city, project and app
-    python3 explore.py made                 what you made, day by day: code, writing, posts, photos
+    python3 explore.py made                 what you made, day by day: code, writing, posts, photos; projects, every piece of writing, AI by app
     python3 explore.py groups               every group chat, from any app: who talks, when, its own words and emoji
     python3 explore.py listening            the music you played: artists and songs by year, your eras, songs on repeat
     python3 explore.py movement             your steps and sleep over the years: best days, streaks, bedtimes, trips
-    python3 explore.py curiosity            what you searched for: each year's own topics, questions, searches before trips
+    python3 explore.py curiosity            what you searched for: each year's own topics, questions, rabbit holes, searches before trips
     python3 explore.py watching             what you watched: channels and shows, rewatches, late nights
     python3 explore.py journeys             every time you went somewhere far, worked out from where your photos (or
                                             anything else with a location) were made; which of them were flights
@@ -25,7 +25,10 @@ open it.
     python3 explore.py records ROWID,...    records in brief, for an event's list of them
     python3 explore.py stream-build         write corpus/stream/ now (the one command here that writes; the index
                                             rebuild also does it, for the months that changed)
-    python3 explore.py thumbs ROWID,...     small JPEGs of photos, base64
+    python3 explore.py thumbs ROWID,...     small JPEGs of photos, base64; and which are videos, how long
+    python3 explore.py media ROWID          a photo or video's file to play on this Mac, if it's here, and its id in Photos
+    python3 explore.py faces KEY|NAME ...   a picture of each person (faces.py): their card's photo, else their face in
+                                            Photos, else none
     python3 explore.py thread ROWID [before|after TS]   the conversation a message is in: its day, and a little
                                             either side; or the next messages before or after a time
     python3 explore.py embed KIND SPEC      what an Ask answer shows in place: a conversation, photos, a map, a day,
@@ -38,6 +41,7 @@ lines on stderr starting "@progress " say how far it is (JSON: the steps, then t
 app's loading screen.
 """
 import base64
+import bisect
 import collections
 import hashlib
 import json
@@ -51,15 +55,18 @@ import tempfile
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
 REPO = Path(os.environ.get("UMP_REPO") or Path(__file__).resolve().parents[2])
 CORPUS = Path(os.environ.get("CORPUS_DIR") or REPO / "corpus")
 sys.path.insert(0, str(REPO / "connectors"))
 from library_paths import photos_libraries, record_path  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from faces import handle_of  # noqa: E402  (desktop/py/faces.py, beside this file)
 DB = CORPUS / "corpus.db"
 CACHE = Path(os.environ.get("UMP_EXPLORE_CACHE") or Path(tempfile.gettempdir()) / "ump-explore")
-VERSION = 4  # bump when an artifact's shape changes, so old cached results aren't served
+VERSION = 9  # bump when an artifact's shape changes, so old cached results aren't served
 
 CHATS = ("imessage", "instagram", "messenger", "discord", "phone_whatsapp", "whatsapp", "whatsapp_export")
 ONE_SIDED = {"discord"}  # exports that keep only your own messages
@@ -390,6 +397,7 @@ MESSAGES = f"kind = 'message' and source in ({','.join(repr(s) for s in CHATS)})
 # name, or stays with its own app (Instagram's Alex and Messenger's needn't be one). A connector that knows
 # (meta.person_id) joins whatever it says.
 CONTACT_NAMED = ("imessage", "phone_whatsapp", "whatsapp", "whatsapp_export", "calls")
+HANDLES = 6  # numbers and emails kept for each person, for their picture: a card has a few at most
 
 
 def person_meta(meta):
@@ -461,7 +469,7 @@ def _people(con, mine, pg):
         if not p:
             p = P[k] = {"key": k, "names": collections.Counter(), "messages": 0, "sent": 0, "apps": collections.Counter(),
                         "years": collections.Counter(), "first": None, "last": None, "calls": 0, "call_minutes": 0.0,
-                        "photos": 0, "starts_me": 0, "starts_them": 0, "_last": {}}
+                        "photos": 0, "starts_me": 0, "starts_them": 0, "_last": {}, "handles": set()}
         p["names"][name] += 1
         return p
 
@@ -471,6 +479,8 @@ def _people(con, mine, pg):
         p = person(k, name)
         p["messages"] += 1
         p["sent"] += is_me
+        if len(p["handles"]) < HANDLES and (h := handle_of(source, thread)):
+            p["handles"].add(h)
         p["apps"][source] += 1
         p["years"][t.year] += 1
         if not p["first"]:
@@ -492,6 +502,8 @@ def _people(con, mine, pg):
             continue
         p = person(k, pm.get("person_name") or thread_name)
         p["calls"] += 1
+        if len(p["handles"]) < HANDLES and (h := handle_of("calls", thread)):
+            p["handles"].add(h)
         p["call_minutes"] += num(meta_of(meta).get("seconds")) / 60
     alias = merge_initials(P)
     # Photos often names people by first name alone ("Ada"): that's the one person you talk to with that first
@@ -516,6 +528,7 @@ def _people(con, mine, pg):
         if p["messages"] + p["calls"] == 0:
             continue
         p.pop("_last")
+        p["handles"] = sorted(p["handles"])  # for their picture (faces): never sent to the window
         p["photo_keys"] = sorted(p.get("photo_keys", ()))
         p["name"] = p.pop("names").most_common(1)[0][0]
         p["apps"] = dict(p["apps"].most_common())
@@ -549,7 +562,7 @@ def merge_initials(P):
         full = b["names"].most_common(1)[0][0]
         for f in ("messages", "sent", "calls", "call_minutes", "photos", "starts_me", "starts_them"):
             b[f] += a[f]
-        for f in ("names", "apps", "years"):
+        for f in ("names", "apps", "years", "handles"):
             b[f].update(a[f])
         b["names"][full] += 10 ** 9  # shown by the full name, not the initial
         b["first"] = min(filter(None, (a["first"], b["first"])), key=lambda x: x["ts"], default=None)
@@ -594,10 +607,12 @@ def _person(con, mine, k, entry, keys, photo_keys, pg):
             if t:
                 calls.append({"ts": t.isoformat(), "rowid": rowid, "minutes": round(num(m.get("seconds")) / 60, 1),
                               "type": m.get("type"), "direction": m.get("direction")})
-    photos = []
+    photos, photo_months = [], collections.Counter()
     for rowid, ts, text, meta in con.execute("select rowid, ts, text, meta from records where source = 'photos' and text like '%People:%' order by ts"):
         if any(key(n) in photo_keys for n in people_in_photo(text)):
             photos.append(rowid)
+            if t := parse(ts):
+                photo_months[t.strftime("%Y-%m")] += 1
     sample.sort()
     # Busiest days: the days you talked most, each with its first message.
     days = collections.Counter(t.date().isoformat() for t, _, _ in sample)
@@ -605,9 +620,71 @@ def _person(con, mine, k, entry, keys, photo_keys, pg):
     for t, rowid, _ in sample:
         first_of.setdefault(t.date().isoformat(), rowid)
     busiest = [{"date": d, "messages": n, "rowid": first_of[d]} for d, n in days.most_common(8)]
+    # The story of you two, month by month: yours, theirs, and the month's first message, to read it from there.
+    story = {}
+    for t, rowid, me in sample:
+        m = story.setdefault(t.strftime("%Y-%m"), [0, 0, rowid])
+        m[0 if me else 1] += 1
+    longest = max(calls, key=lambda c: c["minutes"], default=None)
+    words, emoji = both_words(con, sample, name, entry, mine)
     return {"key": k, "name": name, "months": {m: dict(c) for m, c in sorted(months.items())}, "hours": hours,
             "calls": calls[-200:], "call_count": len(calls), "photos": photos, "photo_count": len(photos),
-            "busiest_days": busiest, "first": sample[0][1] if sample else None, "last": sample[-1][1] if sample else None}
+            "busiest_days": busiest, "first": sample[0][1] if sample else None, "last": sample[-1][1] if sample else None,
+            "story": story, "photo_months": dict(sorted(photo_months.items())), "words": words, "emoji": emoji,
+            "longest_call": longest if longest and longest["minutes"] > 0 else None}
+
+
+def both_words(con, sample, name, entry, mine):
+    """The words and emoji you both use with someone: each of you two or more times, and (for words) far more with
+    them than in your other one-on-one chats, with the first message either of you used each in. Reactions ("Loved
+    ...") and links aren't anyone's words; nor are your names."""
+    if not sample:
+        return [], []
+    order = {rowid: (t, me) for t, rowid, me in sample}
+    ids = list(order)
+    per = {}  # word -> [yours, theirs, first rowid, first time]
+    emo = {}
+    for c in range(0, len(ids), 900):
+        chunk = ids[c:c + 900]
+        for rowid, text in con.execute(f"select rowid, text from records where rowid in ({','.join('?' * len(chunk))})", chunk):
+            body = re.sub(r"\[attachment: [^\]]*\]", " ", text or "")
+            if not body.strip() or REACTED.match(body):
+                continue
+            t, me = order[rowid]
+            for e in set(EMOJI.findall(body)):
+                x = emo.setdefault(e, [0, 0])
+                x[0 if me else 1] += 1
+            for w in set(WORD.findall(URLS.sub(" ", body).casefold().replace("’", "'"))):
+                w = w.replace("'", "")
+                if 3 <= len(w) <= 24 and w not in STOPWORDS and not UNSPACED.search(w):
+                    x = per.setdefault(w, [0, 0, rowid, t])
+                    x[0 if me else 1] += 1
+                    if t < x[3]:
+                        x[2], x[3] = rowid, t
+    # What's usual in your other one-on-one chats: a spread-out sample of them.
+    total = count_where(con, MESSAGES)
+    step = max(1, total // 40000)
+    base, n_base = collections.Counter(), 0
+    for (text,) in con.execute(f"select text from records where {MESSAGES} and rowid % ? = 0 limit 50000", (step,)):
+        n_base += 1
+        base.update({w.replace("'", "") for w in WORD.findall(URLS.sub(" ", text or "").casefold().replace("’", "'"))})
+    try:
+        own = [str(n) for n in json.loads((CORPUS / "identity.json").read_text()).get("names") or [] if n]
+    except (OSError, ValueError, AttributeError, TypeError):
+        own = []
+    names = {tok for n in [name or "", *(entry or {}).get("aliases", []), *own, *mine] for tok in WORD.findall(str(n).casefold())}
+    n_here = len(sample)
+    scored = []
+    for w, (a, b, rowid, _) in per.items():
+        if a < 2 or b < 2 or w in names:
+            continue
+        ratio = ((a + b) / n_here) / ((base[w] + 1) / (n_base + 1))
+        if ratio >= 3:
+            scored.append((min(a, b) * math.log(ratio), w, a, b, rowid))
+    scored.sort(reverse=True)
+    words = [{"word": w, "mine": a, "theirs": b, "rowid": r} for _, w, a, b, r in scored[:12]]
+    emoji = [{"emoji": e, "mine": a, "theirs": b} for e, (a, b) in sorted(emo.items(), key=lambda kv: -min(kv[1])) if a >= 2 and b >= 2][:8]
+    return words, emoji
 
 
 # ---------------------------------------------------------------- on this day
@@ -644,10 +721,11 @@ def on_this_day(md=None):
         if not rows:
             continue
         photos, places, threads, searches, watched, made, events, calls, steps = [], collections.Counter(), {}, [], [], [], [], [], None
-        watch_count = 0
+        watch_count = videos = 0
         for rowid, source, kind, ts, is_me, author, thread, thread_name, participants, title, text, meta in rows:
             if source == "photos":
                 photos.append(rowid)
+                videos += meta_of(meta).get("type") == "video"
                 p = spot_of(text)
                 if p:
                     places[p] += 1
@@ -698,7 +776,8 @@ def on_this_day(md=None):
             t["rowid"], t["apps"], t["app"] = t.pop("first")[busiest], apps, " and ".join(apps)
             top.append(t)
         entry = {"year": y, "date": d.isoformat(), "ago": today.year - y,
-                 "photos": {"count": len(photos), "sample": spread(photos, 12), "ids": photos, "places": [p for p, _ in places.most_common(4)]},
+                 "photos": {"count": len(photos), "videos": videos, "sample": spread(photos, 12), "ids": photos,
+                            "places": [p for p, _ in places.most_common(4)]},
                  "messages": {"count": sum(t["messages"] for t in top), "threads": top, "conversations": len(top)},
                  "calls": calls, "searches": searches, "search_count": len(searches), "watched": watched,
                  "watch_count": watch_count, "made": made, "made_count": len(made), "events": events, "steps": steps}
@@ -765,55 +844,138 @@ def _places(con, pg):
     cells = {}
     for t, lat, lon, place, country, rowid in pts:
         c = cells.setdefault((round(lat, 1), round(lon, 1)), {"lat": 0.0, "lon": 0.0, "photos": 0, "places": collections.Counter(),
-                                                               "first": t, "last": t, "rowid": rowid, "days": set()})
+                                                               "first": t, "last": t, "rowid": rowid, "days": set(),
+                                                               "years": collections.Counter(), "ids": []})
+        c["ids"].append(rowid)
         c["lat"] += lat
         c["lon"] += lon
         c["photos"] += 1
         c["last"] = t
         c["days"].add(t.date())
+        c["years"][str(t.year)] += 1
         if place:
             c["places"][place] += 1
     points = [{"lat": round(c["lat"] / c["photos"], 4), "lon": round(c["lon"] / c["photos"], 4), "photos": c["photos"],
                "days": len(c["days"]), "place": c["places"].most_common(1)[0][0] if c["places"] else None,
-               "first": c["first"].date().isoformat(), "last": c["last"].date().isoformat(), "rowid": c["rowid"]}
+               "first": c["first"].date().isoformat(), "last": c["last"].date().isoformat(), "rowid": c["rowid"],
+               "sample": spread(c["ids"], 4),  # a few photos from there, first to last, shown on hover
+               "years": dict(sorted(c["years"].items()))}  # photos there each year, for the map's year by year
               for c in cells.values()]
     points.sort(key=lambda p: -p["photos"])
     pg.step(1)
-    trips = find_trips(con, pts, pg=pg)
+    homes = []
+    trips = find_trips(con, pts, pg=pg, homes=homes)
     countries = collections.Counter()
     cities = collections.Counter()
+    passport = {}  # each country, from the first day you were there
     for t, lat, lon, place, country, rowid in pts:
         if country:
             countries[country] += 1
+            e = passport.setdefault(country, {"country": country, "first": t.date().isoformat(), "rowid": rowid, "photos": 0,
+                                              "days": set(), "places": collections.Counter(), "ids": []})
+            e["ids"].append(rowid)
+            e["last"] = t.date().isoformat()
+            e["photos"] += 1
+            e["days"].add(t.date())
+            if place:
+                e["places"][place] += 1
         if place:
             cities[place] += 1
     return {"points": points, "trips": trips, "photos_with_place": len(pts), "countries": dict(countries.most_common()),
             "places": len(cities), "first": pts[0][0].date().isoformat() if pts else None,
-            "last": pts[-1][0].date().isoformat() if pts else None}
+            "last": pts[-1][0].date().isoformat() if pts else None,
+            "passport": [{**{k: v for k, v in e.items() if k not in ("days", "places", "ids")}, "days": len(e["days"]), "sample": spread(e["ids"], 4),
+                          "places": [p for p, _ in e["places"].most_common(3)], "years": sorted({str(d.year) for d in e["days"]}),
+                          "trips": sum(e["country"] in tr["countries"] for tr in trips)} for e in passport.values()],
+            "homes": homes}
 
 
-def find_trips(con, pts, away_km=100, gap_days=2, pg=None):
-    """Stretches of days whose photos are far from home. Home is where you took photos on the most days in the
-    90 days around (it moves when you move); a trip is consecutive days away, allowing a couple of days without
-    photos in between."""
-    if not pts:
-        return []
+def homes_by_day(pts):
+    """Where home was on each day with photos, to half a degree: where you took photos on the most days in the 90 days
+    around (it moves when you move). With each day's photos."""
     by_day = collections.defaultdict(list)
     for p in pts:
         by_day[p[0].date()].append(p)
     days = sorted(by_day)
-    coarse = {d: collections.Counter((round(p[1] * 2) / 2, round(p[2] * 2) / 2) for p in by_day[d]) for d in days}
+    top = {d: collections.Counter((round(p[1] * 2) / 2, round(p[2] * 2) / 2) for p in by_day[d]).most_common(1)[0][0] for d in days}
 
     def home(d):
-        votes = collections.Counter()
-        for dd in days_between(d - timedelta(days=45), d + timedelta(days=45)):
-            if dd in coarse:
-                votes[coarse[dd].most_common(1)[0][0]] += 1
+        votes = collections.Counter(top[dd] for dd in days_between(d - timedelta(days=45), d + timedelta(days=45)) if dd in top)
         return votes.most_common(1)[0][0] if votes else None
+
+    return by_day, {d: home(d) for d in days}
+
+
+def home_bases(by_day, home, min_days=30):
+    """Where you lived, in order: runs of days with the same home, a run shorter than a month folded into the one
+    before (a few weeks somewhere else isn't a move). Each named by the place most of its photos at home say."""
+    runs = []
+    for d in sorted(home):
+        if home[d] is None:
+            continue
+        if runs and runs[-1]["h"] == home[d]:
+            runs[-1]["to"] = d
+        else:
+            runs.append({"h": home[d], "from": d, "to": d})
+    kept = []
+    for r in runs:
+        if kept and ((r["to"] - r["from"]).days < min_days or kept[-1]["h"] == r["h"]):
+            kept[-1]["to"] = r["to"]
+        else:
+            kept.append(r)
+    if len(kept) > 1 and (kept[0]["to"] - kept[0]["from"]).days < min_days:  # a short first run: part of the next
+        kept[1]["from"] = kept[0]["from"]
+        kept.pop(0)
+    out = []
+    for r in kept:
+        at = [p for d in days_between(r["from"], r["to"]) for p in by_day.get(d, ()) if km(r["h"], (p[1], p[2])) <= 50]
+        if not at:
+            continue
+        places = collections.Counter(p[3] for p in at if p[3])
+        countries = collections.Counter(p[4] for p in at if p[4])
+        out.append({"place": places.most_common(1)[0][0] if places else None, "country": countries.most_common(1)[0][0] if countries else None,
+                    "lat": round(sum(p[1] for p in at) / len(at), 3), "lon": round(sum(p[2] for p in at) / len(at), 3),
+                    "from": r["from"].isoformat(), "to": r["to"].isoformat(), "photos": len(at),
+                    "days": len({p[0].date() for p in at}), "rowid": at[0][5], "sample": spread([p[5] for p in at], 4)})
+    return out
+
+
+def trip_route(photos, near=15):
+    """A trip's stops in order: its photos one after another, a new stop on a new day or more than `near` km on."""
+    stops = []
+    for p in photos:
+        s = stops[-1] if stops else None
+        day = p[0].date().isoformat()
+        if s and s["date"] == day and km((s["lat"], s["lon"]), (p[1], p[2])) <= near:
+            s["photos"] += 1
+            s["lat"] += (p[1] - s["lat"]) / s["photos"]
+            s["lon"] += (p[2] - s["lon"]) / s["photos"]
+        else:
+            s = {"date": day, "lat": p[1], "lon": p[2], "photos": 1, "rowid": p[5], "places": collections.Counter()}
+            stops.append(s)
+        if p[3]:
+            s["places"][p[3]] += 1
+    return [{"date": s["date"], "lat": round(s["lat"], 4), "lon": round(s["lon"], 4),
+             "place": s["places"].most_common(1)[0][0] if s["places"] else None, "photos": s["photos"], "rowid": s["rowid"]} for s in stops]
+
+
+def find_trips(con, pts, away_km=100, gap_days=2, pg=None, homes=None):
+    """Stretches of days whose photos are far from home (homes_by_day); a trip is consecutive days away, allowing a
+    couple of days without photos in between. `homes`, a list, gets where you lived (home_bases)."""
+    if not pts:
+        return []
+    by_day, home_of = homes_by_day(pts)
+    days = sorted(by_day)
+    if homes is not None:
+        homes.extend(home_bases(by_day, home_of))
+    names = collections.defaultdict(collections.Counter)  # a home's name: the place its photos say most
+    for p in pts:
+        if p[3]:
+            names[(round(p[1] * 2) / 2, round(p[2] * 2) / 2)][p[3]] += 1
 
     away = {}
     for d in days:
-        h = home(d)
+        h = home_of[d]
         far = [p for p in by_day[d] if h and km(h, (p[1], p[2])) > away_km]
         if far and len(far) * 2 >= len(by_day[d]):  # most of that day's photos
             away[d] = (far, h)
@@ -850,6 +1012,8 @@ def find_trips(con, pts, away_km=100, gap_days=2, pg=None):
                     "countries": [c for c, _ in countries.most_common()], "farthest_km": round(km(h, (far[1], far[2]))),
                     "lat": round(sum(p[1] for p in photos) / len(photos), 3), "lon": round(sum(p[2] for p in photos) / len(photos), 3),
                     "sample": spread([p[5] for p in photos], 12), "photo_ids": [p[5] for p in photos],  # every one, in order
+                    # Where it went, stop by stop (each stop's photos are the next ones in photo_ids), from home.
+                    "route": trip_route(photos), "home": {"lat": h[0], "lon": h[1], "place": names[h].most_common(1)[0][0] if names[h] else None},
                     "people": trip_people(con, lo, hi, merged, ident),
                     "money": con.execute("select count(*) from records where source in ('phone_splitwise', 'phone_venmo') "
                                          "and ts >= ? and ts < ?", (lo, hi)).fetchone()[0]})
@@ -916,6 +1080,7 @@ def _rhythms(con, kinds, pg):
         pg.step(si)
         grid = [[0] * 24 for _ in range(7)]  # Monday first
         by_year = collections.defaultdict(lambda: [0] * 24)
+        grid_of_year = collections.defaultdict(lambda: [[0] * 24 for _ in range(7)])  # each year's own day by hour
         last_of_day, per_day = {}, collections.Counter()
         n = 0
         times = where() if callable(where) else (parse(ts, meta_of(meta).get("timezone") if meta else None) for ts, meta in con.execute(
@@ -927,6 +1092,7 @@ def _rhythms(con, kinds, pg):
             pg.tick(n)
             grid[t.weekday()][t.hour] += 1
             by_year[t.year][t.hour] += 1
+            grid_of_year[t.year][t.weekday()][t.hour] += 1
             # Late nights count toward the day before: a day runs from 5 am to 5 am.
             d = (t - timedelta(hours=5)).date()
             hrs = (t - datetime(d.year, d.month, d.day, tzinfo=t.tzinfo)).total_seconds() / 3600
@@ -947,6 +1113,7 @@ def _rhythms(con, kinds, pg):
                   "after_midnight": round(sum(total_by_hour[h] for h in range(0, 5)) / n, 3),
                   "weekend": round(sum(sum(grid[w]) for w in (5, 6)) / n, 3),
                   "years": {str(y): v for y, v in sorted(by_year.items())},
+                  "grids": {str(y): g for y, g in sorted(grid_of_year.items())},
                   # Median time of the day's last activity, as hours after midnight (25.5 = 1:30 am).
                   "bedtime": {str(y): round(sorted(v)[len(v) // 2], 2) for y, v in sorted(late.items()) if len(v) >= 30}}
     pg.step(len(kinds))
@@ -964,7 +1131,7 @@ def _rhythms(con, kinds, pg):
     if any(steps_by_day):
         steps = {"weekday": [round(sum(v) / len(v)) if v else 0 for v in steps_by_day],
                  "months": {m: round(sum(v) / len(v)) for m, v in sorted(steps_by_month.items())},
-                 "days": sum(len(v) for v in steps_by_day)}
+                 "days": sum(len(v) for v in steps_by_day), "goal": STEP_GOAL}
     return {"kinds": out, "steps": steps, "timezone": str(TZ)}
 
 
@@ -1085,7 +1252,66 @@ def _made(con, kinds, pg):
     return {"labels": {k: v[0] for k, v in kinds.items()}, "days": {d: dict(c) for d, c in sorted(days.items())},
             "totals": {y: dict(c) for y, c in sorted(totals.items())},
             "busiest": {k: {"count": v[0], "date": v[1], "rowid": v[2]} for k, v in biggest.items()},
-            "streak": {"days": best[0], "start": best[1], "end": best[2]}}
+            "streak": {"days": best[0], "start": best[1], "end": best[2]},
+            "projects": made_projects(con, kinds["code"][1]), "writing": made_writing(con, kinds["writing"][1]), "ai": made_ai(con, kinds["ai"][1])}
+
+
+def made_projects(con, where):
+    """Each project you committed to, first to last: one per repository (its copies in other folders are the same
+    one, by where it's pushed), each commit once (a copy has the same commits), month by month."""
+    groups = {}
+    for rowid, ts, thread, name, title, meta in con.execute(f"select rowid, ts, thread, thread_name, title, meta from records where ({where}) and ts is not null order by ts"):
+        t = parse(ts)
+        if not t:
+            continue
+        m = meta_of(meta)
+        k = str(m.get("remote") or thread or name or "")
+        g = groups.setdefault(k, {"names": collections.Counter(), "seen": set(), "months": collections.Counter(), "first": None, "last": None, "rowid": rowid})
+        tag = (t.isoformat(), title)
+        if tag in g["seen"]:
+            continue
+        g["seen"].add(tag)
+        g["names"][name or Path(str(thread or "")).name or "A project"] += 1
+        g["months"][t.strftime("%Y-%m")] += 1
+        g["first"] = g["first"] or t.isoformat()
+        g["last"], g["rowid"] = t.isoformat(), rowid
+    out = [{"name": g["names"].most_common(1)[0][0], "commits": len(g["seen"]), "first": g["first"], "last": g["last"], "rowid": g["rowid"],
+            "months": dict(sorted(g["months"].items()))} for g in groups.values() if g["seen"]]
+    return sorted(out, key=lambda p: (p["last"], p["commits"]), reverse=True)
+
+
+WRITING_FROM = {"apple_notes": "Notes", "notion": "Notion", "notion_export": "Notion", "documents": "Documents"}
+
+
+def made_writing(con, where):
+    """Every note and document, oldest first: its title (or first line), how many words, and where it was written."""
+    out = []
+    for rowid, source, ts, title, text in con.execute(f"select rowid, source, ts, title, text from records where ({where}) and ts is not null order by ts"):
+        t = parse(ts)
+        if not t:
+            continue
+        text = str(text or "")
+        name = str(title or "").strip() or next((ln.strip() for ln in text.splitlines() if ln.strip()), "") or "Untitled"
+        out.append({"title": name[:90], "words": len(text.split()), "ts": t.isoformat(), "rowid": rowid, "from": WRITING_FROM.get(source, "Writing")})
+    return out
+
+
+AI_APPS = {"chatgpt": "ChatGPT", "claude_ai": "Claude", "x": "Grok", "codex": "Codex", "claude-code": "Claude Code"}
+
+
+def made_ai(con, where):
+    """AI conversations each year, by the app they were in: one per conversation (counted the year it started)."""
+    seen, out = set(), collections.defaultdict(collections.Counter)
+    for source, ts, thread, meta in con.execute(f"select source, ts, thread, meta from records where ({where}) and ts is not null order by ts"):
+        if (source, thread) in seen:
+            continue
+        t = parse(ts)
+        if not t:
+            continue
+        seen.add((source, thread))
+        app = AI_APPS.get(str(meta_of(meta).get("tool") or "").lower()) if source == "ai_coding" else AI_APPS.get(source)
+        out[str(t.year)][app or "Other"] += 1
+    return {y: dict(c.most_common()) for y, c in sorted(out.items())}
 
 
 # ---------------------------------------------------------------- listening
@@ -1133,6 +1359,69 @@ def listening():
         return _listening(connect(), pg)
 
 
+def span_unit(first, last):
+    """The step a stretch of time is drawn in: weeks for a few months, months for a few years, else quarters."""
+    days = (last.date() - first.date()).days
+    return "week" if days <= 210 else "month" if days <= 1100 else "quarter"
+
+
+def bucket_of(t, unit):
+    if unit == "week":
+        return (t.date() - timedelta(days=t.weekday())).isoformat()  # the Monday it starts on
+    return t.strftime("%Y-%m") if unit == "month" else QUARTER(t)
+
+
+def bucket_keys(a, b, unit):
+    """Every step from a to b, so quiet ones show as gaps."""
+    out = []
+    if unit == "week":
+        d, end = date.fromisoformat(a), date.fromisoformat(b)
+        while d <= end:
+            out.append(d.isoformat())
+            d += timedelta(days=7)
+        return out
+    if unit == "month":
+        y, m = map(int, a.split("-"))
+        while f"{y}-{m:02d}" <= b:
+            out.append(f"{y}-{m:02d}")
+            y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+        return out
+    y, q = map(int, a.split("-Q"))
+    while (y, q) <= tuple(map(int, b.split("-Q"))):
+        out.append(f"{y}-Q{q}")
+        y, q = (y + 1, 1) if q == 4 else (y, q + 1)
+    return out
+
+
+def song_timeline(ps, n_artists=8):
+    """Plays step by step (weeks, months or quarters, by how long they run): each step's count and its most-played
+    song (opening its latest play in that step), and the top artists' plays in each step (each opening their latest)."""
+    if not ps:
+        return None
+    unit = span_unit(ps[0][0], ps[-1][0])
+    keys = bucket_keys(bucket_of(ps[0][0], unit), bucket_of(ps[-1][0], unit), unit)
+    at = {k: i for i, k in enumerate(keys)}
+    counts, songs, latest = [0] * len(keys), [collections.Counter() for _ in keys], [{} for _ in keys]
+    by_artist, artist_steps, artist_latest = collections.Counter(), collections.defaultdict(lambda: [0] * len(keys)), {}
+    for t, track, artist, _, rowid, _ in ps:
+        i = at[bucket_of(t, unit)]
+        counts[i] += 1
+        songs[i][(track, artist)] += 1
+        latest[i][(track, artist)] = rowid
+        by_artist[artist] += 1
+        artist_steps[artist][i] += 1
+        artist_latest[artist] = rowid
+    top = []
+    for i in range(len(keys)):
+        if songs[i]:
+            (tr, ar), n = songs[i].most_common(1)[0]
+            top.append({"title": tr, "artist": ar, "plays": n, "rowid": latest[i][(tr, ar)]})
+        else:
+            top.append(None)
+    return {"unit": unit, "keys": keys, "plays": counts, "top": top,
+            "artists": [{"name": a, "values": artist_steps[a], "rowid": artist_latest[a]} for a, _ in by_artist.most_common(n_artists)]}
+
+
 def _listening(con, pg):
     ps = plays(con, pg)
     pg.step(1)
@@ -1140,7 +1429,7 @@ def _listening(con, pg):
     # song on repeat that day, an era's in that era.
     artists, tracks, day_track, day_rowid = {}, {}, collections.Counter(), {}
     years = collections.defaultdict(lambda: {"plays": 0, "seconds": 0, "artists": collections.Counter(), "tracks": collections.Counter(), "hours": [0] * 24,
-                                             "latest": {}})
+                                             "weekday": [0] * 7, "latest": {}})
     quarters = collections.defaultdict(collections.Counter)
     quarter_rowid = {}
     months, by_hour, weekday, via = collections.Counter(), [0] * 24, [0] * 7, collections.Counter()
@@ -1163,6 +1452,7 @@ def _listening(con, pg):
         y["artists"][artist] += 1
         y["tracks"][tk] += 1
         y["hours"][t.hour] += 1
+        y["weekday"][t.weekday()] += 1
         y["latest"][artist] = y["latest"][tk] = rowid
         first_heard.setdefault(artist, str(t.year))
         quarters[QUARTER(t)][artist] += 1
@@ -1191,20 +1481,22 @@ def _listening(con, pg):
                 for (tr, ar, d), c in day_track.most_common() if c >= 3 and (year is None or d[:4] == year)][:n]
     repeat = on_repeat()
     rank = lambda xs, k: sorted(xs, key=lambda x: -x[k])  # noqa: E731
-    top_artists = [{**a, "minutes": round(a["seconds"] / 60), "years": dict(sorted(a["years"].items()))} for a in rank(artists.values(), "plays")[:30]]
+    top_artists = [{**a, "minutes": round(a["seconds"] / 60), "years": dict(sorted(a["years"].items()))} for a in rank(artists.values(), "plays")[:60]]
     for a in top_artists:
         del a["seconds"]
     return {
         "plays": len(ps), "minutes": round(sum(p[3] or 0 for p in ps) / 60), "artists": len(artists), "songs": len(tracks),
         "first": {"title": ps[0][1], "artist": ps[0][2], "ts": ps[0][0].isoformat(), "rowid": ps[0][4]} if ps else None,
         "last": ps[-1][0].isoformat() if ps else None, "from": dict(via.most_common()),
-        "top_artists": top_artists, "top_tracks": rank(tracks.values(), "plays")[:30],
+        "top_artists": top_artists, "top_tracks": rank(tracks.values(), "plays")[:50],
         "years": {yy: {"plays": v["plays"], "minutes": round(v["seconds"] / 60), "artists": len(v["artists"]), "new_artists": new_by_year.get(yy, 0),
-                       "top_artists": [{"name": a, "plays": n, "rowid": v["latest"][a]} for a, n in v["artists"].most_common(10)],
-                       "top_tracks": [{"title": tr, "artist": ar, "plays": n, "rowid": v["latest"][(tr, ar)]} for (tr, ar), n in v["tracks"].most_common(10)],
-                       "by_hour": v["hours"], "on_repeat": on_repeat(yy)}
+                       "top_artists": [{"name": a, "plays": n, "rowid": v["latest"][a]} for a, n in v["artists"].most_common(40)],
+                       "top_tracks": [{"title": tr, "artist": ar, "plays": n, "rowid": v["latest"][(tr, ar)]} for (tr, ar), n in v["tracks"].most_common(30)],
+                       "by_hour": v["hours"], "weekday": v["weekday"], "on_repeat": on_repeat(yy),
+                       "timeline": song_timeline([p for p in ps if str(p[0].year) == yy])}
                   for yy, v in sorted(years.items())},
         "eras": eras, "on_repeat": repeat, "months": dict(sorted(months.items())), "by_hour": by_hour, "weekday": weekday,
+        "timeline": song_timeline(ps),
     }
 
 
@@ -1259,7 +1551,8 @@ def _movement(con, pg):
         if not a or not b or mins < 120:  # a nap, or a night the watch was off
             continue
         bed = a.hour + a.minute / 60 + (24 if a.hour < 15 else 0)  # 1 am is 25: late is later
-        nights.append((b.date(), mins, bed, b.hour + b.minute / 60, rowid))
+        began = a.date() - timedelta(days=1 if a.hour < 15 else 0)  # the evening the night began
+        nights.append((b.date(), mins, bed, b.hour + b.minute / 60, rowid, began))
     nights.sort()
     sleep = None
     if nights:
@@ -1278,7 +1571,9 @@ def _movement(con, pg):
                            for y, v in sorted(by_year.items())},
                  "bedtime_months": {m: med(v) for m, v in sorted(bed_months.items()) if len(v) >= 5},
                  "weekday": weekdays(nights),
-                 "longest": night(max(nights, key=lambda n: n[1])), "shortest": night(min(nights, key=lambda n: n[1]))}
+                 "longest": night(max(nights, key=lambda n: n[1])), "shortest": night(min(nights, key=lambda n: n[1])),
+                 # Every night, in order: the evening it began, bedtime (hours after midnight; 25 = 1 am), waking, minutes asleep.
+                 "each": [[n[5].isoformat(), round(n[2], 2), round(n[3], 2), round(n[1]), n[4]] for n in nights]}
     pg.step(2)
     # Your biggest days (of all, and each year's), and where you were (the place your photos that day name most), and
     # steps on trips.
@@ -1310,6 +1605,8 @@ def _movement(con, pg):
                       "weekday": [avg([days[d][0] for d in v if d.weekday() == w]) for w in range(7)], "top_days": [top_day(d) for d in biggest(v)]}
                   for y, v in sorted(years.items())},
         "months": {m: avg(v) for m, v in sorted(months.items())}, "weekday": [avg(v) for v in weekday],
+        # Every day: its steps, km and record, for the calendar.
+        "daily": {d.isoformat(): [round(days[d][0]), round(days[d][1], 1), days[d][3]] for d in ordered},
         "top_days": [top_day(d) for d in top],
         "trips": {"avg": avg(on_trips), "days": len(on_trips), "home_avg": avg([days[d][0] for d in ordered if d not in trip_days])} if on_trips else None,
         "sleep": sleep,
@@ -1343,6 +1640,9 @@ def searches(con, pg=None):
         if source == "google_activity" and meta_of(meta).get("product") in ("Gmail", "Google Play Store"):
             continue
         q = re.sub(r"^Searched for\s+", "", str(title or (text or "").split("\n")[0]).strip())
+        q = re.sub(r"\s+-\s+Google Search$", "", q)  # a browser tab's title for the search
+        if re.match(r"^[^\s/]+/@-?\d", q):  # a place looked up in Maps, by its address: "Corner+Bakery/@40.35,-74.66,17z"
+            q = q.split("/@")[0].replace("+", " ")
         q = re.sub(r"\s+", " ", q).strip()
         t = parse(ts)
         if not q or not t or len(q) > 200:
@@ -1440,6 +1740,47 @@ def _curiosity(con, pg):
                 break
         return out
 
+    def detail(y, picked):
+        """Each of a year's words, month by month, and a few of its searches (the latest, each once)."""
+        pats = [(t, re.compile(r"(?<![^\W_])" + r"[\W_]+".join(map(re.escape, t["word"].split(" "))) + r"(?![^\W_])")) for t in picked]
+        for t, _ in pats:
+            t["months"], t["examples"] = [0] * 12, {}
+        for tm, q, rowid in years[y]:
+            k = q.casefold()
+            for t, pat in pats:
+                if pat.search(k) and t["word"] in search_terms(q):
+                    t["months"][tm.month - 1] += 1
+                    t["examples"].pop(k, None)
+                    t["examples"][k] = {"q": q, "rowid": rowid}
+        for t, _ in pats:
+            t["examples"] = list(t["examples"].values())[-6:][::-1]
+        return picked
+
+    def holes(y, gap=20 * 60, least=4, most=24):
+        """Rabbit holes: a run of searches close together (each within 20 minutes of the last), four or more of them
+        different and sharing a word, in order. The deepest of the year first."""
+        out, run = [], []
+        for s in years[y] + [None]:
+            if s and run and (s[0] - run[-1][0]).total_seconds() <= gap:
+                run.append(s)
+                continue
+            if len(run) >= least:
+                seen, qs = set(), []
+                for tm, q, rowid in run:
+                    k = " ".join(re.findall(r"[^\W\d_]+", q.casefold()))  # once each, however it was spelled out
+                    if k not in seen:
+                        seen.add(k)
+                        qs.append((tm, q, rowid, search_terms(q)))
+                # What they share: in the most of them, a phrase over a word as often ("sourdough starter", not "starter").
+                common = max(collections.Counter(w for *_, ws in qs for w in ws).items(), key=lambda c: (c[1], len(c[0].split(" ")), c[0]), default=None)
+                if common and common[1] >= least:
+                    w = common[0]
+                    chain = [(tm, q, rowid) for tm, q, rowid, ws in qs if w in ws]
+                    out.append({"word": w, "start": chain[0][0].isoformat(), "end": chain[-1][0].isoformat(), "count": len(chain),
+                                "searches": [{"q": q, "ts": tm.isoformat(), "rowid": rowid} for tm, q, rowid in chain[:16]]})
+            run = [s] if s else []
+        return sorted(out, key=lambda h: (-h["count"], h["start"]))[:most]
+
     # Each question once, in the year you first asked it: every year's add up to the number asked.
     asked = first_asked(ss)
     asked_in = collections.defaultdict(list)
@@ -1475,7 +1816,8 @@ def _curiosity(con, pg):
         "searches": len(ss), "queries": len(queries), "questions": len(asked),
         "first": {"q": ss[0][1], "ts": ss[0][0].isoformat(), "rowid": ss[0][2]} if ss else None, "last": ss[-1][0].isoformat() if ss else None,
         "top": again(queries.values()),
-        "years": {y: {"count": len(v), "topics": topics(y), "questions": asked_in.get(y, []), "top": again(year_queries[y].values()), "by_hour": year_hours[y]}
+        "years": {y: {"count": len(v), "topics": detail(y, topics(y)), "questions": asked_in.get(y, []), "top": again(year_queries[y].values()),
+                      "by_hour": year_hours[y], "holes": holes(y)}
                   for y, v in sorted(years.items())},
         "months": dict(sorted(months.items())), "by_hour": by_hour, "before_trips": sorted(before, key=lambda b: b["start"], reverse=True),
     }
@@ -1484,32 +1826,76 @@ def _curiosity(con, pg):
 # ---------------------------------------------------------------- watching
 
 VIDEO_APPS = ("netflix", "youtube", "disney", "hulu", "max", "prime video", "apple tv", "tv", "twitch", "plex", "vlc", "iina", "infuse")
+YOUTUBE_HOSTS = ("youtube.com", "www.youtube.com", "m.youtube.com")
+WATCH_AGAIN = timedelta(minutes=30)  # a video's browser visits closer than this are one watch: a reload, going back to it
+SAME_WATCH = timedelta(minutes=10)  # a browser visit this near Google's record of the same video is that watch
+
+
+def youtube_id(url):
+    """The video a YouTube watch page plays (youtube.com/watch?v=, /shorts/, /live/, youtu.be/), else None: not the home
+    page, a channel or a search, and not YouTube Music's (songs, which Listening counts from Google's history)."""
+    try:
+        u = urlparse(str(url or "").strip())
+        host, parts = (u.hostname or "").lower(), [p for p in u.path.split("/") if p]
+    except ValueError:
+        return None
+    if host in YOUTUBE_HOSTS:
+        v = (parse_qs(u.query).get("v") or [None])[0] if parts == ["watch"] else parts[1] if len(parts) == 2 and parts[0] in ("shorts", "live") else None
+    else:
+        v = parts[0] if host in ("youtu.be", "www.youtu.be") and len(parts) == 1 else None
+    return v if v and re.fullmatch(r"[\w-]{1,64}", v) else None
+
+
+def youtube_title(title):
+    """A watch page's title as the video's: without " - YouTube" and the "(3) " count of notifications before it; None
+    for a page saved before it had one (just "YouTube", or its address)."""
+    t = re.sub(r"\s*-\s*YouTube$", "", re.sub(r"^\(\d+\+?\)\s*", "", str(title or "").strip())).strip()
+    return t if t and t.casefold() not in ("youtube", "youtube.com") and not re.match(r"(https?://|www\.|m\.)?(youtube\.com|youtu\.be)/", t) else None
 
 
 def videos(con, pg=None):
     """(local time, title, channel or show, service, rowid) for every video: YouTube (Google's history of it; artist
-    channels are songs, and count in Listening), Netflix, TikTok, and video apps the Mac said were playing."""
+    channels are songs, and count in Listening; and watch pages in your browsing history), Netflix, TikTok, and video
+    apps the Mac said were playing."""
     where = ("ts is not null and ((source = 'google_activity' and kind = 'media') or (source = 'phone_netflix' and kind = 'media') "
-             "or (source = 'tiktok' and kind = 'watch') or (source = 'app_usage' and kind = 'media'))")
+             "or (source = 'tiktok' and kind = 'watch') or (source = 'app_usage' and kind = 'media') "
+             "or (source in ('browser_history', 'chrome_synced') and kind = 'visit' and url like '%youtu%') "
+             "or (source = 'phone_safarihistory' and kind = 'visit' and meta like '%youtu%'))")  # the iPhone's keeps its address in meta
     if pg:
         pg.step(0, count_where(con, where))
-    out = []
+    out, seen = [], set()
+    web = []  # (time, video id, its title, rowid, channel) for each browser visit to a watch page
+    google = collections.defaultdict(list)  # ("id", video id) or ("title", title) -> times Google's history has it
+    known, songs = {}, set()  # video id -> (title, channel) from Google's history; video ids that are an artist channel's songs
     for i, (rowid, source, ts, title, text, meta, url, author) in enumerate(con.execute(f"select rowid, source, ts, title, text, meta, url, author from records where {where}")):
         if pg:
             pg.tick(i)
         m = meta_of(meta)
+        if source in ("browser_history", "chrome_synced", "phone_safarihistory"):
+            vid, t = youtube_id(url or (m.get("fields") or {}).get("URL")), parse(ts)
+            if vid and t:
+                web.append((t, vid, youtube_title(title), rowid, m.get("channel") or None))
+            continue
         if source == "google_activity":
             if m.get("product") != "YouTube" and "youtube.com/watch" not in (url or ""):
                 continue
             lines = (text or "").split("\n")
             channel = lines[1].strip() if len(lines) > 1 else None
+            name, vid, t = re.sub(r"^Watched\s+", "", str(title or lines[0])), youtube_id(url), parse(ts)
+            for k in (("id", vid), ("title", name.strip().casefold())):
+                if k[1] and t:
+                    google[k].append(t)
             if channel and channel.endswith(" - Topic"):
+                songs.add(vid or "")
                 continue
-            name, service = re.sub(r"^Watched\s+", "", str(title or lines[0])), "YouTube"
+            if vid and not name.startswith("http"):
+                known[vid] = (name.strip(), channel or None)
+            service = "YouTube"
         elif source == "phone_netflix":
             f = m.get("fields") or {}
-            name, service = str(f.get("Displayed Title") or f.get("Cached Title") or title or ""), "Netflix"
-            channel = name.split(":")[0].strip() if ":" in name else name  # the show, before ": Season 1: Episode"
+            name, service = str(f.get("Displayed Title") or f.get("Cached Title") or f.get("Title") or title or ""), "Netflix"
+            # The show, before ": Season 1: Episode"; an episode the phone kept without its show has none.
+            channel = name.split(":")[0].strip() if ":" in name else None if f.get("Entity Type (as stored)") == "Episode" else name
         elif source == "tiktok":
             name, channel, service = str(title or text or "A TikTok")[:120], author if author and author != "me" else None, "TikTok"
         else:
@@ -1518,10 +1904,44 @@ def videos(con, pg=None):
                 continue
             name, channel, service = str(title or ""), m.get("artist") or None, app
         t = parse(ts)
-        if t and name.strip():
+        if t and name.strip() and (service, name.strip().casefold(), t) not in seen:  # the phone keeps a bookmark in each app version's cache
+            seen.add((service, name.strip().casefold(), t))
             out.append((t, name.strip(), channel or None, service, rowid))
+    out.extend(browser_watches(web, google, known, songs))
     out.sort(key=lambda v: v[0])
     return out
+
+
+def browser_watches(web, google, known, songs):
+    """Watches of YouTube videos from browser visits to their pages, in videos()' shape. A video's visits that follow
+    each other closely (a reload, going back to it, the same visit synced from another device) are one watch, from its
+    first; one that Google's history has at about the same time (the same video or title) is Google's, and counts once.
+    The title is the page's, or the video's from another visit or Google's when a page was saved without one; a video no
+    visit named is left out. No channel: browsers don't keep it (Google's history does, for a video it has)."""
+    titles = {vid: name for _, vid, name, _, _ in sorted(web, key=lambda w: w[0]) if name}  # its latest title
+    for ts in google.values():
+        ts.sort()
+    # [first, last, video id, rowid (it opens its first visit with a title), channel, named]; video id -> its latest
+    stretches, open_ = [], {}
+    for t, vid, name, rowid, channel in sorted(web, key=lambda w: w[0]):
+        s = open_.get(vid)
+        if s and t - s[1] <= WATCH_AGAIN:
+            s[1], s[4] = t, s[4] or channel
+            if name and not s[5]:
+                s[3], s[5] = rowid, True
+        else:
+            open_[vid] = [t, t, vid, rowid, channel, bool(name)]
+            stretches.append(open_[vid])
+
+    def in_google(key, a, b):
+        ts = google.get(key) or []
+        i = bisect.bisect_left(ts, a - SAME_WATCH)
+        return i < len(ts) and ts[i] <= b + SAME_WATCH
+    for a, b, vid, rowid, channel, _ in stretches:
+        name = titles.get(vid) or known.get(vid, (None,))[0]
+        if not name or vid in songs or in_google(("id", vid), a, b) or in_google(("title", name.casefold()), a, b):
+            continue
+        yield a, name, channel or known.get(vid, (None, None))[1], "YouTube", rowid
 
 
 def watching():
@@ -1537,6 +1957,7 @@ def _watching(con, pg):
     years = collections.defaultdict(lambda: {"count": 0, "channels": collections.Counter(), "latest": {}, "hours": [0] * 24, "titles": collections.Counter()})
     months, by_hour, weekday, services = collections.Counter(), [0] * 24, [0] * 7, collections.Counter()
     night_rowid, night_channels = {}, collections.defaultdict(collections.Counter)
+    night_videos, service_months, channel_titles = collections.defaultdict(list), collections.defaultdict(collections.Counter), collections.defaultdict(set)
     for t, name, channel, service, rowid in vs:
         y = years[str(t.year)]
         if channel:
@@ -1544,48 +1965,64 @@ def _watching(con, pg):
             c["count"] += 1
             c["last"], c["rowid"] = t.isoformat(), rowid
             c["years"][str(t.year)] += 1
+            channel_titles[channel].add(name.casefold())
             y["channels"][channel] += 1
             y["latest"][channel] = rowid
-        tk = name.casefold()
-        tt = titles.setdefault(tk, {"title": name, "channel": channel, "count": 0, "rowid": rowid, "service": service})
-        tt["count"] += 1
-        tt["rowid"] = rowid
+        # The same title again is a rewatch, but not for an episode the phone kept without its show: "Episode 5" of
+        # one show isn't "Episode 5" of another.
+        if channel or service != "Netflix":
+            tk = name.casefold()
+            tt = titles.setdefault(tk, {"title": name, "channel": channel, "count": 0, "rowid": rowid, "service": service})
+            tt["count"] += 1
+            tt["rowid"] = rowid
+            y["titles"][tk] += 1
+            y["latest"][("title", tk)] = rowid
         y["count"] += 1
         y["hours"][t.hour] += 1
-        y["titles"][tk] += 1
-        y["latest"][("title", tk)] = rowid
         months[t.strftime("%Y-%m")] += 1
         by_hour[t.hour] += 1
         weekday[t.weekday()] += 1
         services[service] += 1
+        service_months[service][t.strftime("%Y-%m")] += 1
         night = (t - timedelta(hours=5)).date().isoformat()  # an evening that runs past midnight is one evening
         nights[night] += 1
         night_rowid.setdefault(night, rowid)
+        night_videos[night].append({"ts": t.isoformat(), "title": name, "channel": channel, "rowid": rowid})
         if channel:
             night_channels[night][channel] += 1
-    top_ch = sorted(channels.values(), key=lambda c: -c["count"])[:25]
+    for c in channels.values():
+        c["titles"] = len(channel_titles[c["name"]])
+    top_ch = sorted(channels.values(), key=lambda c: -c["count"])[:60]
+    top_of = lambda d: night_channels[d].most_common(1)[0][0] if night_channels[d] else None  # noqa: E731
 
     def binges(year=None):
-        """The evenings you watched most (four videos or more), most first."""
-        return [{"date": d, "count": n, "rowid": night_rowid[d], "channel": night_channels[d].most_common(1)[0][0] if night_channels[d] else None}
+        """The evenings you watched most (four videos or more), most first, each with its videos in order."""
+        return [{"date": d, "count": n, "rowid": night_rowid[d], "channel": top_of(d), "videos": night_videos[d][:40]}
                 for d, n in nights.most_common() if n >= 4 and (year is None or d[:4] == year)][:8]
 
     def late(hours):
         return round(sum(hours[h] for h in range(0, 5)) / sum(hours), 3) if sum(hours) else 0
+    # Whether Google's own YouTube history is in the library: without it, YouTube is what the browser still keeps.
+    youtube_history = con.execute("select 1 from records where source = 'google_activity' and kind = 'media' and "
+                                  "(json_extract(meta, '$.product') = 'YouTube' or url like '%youtube.com/watch%') limit 1").fetchone() is not None
     return {
-        "videos": len(vs), "channels": len(channels), "from": dict(services.most_common()),
+        "videos": len(vs), "channels": len(channels), "from": dict(services.most_common()), "youtube_history": youtube_history,
         "first": {"title": vs[0][1], "channel": vs[0][2], "ts": vs[0][0].isoformat(), "rowid": vs[0][4]} if vs else None,
         "last": vs[-1][0].isoformat() if vs else None,
         "top_channels": [{**c, "years": dict(sorted(c["years"].items()))} for c in top_ch],
         "rewatched": sorted((x for x in titles.values() if x["count"] >= 2), key=lambda x: -x["count"])[:15],
         "years": {y: {"count": v["count"], "channels": len(v["channels"]),
-                      "top_channels": [{"name": c, "count": n, "rowid": v["latest"][c]} for c, n in v["channels"].most_common(10)],
+                      "top_channels": [{"name": c, "count": n, "rowid": v["latest"][c], "service": channels[c]["service"], "titles": channels[c]["titles"]}
+                                       for c, n in v["channels"].most_common(40)],
                       "rewatched": [{**titles[k], "count": n, "rowid": v["latest"][("title", k)]} for k, n in v["titles"].most_common() if n >= 2][:15],
                       "binges": binges(y), "after_midnight": late(v["hours"]), "by_hour": v["hours"]}
                   for y, v in sorted(years.items())},
         "binges": binges(),
         "after_midnight": late(by_hour),
         "months": dict(sorted(months.items())), "by_hour": by_hour, "weekday": weekday,
+        # Every evening you watched: how many, the first video (it opens), and what you watched most that evening.
+        "nights": {d: [n, night_rowid[d], top_of(d)] for d, n in sorted(nights.items())},
+        "service_months": {sv: dict(sorted(ms.items())) for sv, ms in service_months.items()},
     }
 
 
@@ -1624,6 +2061,12 @@ def _they_know(con, pg):
 
     # Advertisers: one entry a name, with each service it has you on and how it got you there.
     adv, hows = {}, collections.defaultdict(collections.Counter)
+    dated = collections.defaultdict(collections.Counter)  # service -> month -> its records with a time (when it was watching)
+    first_seen = {}  # service -> its earliest record with a time
+    def saw(s, ts):
+        if ts and re.match(r"(199\d|20\d\d)-\d\d", str(ts)) and not str(ts).startswith(("1970-01-01", "2001-01-01")):
+            dated[s][str(ts)[:7]] += 1
+            first_seen[s] = min(first_seen.get(s, str(ts)), str(ts))
     for rowid, source, title, meta in con.execute("select rowid, source, title, meta from records where kind = 'advertiser'"):
         m, name = meta_of(meta), (title or "").strip()
         if not name:
@@ -1654,12 +2097,13 @@ def _they_know(con, pg):
     # What each service decided about you, by what it is (an interest, your age, a segment, a LinkedIn targeting
     # column...). X lets you turn an interest off: those say so.
     decided = {}
-    for rowid, source, title, meta in con.execute("select rowid, source, title, meta from records where kind = 'inference'"):
+    for rowid, source, title, ts, meta in con.execute("select rowid, source, title, ts, meta from records where kind = 'inference'"):
         m, value = meta_of(meta), (title or "").strip()
         what = m.get("what") or WHAT_OF_FILE.get(str(m.get("file")), str(m.get("file") or "inference"))
         if not value or what == "ad_targeting.csv":  # an older import's whole LinkedIn targeting file, as one record
             continue
         s = svc(source, m)
+        saw(s, ts)
         g = decided.setdefault((s, what), {"service": s, "what": what, "label": WHAT_LABEL.get(what, what), "items": [],
                                            "group": "guess" if what in GUESSES else "interest" if what in INTERESTS else "other"})
         g["items"].append({"value": value, "rowid": rowid, **({"off": True} if m.get("turned_off") else {})})
@@ -1676,6 +2120,7 @@ def _they_know(con, pg):
         times = sorted(e["ts"] for e in ev if e.get("ts"))
         for t in times:
             told_months[t[:7]] += 1
+            saw(svc(source, m), t)
         told.append({"name": (title or "").strip() or "A company", "service": svc(source, m), "events": len(ev), "types": dict(types.most_common()),
                      "first": times[0] if times else ts, "last": times[-1] if times else ts, "rowid": rowid,
                      # each one, for the timeline (the most recent 400)
@@ -1683,7 +2128,7 @@ def _they_know(con, pg):
     told.sort(key=lambda x: (-x["events"], x["name"].casefold()))
 
     # Ads you were shown: Instagram's and X's, and your Google ad activity.
-    ads, ad_by, ad_months, ad_rowid = collections.Counter(), collections.Counter(), collections.Counter(), {}
+    ads, ad_by, ad_months, ad_rowid, ad_svc = collections.Counter(), collections.Counter(), collections.Counter(), {}, collections.defaultdict(set)
     for rowid, source, title, ts, meta in con.execute(
             "select rowid, source, title, ts, meta from records where kind = 'ad' or (source = 'google_activity' and json_extract(meta, '$.product') = 'Ads') "
             "or (kind = 'record' and json_extract(meta, '$.file') = 'ads_viewed')"):
@@ -1692,9 +2137,11 @@ def _they_know(con, pg):
         ads[s] += 1
         if ts:
             ad_months[ts[:7]] += 1
+            saw(s, ts)
         if s != "Google" and title and title not in ("An ad", "ads viewed"):
             ad_by[title] += 1
             ad_rowid.setdefault(title, rowid)
+            ad_svc[title].add(s)
 
     # Meta keeps one ad profile for Facebook and Instagram: the same list from both is said once, as both's.
     merged = {}
@@ -1718,11 +2165,14 @@ def _they_know(con, pg):
         "decided_count": sum(len(g["items"]) for g in merged.values()), "told_count": len(told), "ads_count": sum(ads.values()),
         "services": [{"service": s, "advertisers": sum(1 for a in adv.values() if s in a["services"]), "how": dict(hows[s]),
                       "decided": sum(len(g["items"]) for g in decided.values() if g["service"] == s),
-                      "told": sum(1 for t in told if t["service"] == s), "ads": ads.get(s, 0)} for s in services],
+                      "told": sum(1 for t in told if t["service"] == s), "ads": ads.get(s, 0),
+                      "since": first_seen.get(s), "months": dict(sorted(dated[s].items()))} for s in services],
         "advertiser_list": sorted(adv.values(), key=lambda a: (-len(a["services"]), not any("list" in h for h in a["services"].values()), a["name"].casefold())),
         "decided": sorted(merged.values(), key=lambda g: (services.index(g["services"][0]) if g["services"][0] in services else 99, order[g["group"]], -len(g["items"]))),
         "told": told, "told_months": dict(sorted(told_months.items())),
         "ads": {"by_service": dict(ads.most_common()), "top": [{"name": n, "count": c, "rowid": ad_rowid[n]} for n, c in ad_by.most_common(30)],
+                # every company whose ads you saw, most first, and where
+                "brands": [{"name": n, "count": c, "rowid": ad_rowid[n], "services": sorted(ad_svc[n])} for n, c in ad_by.most_common()],
                 "months": dict(sorted(ad_months.items()))},
     }
 
@@ -1927,6 +2377,8 @@ def _groups(con, mine, pg):
                     "last": {"ts": parse(g["last"][0]).isoformat(), "rowid": g["last"][1]},
                     "months": dict(sorted(g["months"].items())), "hours": g["hours"],
                     "busiest": {"date": busiest[0], "messages": busiest[1], "rowid": g["day_rowid"][busiest[0]][1]},
+                    "liveliest": [{"date": d, "messages": c, "rowid": g["day_rowid"][d][1]}
+                                  for d, c in sorted(g["days"].items(), key=lambda kv: (kv[1], kv[0]), reverse=True)[:8]],
                     "words": [{"word": w, "count": c} for _, w, c in scored[:12]],
                     "emoji": [{"emoji": e, "count": c} for e, c in g["emoji"].most_common(8)],
                     "superlatives": superlatives(g, n)})
@@ -2075,36 +2527,41 @@ def _journeys(con, pg):
         flew = d >= 300 and (d / hours >= 250 or (d >= 2500 and hours <= 72))
         legs.append({"from": where(a), "to": where(b), "left": a["end"].date().isoformat(), "arrived": b["start"].date().isoformat(),
                      "km": round(d), "flew": flew, "from_rowid": a["last"], "to_rowid": b["first"]})
-    by_year = collections.defaultdict(lambda: {"km": 0, "flights": 0, "legs": 0, "countries": set(), "order": {}, "cities": collections.defaultdict(lambda: {"days": set(), "rowid": None, "country": None})})
+    by_year = collections.defaultdict(lambda: {"km": 0, "flights": 0, "legs": 0, "countries": set(), "order": {}, "cities": collections.defaultdict(lambda: {"days": set(), "rowid": None, "country": None, "ids": []})})
     for leg in legs:
         y = by_year[leg["arrived"][:4]]
         y["km"] += leg["km"]
         y["legs"] += 1
         y["flights"] += leg["flew"]
-    countries, cities = {}, collections.defaultdict(lambda: {"days": set(), "rowid": None, "country": None})
+    countries, cities = {}, collections.defaultdict(lambda: {"days": set(), "rowid": None, "country": None, "ids": []})
     for t, lat, lon, place, country, rowid in pts:
         y = by_year[str(t.year)]
         if country:
             y["countries"].add(country)
-            countries.setdefault(country, {"country": country, "date": t.date().isoformat(), "rowid": rowid})
-            y["order"].setdefault(country, {"country": country, "date": t.date().isoformat(), "rowid": rowid})
+            for c in (countries.setdefault(country, {"country": country, "date": t.date().isoformat(), "rowid": rowid, "ids": []}),
+                      y["order"].setdefault(country, {"country": country, "date": t.date().isoformat(), "rowid": rowid, "ids": []})):
+                c["ids"].append(rowid)
         if place:
             for c in (cities[(place, country)], y["cities"][(place, country)]):
                 c["days"].add(t.date())
                 c["rowid"] = c["rowid"] or rowid
                 c["country"] = country
+                c["ids"].append(rowid)
+
+    def sampled(c):  # a few photos from a country, first to last, for its hover card
+        return {**{k: v for k, v in c.items() if k != "ids"}, "sample": spread(c["ids"], 4)}
 
     def most_days(cs):
-        return [{"place": p, "country": c["country"], "days": len(c["days"]), "rowid": c["rowid"]}
+        return [{"place": p, "country": c["country"], "days": len(c["days"]), "rowid": c["rowid"], "sample": spread(c["ids"], 4)}
                 for (p, _), c in sorted(cs.items(), key=lambda kv: -len(kv[1]["days"]))[:16]]
     total = sum(leg["km"] for leg in legs)
     return {"legs": legs[::-1], "km": total, "flights": sum(leg["flew"] for leg in legs),
             "km_flown": sum(leg["km"] for leg in legs if leg["flew"]),
             "longest": max(legs, key=lambda leg: leg["km"]) if legs else None,
             # A year's countries in the order you went that year, and where its days were.
-            "by_year": {y: {**v, "countries": sorted(v["countries"]), "order": list(v["order"].values()), "cities": most_days(v["cities"])}
+            "by_year": {y: {**v, "countries": sorted(v["countries"]), "order": [sampled(c) for c in v["order"].values()], "cities": most_days(v["cities"])}
                         for y, v in sorted(by_year.items())},
-            "countries": list(countries.values()),
+            "countries": [sampled(c) for c in countries.values()],
             "cities": most_days(cities),
             "points": len(pts), "first": pts[0][0].date().isoformat() if pts else None}
 
@@ -2177,6 +2634,10 @@ YEAR_KINDS = {"message": "messages", "photo": "photos", "video": "videos", "emai
 # counted the way it counts (each search once, every video service, songs past a skip), so the numbers agree.
 YEAR_OWN = ("message", "photo", "video", "email", "call", "voice_memo", "event", "transaction")
 BUSY_SKIP = ("visit", "media", "song", "event", "transaction", "activity")
+# What you made (made's kinds) and its numbers' names: their months come from made's days, as the numbers do.
+MADE_LABELS = {"code": "commits", "writing": "notes and documents", "posts": "posts", "ai": "AI conversations"}
+MADE_KINDS = ("commit", "note", "document", "post", "ai_turn")
+YEAR_FACES = 24  # the people Your Year draws, those you talked to most that year
 NOT_YOURS = ("health_sample", "health_day", "sleep", "app_usage", "app_usage_day", "interaction", "contact", "record", "app",
              "profile", "inference", "follow", "invitation", "ad", "advertiser", "off_platform")  # the last: what They Know has
 
@@ -2236,6 +2697,11 @@ def _year(con, y, P, PL, J, R, F, M, media, pg):
     counts, apps, day_counts, day_kinds = collections.Counter(), collections.Counter(), collections.Counter(), collections.defaultdict(collections.Counter)
     sent = received = 0
     photos_by_day = collections.defaultdict(list)
+    # For Your Year's widgets: each number's months (a shape to draw; the totals come from where each is counted), your
+    # messages and theirs by month, and messages by day.
+    by_month = collections.defaultdict(lambda: [0] * 12)
+    msg_months = [[0, 0] for _ in range(12)]
+    msg_days = collections.Counter()
     for i, (rowid, source, kind, ts, is_me, meta) in enumerate(con.execute(
             f"select rowid, source, kind, ts, is_me, case when kind in ('photo', 'video') then meta end from records "
             f"where ts >= ? and ts < ? and kind not in ({','.join(repr(k) for k in NOT_YOURS)}) and source != 'shared_photos'", rng)):
@@ -2247,10 +2713,14 @@ def _year(con, y, P, PL, J, R, F, M, media, pg):
             kind = "song"  # a song played, not a video watched
         counts[kind] += 1
         mine = str(is_me) == "1"
+        if kind in YEAR_KINDS and kind not in MADE_KINDS:
+            by_month[YEAR_KINDS[kind]][t.month - 1] += 1
         if kind == "message":
             apps[app_label(source, con)] += 1
             sent += mine
             received += not mine
+            msg_months[t.month - 1][0 if mine else 1] += 1
+            msg_days[t.date().isoformat()] += 1
         if (kind == "email" and not mine) or kind in BUSY_SKIP:
             continue  # mail that came to you, pages loading and calendar entries aren't things you did that day
         d = t.date().isoformat()
@@ -2292,6 +2762,19 @@ def _year(con, y, P, PL, J, R, F, M, media, pg):
     steps = [(d, s) for d, s in steps if s]
     best_steps = max(steps, key=lambda x: x[1]) if steps else None
     made_y = M["totals"].get(y, {})
+    made_by_day = {}
+    for d, c in M["days"].items():
+        if d[:4] != y:
+            continue
+        for k, n in c.items():
+            if k in MADE_LABELS and n:
+                by_month[MADE_LABELS[k]][int(d[5:7]) - 1] += n
+        made_by_day[d] = sum(n for k, n in c.items() if k != "photos")
+    circle = sorted(in_year, key=lambda p: -p["years"][y])[:YEAR_FACES]
+    new_months = [0] * 12
+    for p in new:
+        new_months[int(p["first"]["ts"][5:7]) - 1] += 1
+    heard = media["listening"]["years"].get(y) or {}
     browsing = R["kinds"].get("browsing")
     numbers = collections.Counter({YEAR_KINDS[k]: n for k, n in counts.items() if k in YEAR_OWN})
     numbers.update({"searches": media["curiosity"]["years"].get(y, {}).get("count", 0),
@@ -2303,9 +2786,17 @@ def _year(con, y, P, PL, J, R, F, M, media, pg):
     return {
         "year": y, "years": years_present(con), "so_far": int(y) == today.year, "through": today.isoformat() if int(y) == today.year else None,
         "counts": {k: n for k, n in numbers.most_common() if n},
-        "messages": {"sent": sent, "received": received, "apps": [{"app": a, "messages": n} for a, n in apps.most_common(6)]},
+        "months": {k: v for k, v in by_month.items() if any(v)},
+        "days": {"made": {d: n for d, n in sorted(made_by_day.items()) if n}, "steps": {d: round(s) for d, s in sorted(steps)},
+                 "messages": dict(sorted(msg_days.items()))},
+        "messages": {"sent": sent, "received": received, "apps": [{"app": a, "messages": n} for a, n in apps.most_common(6)], "months": msg_months},
         "people": {"count": len(in_year), "top": [{"key": p["key"], "name": p["name"], "messages": p["messages"]} for p in P["circle"].get(y, [])[:5]],
-                   "new": len(new), "new_top": [{"key": p["key"], "name": p["name"], "messages": p["years"][y]} for p in new[:6]]},
+                   "new": len(new), "new_top": [{"key": p["key"], "name": p["name"], "messages": p["years"][y]} for p in new[:6]],
+                   "circle": [{"key": p["key"], "name": p["name"], "messages": p["years"][y], "new": p in new} for p in circle], "new_months": new_months},
+        "timeline": [{"id": t["id"], "start": t["start"], "end": t["end"], "days": t["days"], "places": t["places"][:1], "countries": t["countries"]}
+                     for t in sorted(trips, key=lambda t: t["start"])],
+        "listening": {"minutes": heard.get("minutes", 0), "artists": heard.get("artists", 0),
+                      "artist": (heard.get("top_artists") or [None])[0], "track": (heard.get("top_tracks") or [None])[0]} if heard.get("plays") else None,
         "trips": [{"id": t["id"], "start": t["start"], "end": t["end"], "days": t["days"], "places": t["places"][:2], "countries": t["countries"],
                    "sample": t["sample"][:1]} for t in sorted(trips, key=lambda t: -t["days"])[:6]],
         "trip_count": len(trips),
@@ -2315,7 +2806,7 @@ def _year(con, y, P, PL, J, R, F, M, media, pg):
         "made": {"days": len(made_days), "totals": {k: n for k, n in M["totals"].get(y, {}).items() if k != "photos"},
                  "streak": {"days": best[0], "start": best[1], "end": best[2]}},
         "rhythm": {"peak_hour": max(range(24), key=lambda h: hours[h]) if hours and any(hours) else None,
-                   "bedtime": msgs["bedtime"].get(y) if msgs else None},
+                   "bedtime": msgs["bedtime"].get(y) if msgs else None, "hours": list(hours) if hours and any(hours) else None},
         "steps": {"total": round(sum(s for _, s in steps)), "days": len(steps), "average": round(sum(s for _, s in steps) / len(steps)),
                   "best": {"date": best_steps[0], "steps": round(best_steps[1])}} if steps else None,
         "firsts": {"count": len(firsts_y), "highlights": highlights},
@@ -2549,7 +3040,8 @@ def _map_points(pts, a=None, b=None):
     places, countries = collections.Counter(), collections.Counter()
     for t, lat, lon, place, country, rowid in pts:
         c = cells.setdefault((round(lat, 2), round(lon, 2)), {"lat": 0.0, "lon": 0.0, "photos": 0, "places": collections.Counter(),
-                                                             "first": t, "last": t, "rowid": rowid, "days": set()})
+                                                             "first": t, "last": t, "rowid": rowid, "days": set(), "ids": []})
+        c["ids"].append(rowid)
         c["lat"] += lat
         c["lon"] += lon
         c["photos"] += 1
@@ -2562,7 +3054,8 @@ def _map_points(pts, a=None, b=None):
             countries[country] += 1
     points = [{"lat": round(c["lat"] / c["photos"], 4), "lon": round(c["lon"] / c["photos"], 4), "photos": c["photos"],
                "days": len(c["days"]), "place": c["places"].most_common(1)[0][0] if c["places"] else None,
-               "first": c["first"].date().isoformat(), "last": c["last"].date().isoformat(), "rowid": c["rowid"]} for c in cells.values()]
+               "first": c["first"].date().isoformat(), "last": c["last"].date().isoformat(), "rowid": c["rowid"],
+               "sample": spread(c["ids"], 4)} for c in cells.values()]
     points.sort(key=lambda p: -p["photos"])
     return {"points": points, "records": len(pts), "places": [p for p, _ in places.most_common(4)], "countries": [c for c, _ in countries.most_common(4)],
             "from": min(p[0] for p in pts).date().isoformat() if pts else None, "to": max(p[0] for p in pts).date().isoformat() if pts else None}
@@ -2900,7 +3393,7 @@ SERVICE_ALIAS = {"meta": ("facebook", "instagram"), "twitter": ("x",), "youtube"
 def embed_they_know(con, spec):
     """What a service decided about you, as What They Know has it: its guesses and interests, and how many
     advertisers have you. No service: every one's."""
-    tk = cached("they-know-v2", they_know)
+    tk = cached("they-know-v3", they_know)
     want = (spec or "").strip().casefold()
     names = [s["service"] for s in tk["services"]]
     pick = [s for s in names if not want or s.casefold() == want or s.casefold() in SERVICE_ALIAS.get(want, ())]
@@ -2979,6 +3472,7 @@ def summary():
     return {
         "on_this_day": {"label": otd["label"], "years": len(otd["years"]),
                         "photos": sum(y["photos"]["count"] for y in otd["years"]),
+                        "videos": sum(y["photos"].get("videos", 0) for y in otd["years"]),
                         "cover": next((y["photos"]["sample"][0] for y in otd["years"] if y["photos"]["sample"]), None)},
         "people": {"count": len(p["people"]), "messages": p["total_messages"], "top": [x["name"] for x in p["people"][:3]]},
         "places": {"trips": len(pl["trips"]), "countries": len(pl["countries"]), "places": pl["places"], "photos": pl["photos_with_place"]},
@@ -3018,11 +3512,15 @@ def thumbs(rowids, size=360):
     preview; cached by the record's identity, image version and requested size."""
     con = connect()
     out = {}
+    videos = {}
     tdir = CACHE / "thumbs"
     tdir.mkdir(parents=True, exist_ok=True)
     for rowid in rowids:
         r = con.execute("select source, id, meta from records where rowid = ?", (int(rowid),)).fetchone()
-        path = preview_file(r[0], r[1], meta_of(r[2]).get("files")) if r else None
+        m = meta_of(r[2]) if r else {}
+        if m.get("type") == "video":
+            videos[str(rowid)] = round(num(m.get("seconds")))
+        path = preview_file(r[0], r[1], m.get("files")) if r else None
         if not path:
             continue
         try:
@@ -3045,7 +3543,84 @@ def thumbs(rowids, size=360):
                 image.replace(f)
         out[str(rowid)] = "data:image/jpeg;base64," + base64.b64encode(f.read_bytes()).decode()
     con.close()
+    if videos:
+        out["videos"] = videos  # {rowid: seconds}, beside the pictures (whose keys are all numbers)
     return out
+
+
+VIDEO_EXT = (".mov", ".mp4", ".m4v")
+PHOTOS_SOURCES = ("photos", "shared_photos")
+PHOTOS_ID = re.compile(r"[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}")
+
+
+def video_file(source, rid, files):
+    """The video itself, when it's on this Mac: a file the record points to, else, for a video in Photos, its original
+    in the library (originals/<first letter>/<id>.mov). None when Photos keeps only its preview here, the original being
+    in iCloud ("Optimize Mac Storage"). A Live Photo's moving part (<id>_3.mov) isn't a video of its own."""
+    files = [x for x in (files or []) if isinstance(x, str)]
+    for x in files:
+        if Path(x).suffix.lower() in VIDEO_EXT and (p := record_path(x, CORPUS)).is_file():
+            return p
+    u = str(rid or "")
+    if source not in PHOTOS_SOURCES or not PHOTOS_ID.fullmatch(u):
+        return None
+    libs = [Path(x.split(".photoslibrary")[0] + ".photoslibrary") for x in files if ".photoslibrary" in x] or photos_libraries()
+    for lib in dict.fromkeys(libs):
+        for p in sorted((lib / "originals" / u[0]).glob(f"{u}.*")):
+            if p.suffix.lower() in VIDEO_EXT and p.is_file():
+                return p
+    return None
+
+
+def media(rowid):
+    """What a photo or video can show beyond its picture: whether it's a video, and how long; whether it's a Live Photo
+    (a photo whose moving part, <id>_3.mov, is on this Mac); the file to play, if it's here (video_file, or that moving
+    part); and its id in Photos (id/L0/001, as Photos' scripting names it), to show it there, Photos fetching it from
+    iCloud when it has to."""
+    con = connect()
+    r = con.execute("select source, id, kind, meta from records where rowid = ?", (int(rowid),)).fetchone()
+    con.close()
+    if not r:
+        return {"error": "That isn't in your library any more."}
+    m = meta_of(r[3])
+    files = m.get("files") if isinstance(m.get("files"), list) else []
+    moving = [x for x in files if isinstance(x, str) and Path(x).suffix.lower() in VIDEO_EXT]
+    video = m.get("type") == "video" or r[2] == "video" or (bool(moving) and m.get("type") != "photo")
+    f = video_file(r[0], r[1], files) if video else None
+    live = None if video else next((p for p in (record_path(x, CORPUS) for x in moving) if p.is_file()), None)
+    return {"video": video, "live": bool(live), "seconds": round(num(m.get("seconds"))) if video and m.get("seconds") else None,
+            "file": str(f or live) if f or live else None,
+            "photos_id": f"{r[1]}/L0/001" if r[0] in PHOTOS_SOURCES and PHOTOS_ID.fullmatch(str(r[1] or "")) else None}
+
+
+FACE_SIZE = 192  # a person's picture in pixels: twice the largest Explore draws one (96 points, a year's closest person)
+
+
+def faces_of(asked):
+    """{asked: data URL} for people asked for by their key (Your People's) or their name (a group's members): the photo
+    on their card, by the numbers and emails you talk to them at; else their face in the photo Photos shows them best
+    in, by the names Your People knows them by there (a first name alone only when it's theirs alone); else nothing,
+    and the window draws their initials (faces.py)."""
+    import faces  # desktop/py/faces.py, beside this file
+    by = {}
+    for p in cached("people", people)["people"]:
+        for k in (p["key"], *p.get("aliases", [])):
+            by.setdefault(k, p)
+    want = []
+    for a in dict.fromkeys(str(x) for x in asked if str(x).strip()):
+        p = by.get(a) or by.get(key(a))
+        if p:
+            want.append({"id": a, "handles": p.get("handles", []), "names": [p["key"], *p.get("aliases", []), *p.get("photo_keys", [])]})
+        elif len(a.split()) >= 2:  # someone with no page here (in a group): by their full name in Photos, if it's there
+            want.append({"id": a, "handles": [], "names": [key(a)]})
+    if not want:
+        return {}
+    con = connect()
+    try:
+        named = cached("named-faces", lambda: faces.named_faces(con, key))
+        return faces.person_pictures(want, CACHE / "faces", con, preview_file, norm=key, size=FACE_SIZE, named=named)
+    finally:
+        con.close()
 
 
 def main(argv):
@@ -3056,6 +3631,7 @@ def main(argv):
         out = on_this_day(rest[0] if rest else None)
     elif cmd == "people":
         out = cached("people", people)
+        out = {**out, "people": [{k: v for k, v in p.items() if k != "handles"} for p in out["people"]]}
     elif cmd == "person":
         k = key(rest[0] if rest else "")
         out = cached(f"person-{k}", person, k) if k else {"error": "Which person?"}
@@ -3070,7 +3646,7 @@ def main(argv):
     elif cmd == "groups":
         out = cached("groups", groups)
     elif cmd == "they-know":
-        out = cached("they-know-v2", they_know)  # v2: who told on you has each time it told
+        out = cached("they-know-v3", they_know)  # v2: who told on you has each time it told; v3: since when, and every ad
     elif cmd in ("listening", "movement", "curiosity", "watching"):
         out = cached(cmd, {"listening": listening, "movement": movement, "curiosity": curiosity, "watching": watching}[cmd])
     elif cmd == "journeys":
@@ -3098,6 +3674,10 @@ def main(argv):
     elif cmd == "thumbs":
         size = int(rest[1]) if len(rest) > 1 and rest[1].isdigit() else 360
         out = thumbs([int(x) for x in (rest[0] if rest else "").split(",") if x.strip().isdigit()][:60], max(32, min(size, 2048)))
+    elif cmd == "media":
+        out = media(int(rest[0])) if rest and rest[0].isdigit() else {"error": "Which record?"}
+    elif cmd == "faces":
+        out = faces_of(rest[:200])
     else:
         sys.exit(f"unknown command {cmd}")
     sys.stdout.write(json.dumps(out, ensure_ascii=False))

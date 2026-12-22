@@ -88,7 +88,7 @@ test('opens on the welcome page with the step timeline', async () => {
   assert.match(await stage.innerText(), /Your library/);
   assert.equal(await run.page.locator('.tour-timer').count(), 0, 'a step you picked stays up');
   // Step 3: the real Explore page on example data. This Mac has no corpus, so every tile being filled, and every
-  // photo a drawn one, shows none of it came from real records.
+  // photo one of the public ones beside the page (demo_photos/explore), shows none of it came from real records.
   await run.page.click('[data-testid=tour-step-3]');
   const browse = run.page.locator('[data-testid=demo-browse]');
   await browse.locator('[data-testid=explore-home]').waitFor({ timeout: 10_000 });
@@ -97,7 +97,10 @@ test('opens on the welcome page with the step timeline', async () => {
   assert.equal(await browse.locator('.explore-tile[data-ready=yes]').count(), 15);
   assert.equal(await browse.locator('.tile-note').count(), 0, 'no tile is building or failed');
   assert.equal(await browse.locator('.explore-tile.locked').count(), 0, 'an example has enough of everything');
-  assert.match(await browse.locator('.t-on-this-day img').first().getAttribute('src') ?? '', /^data:image\/svg\+xml/);
+  const photo = browse.locator('.t-on-this-day img').first();
+  assert.match(await photo.getAttribute('src') ?? '', /^demo_photos\/explore\/[a-z-]+\.jpg$/);
+  await run.page.waitForFunction((img) => (img as HTMLImageElement).complete, await photo.elementHandle());
+  assert.ok(await photo.evaluate((img) => (img as HTMLImageElement).naturalWidth > 0), 'a real photo, there to load');
   // The pointer browses into Your People on its own; a click of yours hands the window over.
   await browse.locator('[data-testid=explore-people]').waitFor({ timeout: 12_000 });
   assert.equal(await browse.getAttribute('data-driving'), 'yes');
@@ -160,9 +163,9 @@ test('AI, asked once: what it\'s for and which agent; Not Now moves on with it o
   await run.page.locator('[data-testid=ai-settings] [data-testid^=ai-provider-]').first().waitFor();
   assert.equal(await run.page.locator('[data-testid^=ai-provider-]').count(), 1, 'one suggested option');
   assert.equal(await run.page.locator('[data-testid=ask-model]').count(), 0, 'model configuration stays out of the first decision');
-  await run.page.locator('button[data-action=ai-advanced]').click();
+  await run.page.locator('[data-testid=ai-more]').click();
   assert.equal(await run.page.locator('[data-testid^=ai-provider-]').count(), 5, 'all options are still available');
-  await run.page.locator('button[data-action=ai-advanced]').click();
+  await run.page.locator('[data-testid=ai-more]').click();
   await shot(run.page, 'assistant-07-ai');
   await go('button[data-action=ai-not-now]');
   assert.equal((await snap(run.page)).settings.aiOn, false);

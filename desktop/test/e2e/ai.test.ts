@@ -56,7 +56,7 @@ test('AI is agreed to once, its agent picked, and turned off and on', async () =
   await page.waitFor();
   assert.equal(await page.locator('.toolbar h1').innerText(), 'AI Settings');
   assert.match(await page.locator('[data-testid=ai-agreement]').innerText(), /Nothing goes to an AI until you turn this on/);
-  assert.match(await page.locator('[data-testid=ai-agreement]').innerText(), /Text Yourself writes replies as you/, 'every use of AI is named');
+  assert.match(await page.locator('[data-testid=ai-agreement]').innerText(), /Query a Past You writes replies as you/, 'every use of AI is named');
   await shot(p, 'ai-page-agreement');
   await page.locator('button[data-action=ai-on]').click();
   let s = await until(p, 'on', (x) => x.settings.aiOn === true && !!x.settings.aiAgreedAt);
@@ -69,7 +69,7 @@ test('AI is agreed to once, its agent picked, and turned off and on', async () =
   const yours = page.getByTestId('ai-your-model');
   assert.match(await assistant.innerText(), /^Your assistant\s+Works for you\s+Runs on[\s\S]*Used by\s+Ask\s+Do It for Me\s+New downloads/);
   assert.match(await yours.innerText(), /Your model\s+A model of you\s+Predicts what you'd say, as you on any day\.\s+Runs on\s+Codex · ChatGPT account/);
-  assert.match(await yours.innerText(), /Used by\s+Text Yourself/);
+  assert.match(await yours.innerText(), /Used by\s+Query a Past You/);
   // Side by side, the same width.
   const [ab, yb] = [await assistant.boundingBox(), await yours.boundingBox()];
   assert.ok(ab && yb && Math.abs(ab.y - yb.y) < 1 && Math.abs(ab.width - yb.width) < 1 && yb.x > ab.x + ab.width, 'two columns');

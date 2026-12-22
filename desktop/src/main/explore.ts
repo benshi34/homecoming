@@ -17,9 +17,9 @@ import { childEnv, type Paths } from './paths.ts';
 
 const OPS = new Set(['summary', 'on-this-day', 'people', 'person', 'places', 'rhythms', 'firsts', 'made', 'groups', 'journeys', 'year',
   'listening', 'movement', 'curiosity', 'watching', 'they-know',
-  'stream', 'stream-build', 'thumbs', 'thread', 'records', 'embed']);
+  'stream', 'stream-build', 'thumbs', 'thread', 'records', 'embed', 'media', 'faces']);
 // Quick lookups, never behind an artifact being built.
-const QUICK = new Set(['thumbs', 'thread', 'records', 'embed']);
+const QUICK = new Set(['thumbs', 'thread', 'records', 'embed', 'media', 'faces']);
 
 export type ExploreProgressSink = (key: string, data: Record<string, unknown>) => void;
 

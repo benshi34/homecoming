@@ -1,4 +1,4 @@
-// Text Yourself, shared by the main process and the window: a model answers as you in one of your own chats, from
+// Query a Past You (once Query a Past You; "yourself" in the code), shared by the main process and the window: a model answers as you in one of your own chats, from
 // your library as it stood at a time you pick ("which you"). The reply itself is made in desktop/py/yourself.py.
 
 import type { AskFix, AskProvider } from './ask.ts';

@@ -178,7 +178,9 @@ def category(source, meta):
     if source == 'mail':
         return said.get('category') if said.get('category') in CATEGORIES + tuple(MAIL_APP.values()) else None
     labels = said.get('labels') or ''
-    have = {l.strip()[len('Category '):].lower() for l in labels.split(',') if l.strip().startswith('Category ')}
+    # One string, as the connectors write it; a list, as the demo library wrote it until 2026-12-03 (its lookup file stopped there).
+    names = [str(l) for l in labels] if isinstance(labels, list) else str(labels).split(',')
+    have = {l.strip()[len('Category '):].lower() for l in names if l.strip().startswith('Category ')}
     return next((c for c in CATEGORIES if c in have), None)
 
 

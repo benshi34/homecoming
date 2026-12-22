@@ -8,22 +8,34 @@
 // (its own steps in dark mode), hover on every mark, and a list or table beside each chart.
 
 import { createContext, type CSSProperties, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { initials, toneOf } from '../shared/avatar.ts';
+import { HOME_TILES, pack, type Placed } from '../shared/bento.ts';
 import { count } from '../shared/format.ts';
 import {
   APP_LABEL, type Curiosity, type ExploreProgress, type FirstItem, type FirstKind, type Firsts, type GroupChat, type GroupChats, hourLabel, isError,
-  type JourneyPlace, type Journeys, type Leg, type Listening, type Made, type MadeKind, type Movement, type OnThisDay, type OnThisDayYear, type People, type Person,
+  type JourneyCity, type JourneyPlace, type Journeys, type Leg, type Listening, type Made, type MadeKind, type Movement, type OnThisDay, type OnThisDayYear, type People, type Person,
   type PersonDetail, type Places, type RecordBrief, type Rhythms, type Stream, type StreamEvent, clockOf, GROUP_OF, STREAM_GROUPS, streamDays,
   streamMatches, type Thread, type Trip, type Watching, WEEKDAYS, type World, type YearStory, type AdHow, type Advertiser, type Decided, kindName,
-  type TheyKnow, type Told, type ExploreAt, type ThreadMessage,
+  type TheyKnow, type Told, type ExploreAt, type ThreadMessage, videoLength,
 } from '../shared/explore.ts';
 import type { Snapshot } from '../shared/types.ts';
 import { api } from './api.ts';
 import { RecordSheet } from './ask.tsx';
-import { Glyph, SourceIcon } from './icons.tsx';
+import { DayCards, FaceCluster, HourClock, Lifeline, LifelineAxis, PeopleOrbit, Seesaw, StoryWave, WhoTalks, WordDuet } from './explore_people.tsx';
+import { MovementPage, RhythmsPage } from './explore_rhythms.tsx';
+import { ArtistBubbles, artStyle, Cassettes, HourClock as MediaClock, LevelMeter, LongNights, NightCalendar, packCircles, Phases, PosterWall, Rewatches, SongOfTheStep, Turntable, UNIT_WORD } from './explore_media.tsx';
+import { AdWall, appIcon, DayRiver, DaySteps, DayStrip, Dossiers, type FirstCard, firstCards, firstKey, FirstShelves, FirstsRibbon, KindsBar, Medal, shade, useDayInView } from './explore_more.tsx';
+import { PeopleShareSheet } from './share_people.tsx';
+import { CountryTrail, DeparturesBoard, JourneyNumbers, KmByYear, legCard, Legend, PlacesBody, PlacesHero, TripDays, TripStamp } from './explore_places.tsx';
+import { usePhotoHover } from './photo_hover.tsx';
+import { Glyph, SourceIcon, useHasLogo } from './icons.tsx';
+import { AgainLanes, AiApps, HourClock as SearchClock, MadeCalendar, MadeLegend, MonthRiver, ProjectLanes, QuestionBubbles, RabbitHoles, TopicBubbles, TripRunways, TypingSearch,
+  typingItems, WritingShelf, YearStacks } from './explore_curiosity.tsx';
 import { ThumbCache } from './thumb_cache.ts';
+import { YearWidgets } from './year_widgets.tsx';
 import { animate, Button, Checkmark, ProgressBar, reducedMotion, Sheet, sheetOpen, Spinner } from './ui.tsx';
 
-type View = { id: 'home' } | { id: 'on-this-day' } | { id: 'people' } | { id: 'person'; key: string; name: string }
+export type View = { id: 'home' } | { id: 'on-this-day' } | { id: 'people' } | { id: 'person'; key: string; name: string }
   | { id: 'places' } | { id: 'trip'; trip: Trip } | { id: 'rhythms' } | { id: 'firsts' } | { id: 'made' }
   | { id: 'year' } | { id: 'journeys' } | { id: 'groups' } | { id: 'group'; key: string; name: string } | { id: 'stream'; month?: string; day?: string }
   | { id: 'listening' } | { id: 'movement' } | { id: 'curiosity' } | { id: 'watching' } | { id: 'they-know' } | { id: 'locked'; tile: HomeId };
@@ -85,7 +97,7 @@ export function exploreShow(l: ExploreLink) {
 // A page's choice, kept in its entry in Back's history under a name unique on the page: useState that comes back as
 // it was. No name: not kept.
 const Kept = createContext<Map<string, unknown> | null>(null);
-function useKept<T>(name: string | null, initial: T | (() => T)): [T, (v: T | ((prev: T) => T)) => void] {
+export function useKept<T>(name: string | null, initial: T | (() => T)): [T, (v: T | ((prev: T) => T)) => void] {
   const ctx = useContext(Kept);
   const bag = name === null ? null : ctx;
   const [v, setV] = useState<T>(() => (bag?.has(name!) ? (bag.get(name!) as T) : typeof initial === 'function' ? (initial as () => T)() : initial));
@@ -114,6 +126,7 @@ export function ExplorePage({ snap, toolbar, example, onSource }: { snap?: Snaps
   const [record, setRecord] = useState<number | null>(null);
   const [conversation, setConversation] = useState<number | null>(null);
   const [scrolled, setScrolled] = useState(false);
+  const [pinned, setPinned] = useState<HomeId[] | null>(pinsNow);
   const scroller = useRef<HTMLDivElement>(null);
   const top = stack[stack.length - 1];
   const view = top.view;
@@ -175,7 +188,21 @@ export function ExplorePage({ snap, toolbar, example, onSource }: { snap?: Snaps
   }, [top.n]);
   const title = view.id === 'person' || view.id === 'group' ? view.name : view.id === 'trip' ? tripTitle(view.trip) : view.id === 'locked' ? ART[view.tile].title : TITLES[view.id];
   const none = () => {};
-  const ctx: Ctx = { open, onRecord: example ? none : setRecord, onConversation: example ? none : setConversation, snap, onSource: example ? undefined : onSource };
+  // Pinned tiles, first pinned first. Not in an example: it shows Explore as it comes.
+  const ids = [...new Set(pinned ?? snap?.settings.explorePins ?? [])].filter(isHome);
+  const pins: Pins | undefined = example ? undefined : {
+    ids,
+    toggle: (id) => {
+      const next = ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
+      pinsNow = next;
+      // On the home, the tiles glide to their new places.
+      if (view.id === 'home') animate(() => setPinned(next), 'reorder');
+      else setPinned(next);
+      void api.settings({ explorePins: next });
+    },
+  };
+  const pinnable = pins && isHome(view.id) ? view.id : null;
+  const ctx: Ctx = { open, onRecord: example ? none : setRecord, onConversation: example ? none : setConversation, snap, onSource: example ? undefined : onSource, pins };
   const page = (
     <div className="column grouped" data-testid={example ? 'explore-example' : 'explore'}>
       <div className={`toolbar ${example ? '' : 'drag'}`}>
@@ -183,6 +210,7 @@ export function ExplorePage({ snap, toolbar, example, onSource }: { snap?: Snaps
         {/* The page's own large title shows until you scroll past it; then this one fades in. */}
         <h1 className={`explore-title ${scrolled ? '' : 'faded'}`}>{title}</h1>
         <div className="spacer" />
+        {pinnable && <PinButton on={ids.includes(pinnable)} title={ART[pinnable].title} onClick={() => pins!.toggle(pinnable)} />}
         {toolbar}
       </div>
       <div className="scroll explore-scroll" ref={scroller} onScroll={(e) => {
@@ -223,8 +251,27 @@ export function ExplorePage({ snap, toolbar, example, onSource }: { snap?: Snaps
 
 // onRecord opens a record; onConversation opens the conversation a message is in, both sides, around it. open's
 // `from` is the tile the page zooms out of. snap and onSource: the sources a locked tile needs, and showing one.
-interface Ctx { open: (v: View, from?: HTMLElement) => void; onRecord: (rowid: number) => void; onConversation: (rowid: number) => void;
-  snap?: Snapshot; onSource?: (id: string) => void }
+// pins: the tiles pinned to the top of the home, and pinning or unpinning one.
+export interface Ctx { open: (v: View, from?: HTMLElement) => void; onRecord: (rowid: number) => void; onConversation: (rowid: number) => void;
+  snap?: Snapshot; onSource?: (id: string) => void; pins?: Pins }
+
+// The tiles pinned to the top of Explore's home (Settings.explorePins). Kept out here too, so leaving Explore and
+// coming back shows them at once, and so they last while the app is open in a read-only library, which saves no settings.
+interface Pins { ids: HomeId[]; toggle: (id: HomeId) => void }
+let pinsNow: HomeId[] | null = null;
+const isHome = (id: string): id is HomeId => Object.hasOwn(HOME_TILES, id);
+
+// Pin or unpin a tile from its page (the toolbar's pin, filled while it's pinned) or from the tile itself.
+function PinButton({ on, title, onClick, className = 'icon-btn no-drag', testId = 'explore-pin', size = 15 }: { on: boolean; title: string; onClick: () => void;
+  className?: string; testId?: string; size?: number }) {
+  return (
+    <button className={`${className} ${on ? 'pinned' : ''}`} title={on ? 'Unpin' : 'Pin to Top'} aria-label={on ? `Unpin ${title}` : `Pin ${title} to the top of Explore`}
+      aria-pressed={on} data-testid={testId} onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}><Glyph name={on ? 'pushpinFill' : 'pushpin'} size={size} /></button>
+  );
+}
 
 // ---------------------------------------------------------------- data
 
@@ -234,7 +281,7 @@ const cache = new Map<string, unknown>();
 const inflight = new Map<string, Promise<unknown>>();
 const keyOf = (op: string, args: string[]) => `${op}:${JSON.stringify(args)}`;
 
-function useArtifact<T>(op: string, args: string[] = []): { data: T | null; error: string | null; loading: boolean; k: string } {
+export function useArtifact<T>(op: string, args: string[] = []): { data: T | null; error: string | null; loading: boolean; k: string } {
   const examples = useContext(Examples);
   const example = op === 'world' ? null : examples; // the coastlines come with the app: no one's data
   const k = keyOf(op, args);
@@ -286,7 +333,11 @@ function listenForProgress() {
         progress.clear();
         thumbCache.clear();
         thumbsComing.clear();
+        videoSeconds.clear();
+        faceCache.clear();
+        facesWanted.clear();
         for (const f of thumbsArrived) f();
+        for (const f of facesArrived) f();
         return;
       }
       // Main says all of where it stands (in line, or building and how far); a quick look says only what's new.
@@ -353,7 +404,7 @@ const placeText = (p: ExploreProgress) => (!p.place || p.place === 1 ? 'next' : 
 
 // While an artifact is built: a ring that fills as its steps finish, and the steps, ticked off, the current one with
 // how far it has got.
-function Building({ k, what, error, name }: { k: string; what: ArtifactId; error: string | null; name?: string }) {
+export function Building({ k, what, error, name }: { k: string; what: ArtifactId; error: string | null; name?: string }) {
   const p = useProgress(k);
   const a = ART[what];
   const title = what === 'person' && name ? name : a.title;
@@ -409,10 +460,13 @@ function Ring({ value, size = 108, children }: { value?: number; size?: number; 
 const thumbCache = new ThumbCache(); // "size:rowid" -> data URL ('' when there's no picture); the latest 2,000 and what's on screen
 const thumbsComing = new Set<string>(); // asked for, not here yet
 const thumbsArrived = new Set<() => void>();
+const videoSeconds = new Map<number, number>(); // the photos that are videos (rowid -> seconds), as their thumbnails said
+type ThumbsReply = Record<string, string | Record<string, number>>; // rowid -> data URL; "videos": {rowid: seconds}
 
 // Photos' thumbnails, asked for sixty at a time (one after another, so a long grid doesn't start a crowd of them),
-// and shared: every grid showing a photo hears when it arrives.
-function useThumbs(rowids: number[], size = 240): { get(r: number): string | undefined; has(r: number): boolean } {
+// and shared: every grid showing a photo hears when it arrives. Each says whether it's a video, and how long.
+export type Thumbed = { get(r: number): string | undefined; has(r: number): boolean; video(r: number): number | undefined };
+export function useThumbs(rowids: number[], size = 240): Thumbed {
   const example = useContext(Examples);
   const [, bump] = useState(0);
   const grid = useRef({}).current;
@@ -441,10 +495,14 @@ function useThumbs(rowids: number[], size = 240): { get(r: number): string | und
           for (const id of part) thumbsComing.delete(pending(id));
           continue;
         }
-        const r = await api.explore<Record<string, string>>('thumbs', [part.join(','), String(size)]);
+        const r = await api.explore<ThumbsReply>('thumbs', [part.join(','), String(size)]);
+        const videos = !isError(r) && r.videos && typeof r.videos === 'object' ? r.videos : {};
         for (const id of part) {
           thumbsComing.delete(pending(id));
-          if (generation === thumbCache.generation && !isError(r)) thumbCache.set(`${size}:${id}`, r[String(id)] ?? '');
+          if (generation !== thumbCache.generation || isError(r)) continue;
+          const pic = r[String(id)];
+          thumbCache.set(`${size}:${id}`, typeof pic === 'string' ? pic : '');
+          if (typeof videos[String(id)] === 'number') videoSeconds.set(id, videos[String(id)]);
         }
         for (const f of thumbsArrived) f();
       }
@@ -453,8 +511,14 @@ function useThumbs(rowids: number[], size = 240): { get(r: number): string | und
       live = false;
     };
   }, [k]);
-  if (example) return { get: (r) => example.thumb(r), has: () => true };
-  return { get: (r) => thumbCache.get(`${size}:${r}`) || undefined, has: (r) => thumbCache.has(`${size}:${r}`) };
+  if (example) return { get: (r) => example.thumb(r), has: () => true, video: () => undefined };
+  return { get: (r) => thumbCache.get(`${size}:${r}`) || undefined, has: (r) => thumbCache.has(`${size}:${r}`), video: (r) => videoSeconds.get(r) };
+}
+
+// On a video's thumbnail, as Photos marks one: a play mark and how long it is.
+function VideoMark({ s }: { s: number | undefined }) {
+  if (s === undefined) return null;
+  return <span className="video-mark" data-testid="video-mark"><Glyph name="play" size={9} />{s > 0 ? videoLength(s) : null}</span>;
 }
 
 // A Photos-style grid: square, tight, edge to edge. A long one is drawn as you scroll down to it, a few rows at a time.
@@ -475,8 +539,9 @@ export function Thumbs({ rowids, onRecord, size = 96, keep = null }: { rowids: n
     <>
       <div className="thumbs" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${size}px, 1fr))` }}>
         {shown.map((r) => (
-          <button key={r} className="thumb" onClick={() => onRecord(r)} title="Open this photo" data-testid="explore-thumb">
+          <button key={r} className="thumb" onClick={() => onRecord(r)} title={t.video(r) !== undefined ? 'Open this video' : 'Open this photo'} data-testid="explore-thumb">
             {t.get(r) ? <img src={t.get(r)} alt="" draggable={false} /> : t.has(r) ? <Glyph name="photo" size={18} /> : null}
+            <VideoMark s={t.video(r)} />
           </button>
         ))}
       </div>
@@ -486,12 +551,12 @@ export function Thumbs({ rowids, onRecord, size = 96, keep = null }: { rowids: n
 }
 
 // A photo grid that shows the first rows, and every photo on request.
-function PhotoGrid({ rowids, onRecord, size, first = 60, keep }: { rowids: number[]; onRecord: (n: number) => void; size?: number; first?: number; keep: string }) {
+export function PhotoGrid({ rowids, onRecord, size, first = 60, keep }: { rowids: number[]; onRecord: (n: number) => void; size?: number; first?: number; keep: string }) {
   const [all, setAll] = useKept(keep, false);
   return (
     <>
       <Thumbs rowids={all ? rowids : rowids.slice(0, first)} onRecord={onRecord} size={size} keep={keep} />
-      {!all && rowids.length > first && <div className="more-row"><Button onClick={() => setAll(true)} testAction={`${keep}-all`}>Show All {count(rowids.length)} Photos</Button></div>}
+      {!all && rowids.length > first && <div className="more-row"><Button onClick={() => setAll(true)} testAction={`${keep}-all`}>Show All {count(rowids.length)}</Button></div>}
     </>
   );
 }
@@ -518,8 +583,9 @@ function Strip({ ids, total, onRecord, onMore }: { ids: number[]; total: number;
         const more = i === shown.length - 1 && extra > 0;
         return (
           <button key={r} className={`strip-cell ${i === 0 ? 'lead' : ''}`} data-testid="explore-thumb"
-            onClick={() => (more && ids.length > shown.length ? onMore() : onRecord(r))} title={more ? 'Show more' : 'Open this photo'}>
+            onClick={() => (more && ids.length > shown.length ? onMore() : onRecord(r))} title={more ? 'Show more' : t.video(r) !== undefined ? 'Open this video' : 'Open this photo'}>
             {t.get(r) ? <img src={t.get(r)} alt="" draggable={false} /> : t.has(r) ? <Glyph name="photo" size={18} /> : null}
+            {!more && <VideoMark s={t.video(r)} />}
             {more && <span className="strip-more">+{count(extra + 1)}</span>}
           </button>
         );
@@ -528,24 +594,64 @@ function Strip({ ids, total, onRecord, onMore }: { ids: number[]; total: number;
   );
 }
 
-// A contact-style monogram: initials on a soft gradient, the color fixed by the name.
-const AVATAR_TONES = ['blue', 'green', 'orange', 'pink', 'purple', 'teal', 'indigo', 'red', 'brown'];
-function toneOf(name: string) {
-  let h = 0;
-  for (const ch of name) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
-  return AVATAR_TONES[h % AVATAR_TONES.length];
+// People's pictures (py/faces.py: the photo on their contact card, else their face from a photo Photos names them in),
+// by their key in Your People or, for someone with no page here, their name. Asked for together, forty at a time, one
+// ask after another; '' is "none" (initials). Kept until the library changes.
+const faceCache = new Map<string, string>();
+const facesWanted = new Set<string>(); // asked for, not here yet
+const facesArrived = new Set<() => void>();
+let facesGoing = false;
+let facesSoon: ReturnType<typeof setTimeout> | null = null;
+function askFaces() {
+  facesSoon = null;
+  const part = [...facesWanted].filter((w) => !faceCache.has(w)).slice(0, 40);
+  if (facesGoing || !part.length) return;
+  facesGoing = true;
+  void api.explore<Record<string, string>>('faces', part).then((r) => {
+    for (const w of part) {
+      if (!facesWanted.has(w)) continue; // the library changed meanwhile: asked again
+      facesWanted.delete(w);
+      faceCache.set(w, !isError(r) && typeof r[w] === 'string' ? r[w] : '');
+    }
+  }, () => {
+    for (const w of part) {
+      facesWanted.delete(w);
+      faceCache.set(w, '');
+    }
+  }).finally(() => {
+    facesGoing = false;
+    for (const f of facesArrived) f();
+    if ([...facesWanted].some((w) => !faceCache.has(w))) askFaces();
+  });
 }
-function initials(name: string) {
-  if (/^[+\d\s().-]+$/.test(name)) return ''; // a phone number
-  const w = name.replace(/[^\p{L}\p{N}\s]/gu, ' ').trim().split(/\s+/).filter(Boolean);
-  if (!w.length) return '';
-  return ([...w[0]][0] + (w.length > 1 ? [...w[w.length - 1]][0] : '')).toUpperCase();
+
+// A person's picture, when there is one: undefined while it's coming, or when there's none.
+function useFace(who: string | null | undefined): string | undefined {
+  const example = useContext(Examples);
+  const [, bump] = useState(0);
+  const want = !example && who ? who : null;
+  useEffect(() => {
+    if (!want) return;
+    const f = () => bump((n) => n + 1);
+    facesArrived.add(f);
+    if (!faceCache.has(want) && !facesWanted.has(want)) {
+      facesWanted.add(want);
+      facesSoon ??= setTimeout(askFaces, 30); // everyone on the page, in one ask
+    }
+    return () => void facesArrived.delete(f);
+  }, [want]);
+  return want ? faceCache.get(want) || undefined : undefined;
 }
-export function Avatar({ name, size = 32 }: { name: string; size?: number }) {
+
+// A person as Contacts shows them: their picture (useFace) when there is one, else their initials on a soft gradient,
+// the color fixed by the name (shared/avatar.ts). who: their key in Your People, or their name, to find a picture by;
+// left out, initials only (an artist, a channel).
+export function Avatar({ name, size = 32, who }: { name: string; size?: number; who?: string | null }) {
+  const pic = useFace(who);
   const ini = initials(name);
   return (
-    <span className="avatar" style={{ width: size, height: size, fontSize: size * 0.4, ...tone(toneOf(name)) }} aria-hidden>
-      {ini || <Glyph name="person" size={Math.round(size * 0.56)} />}
+    <span className={`avatar${pic ? ' pictured' : ''}`} style={{ width: size, height: size, fontSize: size * 0.4, ...tone(toneOf(name)) }} aria-hidden data-pictured={pic ? 'yes' : undefined}>
+      {pic ? <img src={pic} alt="" draggable={false} /> : ini || <Glyph name="person" size={Math.round(size * 0.56)} />}
     </span>
   );
 }
@@ -588,15 +694,15 @@ export function Num({ value, id, format = (n) => count(Math.round(n)) }: { value
 const pct = (n: number) => `${Math.round(n)}%`;
 // "1 trip", "2 trips", "1,240 people": a number and the word that goes with it.
 export const counted = (n: number, one: string, many = `${one}s`) => `${count(n)} ${n === 1 ? one : many}`;
-const word = (n: number, one: string, many = `${one}s`) => (n === 1 ? one : many);
+export const word = (n: number, one: string, many = `${one}s`) => (n === 1 ? one : many);
 // A chart's unit for one: "messages" -> "message", "searches" -> "search", "steps on average" -> "step on average".
-function unitOf(n: number, unit: string): string {
+export function unitOf(n: number, unit: string): string {
   if (n !== 1 || unit === 'km') return unit;
   const [w, ...rest] = unit.split(' ');
   return [w.replace(/ies$/, 'y').replace(/(ch|sh|x)es$/, '$1').replace(/(?<!s)s$/, ''), ...rest].join(' ');
 }
 // "Pacific time" for "America/Los_Angeles"; "your time zone" when it has no plain name.
-function zoneName(tz: string): string {
+export function zoneName(tz: string): string {
   try {
     const name = new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'longGeneric' }).formatToParts(new Date()).find((p) => p.type === 'timeZoneName')?.value;
     if (!name || /^GMT/.test(name)) return tz === 'UTC' ? 'UTC' : 'your time zone';
@@ -607,8 +713,8 @@ function zoneName(tz: string): string {
 }
 
 // Big numbers with small labels over them, the way Health and Fitness show a summary.
-type BigStat = { label: string; value: number | string; id?: string; format?: (n: number) => string; sub?: string; onClick?: () => void };
-function BigStats({ items }: { items: (BigStat | false | null | undefined)[] }) {
+export type BigStat = { label: string; value: number | string; id?: string; format?: (n: number) => string; sub?: string; onClick?: () => void };
+export function BigStats({ items }: { items: (BigStat | false | null | undefined)[] }) {
   return (
     <div className="big-stats">
       {items.filter((s): s is BigStat => !!s).map((s) => {
@@ -625,12 +731,12 @@ function BigStats({ items }: { items: (BigStat | false | null | undefined)[] }) 
   );
 }
 
-function Eyebrow({ glyph, children }: { glyph: string; children: ReactNode }) {
+export function Eyebrow({ glyph, children }: { glyph: string; children: ReactNode }) {
   return <div className="art-eyebrow"><Glyph name={glyph} size={13} strokeWidth={2.1} />{children}</div>;
 }
 
 // A rounded card for a chart or a list, with its title (and a short note) above.
-function Panel({ title, note, right, children, testId, className = '' }: { title?: string; note?: ReactNode; right?: ReactNode; children: ReactNode; testId?: string; className?: string }) {
+export function Panel({ title, note, right, children, testId, className = '' }: { title?: string; note?: ReactNode; right?: ReactNode; children: ReactNode; testId?: string; className?: string }) {
   return (
     <section className={`panel ${className}`} data-testid={testId}>
       {(title || right) && (
@@ -679,7 +785,7 @@ export function Segmented<T extends string>({ items, value, onChange, glass }: {
 // The one year picker, on every page that has years: the year before and after, and a menu of them all, newest
 // first, after "All Years" where the page also shows all of them at once. From All Years, the year before is the
 // latest.
-function YearPicker({ years, value, onChange, all, testId }: { years: string[]; value: string; onChange: (y: string) => void; all?: boolean; testId: string }) {
+export function YearPicker({ years, value, onChange, all, testId }: { years: string[]; value: string; onChange: (y: string) => void; all?: boolean; testId: string }) {
   const at = years.indexOf(value);
   const earlier = value === 'all' ? years[0] : at >= 0 ? years[at + 1] : undefined;
   const later = at > 0 ? years[at - 1] : undefined;
@@ -699,15 +805,17 @@ function YearPicker({ years, value, onChange, all, testId }: { years: string[]; 
   );
 }
 
-// Horizontal bars with the value at the end: few enough rows that each can carry its number.
-function HBars({ rows, unit }: { rows: { key: string; label: string; value: number; onClick?: () => void; on?: boolean }[]; unit: string }) {
+// Horizontal bars with the value at the end: few enough rows that each can carry its number. A row with `hover` (a
+// photo card's handlers) shows that instead of a tooltip.
+function HBars({ rows, unit }: { rows: { key: string; label: string; value: number; onClick?: () => void; on?: boolean; hover?: object }[]; unit: string }) {
   const max = Math.max(1, ...rows.map((r) => r.value));
   return (
     <div className="hbars">
       {rows.map((r, i) => {
         const El = r.onClick ? 'button' : 'div';
         return (
-          <El key={r.key} className={`hbar ${r.on ? 'on' : ''}`} onClick={r.onClick} title={`${r.label}: ${count(r.value)} ${unitOf(r.value, unit)}`}>
+          <El key={r.key} className={`hbar ${r.on ? 'on' : ''}`} onClick={r.onClick} title={r.hover ? undefined : `${r.label}: ${count(r.value)} ${unitOf(r.value, unit)}`}
+            aria-label={`${r.label}: ${count(r.value)} ${unitOf(r.value, unit)}`} {...r.hover}>
             <span className="hbar-label">{r.label}</span>
             <span className="hbar-track"><span className="hbar-fill" style={{ width: `${Math.min(100, Math.max(1.5, (r.value / max) * 100))}%`, animationDelay: `${i * 45}ms` }} /></span>
             <span className="hbar-value">{count(r.value)}</span>
@@ -780,68 +888,61 @@ function Home({ ctx }: { ctx: Ctx }) {
   const theyKnow = useArtifact<TheyKnow>('they-know');
   const world = useArtifact<World>('world').data;
   const example = !!useContext(Examples);
-  const [enter] = useState(() => example || !homeSeen); // the tiles rise in the first time only (an example's always)
+  const [enter, setEnter] = useState(() => example || !homeSeen); // the tiles rise in the first time only (an example's always)
   useEffect(() => {
     if (!example) homeSeen = true;
+    // Once they have, a tile pinned or unpinned moves without rising in again.
+    const t = setTimeout(() => setEnter(false), 2000);
+    return () => clearTimeout(t);
   }, []);
   const covers = useMemo(() => otdCovers(otd.data, 4), [otd.data]);
   if ([otd, people].some((x) => x.error && /doesn't exist yet/.test(x.error))) return <EmptyLibrary ctx={ctx} />;
   // A tile without enough to say opens what it needs instead (never an example's: they have it all).
   const lock = (id: HomeId, a: { data: unknown }) => !example && lockedBy(id, a.data);
-  const go = (id: HomeId, a?: { data: unknown }) => (el: HTMLElement) => ctx.open(a && lock(id, a) ? { id: 'locked', tile: id } : { id }, el);
+  const go = (id: HomeId, a: { data: unknown }) => (el: HTMLElement) => ctx.open(lock(id, a) ? { id: 'locked', tile: id } : { id }, el);
+  const tiles: HomeTile[] = [
+    { id: 'year', a: yearStory, look: 'mesh', body: yearStory.data && <YearTile d={yearStory.data} /> },
+    { id: 'on-this-day', a: otd, look: covers.length > 0 ? 'photo' : undefined, body: otd.data && <OtdTile d={otd.data} covers={covers} /> },
+    { id: 'people', a: people, body: people.data && <PeopleTile d={people.data} /> },
+    { id: 'places', a: places, body: places.data && <PlacesTile d={places.data} world={world} /> },
+    { id: 'they-know', a: theyKnow, body: theyKnow.data && <TheyKnowTile d={theyKnow.data} /> },
+    { id: 'listening', a: listening, body: listening.data && <ListeningTile d={listening.data} /> },
+    { id: 'movement', a: movement, body: movement.data && <MovementTile d={movement.data} /> },
+    { id: 'curiosity', a: curiosity, body: curiosity.data && <CuriosityTile d={curiosity.data} /> },
+    { id: 'journeys', a: journeys, look: 'night', body: journeys.data && <JourneysTile d={journeys.data} world={world} /> },
+    { id: 'watching', a: watching, body: watching.data && <WatchingTile d={watching.data} /> },
+    { id: 'rhythms', a: rhythms, body: rhythms.data && <RhythmsTile d={rhythms.data} /> },
+    { id: 'groups', a: groupChats, body: groupChats.data && <GroupsTile d={groupChats.data} /> },
+    { id: 'firsts', a: firsts, body: firsts.data && <FirstsTile d={firsts.data} /> },
+    { id: 'made', a: made, body: made.data && <MadeTile d={made.data} /> },
+    { id: 'stream', a: stream, body: stream.data && <StreamTile d={stream.data} /> },
+  ];
+  // Pinned tiles first, under their own heading, then the rest in their usual order: each a bento of its own, its tiles
+  // sized to leave no gaps (shared/bento.ts) in three columns and in two.
+  const pins = ctx.pins;
+  const pinned = (pins?.ids ?? []).map((id) => tiles.find((t) => t.id === id)).filter((t): t is HomeTile => !!t);
+  const rest = tiles.filter((t) => !pinned.includes(t));
+  const bento = (list: HomeTile[], from: number, testId: string) => {
+    const wide = pack(list.map((t) => HOME_TILES[t.id]), 3), narrow = pack(list.map((t) => HOME_TILES[t.id]), 2);
+    return (
+      <div className={`bento ${enter ? 'enter' : ''}`} data-testid={testId}>
+        {list.map((t, j) => (
+          <Tile key={t.id} id={t.id} i={from + j} a={t.a} onOpen={go(t.id, t.a)} look={t.look} locked={lock(t.id, t.a)} size={[wide[j], narrow[j]]}
+            pin={pins && { on: pinned.includes(t), toggle: () => pins.toggle(t.id) }}>{t.body}</Tile>
+        ))}
+      </div>
+    );
+  };
   return (
     <div className="explore-home" data-testid="explore-home">
       <header className="large-title">
         <div className="large-eyebrow">{today.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}</div>
         <h2>Explore</h2>
       </header>
-      <div className={`bento ${enter ? 'enter' : ''}`}>
-        <Tile id="year" i={0} a={yearStory} onOpen={go('year', yearStory)} look="mesh" locked={lock('year', yearStory)}>
-          {yearStory.data && <YearTile d={yearStory.data} />}
-        </Tile>
-        <Tile id="on-this-day" i={1} a={otd} onOpen={go('on-this-day')} look={covers.length > 0 ? 'photo' : undefined}>
-          {otd.data && <OtdTile d={otd.data} covers={covers} />}
-        </Tile>
-        <Tile id="people" i={2} a={people} onOpen={go('people', people)} locked={lock('people', people)}>
-          {people.data && <PeopleTile d={people.data} />}
-        </Tile>
-        <Tile id="places" i={3} a={places} onOpen={go('places', places)} locked={lock('places', places)}>
-          {places.data && <PlacesTile d={places.data} world={world} />}
-        </Tile>
-        <Tile id="they-know" i={4} a={theyKnow} onOpen={go('they-know', theyKnow)} locked={lock('they-know', theyKnow)}>
-          {theyKnow.data && <TheyKnowTile d={theyKnow.data} />}
-        </Tile>
-        <Tile id="listening" i={4} a={listening} onOpen={go('listening', listening)} locked={lock('listening', listening)}>
-          {listening.data && <ListeningTile d={listening.data} />}
-        </Tile>
-        <Tile id="movement" i={5} a={movement} onOpen={go('movement', movement)} locked={lock('movement', movement)}>
-          {movement.data && <MovementTile d={movement.data} />}
-        </Tile>
-        <Tile id="curiosity" i={6} a={curiosity} onOpen={go('curiosity', curiosity)} locked={lock('curiosity', curiosity)}>
-          {curiosity.data && <CuriosityTile d={curiosity.data} />}
-        </Tile>
-        <Tile id="journeys" i={7} a={journeys} onOpen={go('journeys', journeys)} look={lock('journeys', journeys) ? undefined : 'night'} locked={lock('journeys', journeys)}>
-          {journeys.data && <JourneysTile d={journeys.data} world={world} />}
-        </Tile>
-        <Tile id="watching" i={8} a={watching} onOpen={go('watching', watching)} locked={lock('watching', watching)}>
-          {watching.data && <WatchingTile d={watching.data} />}
-        </Tile>
-        <Tile id="rhythms" i={9} a={rhythms} onOpen={go('rhythms', rhythms)} locked={lock('rhythms', rhythms)}>
-          {rhythms.data && <RhythmsTile d={rhythms.data} />}
-        </Tile>
-        <Tile id="groups" i={10} a={groupChats} onOpen={go('groups', groupChats)} locked={lock('groups', groupChats)}>
-          {groupChats.data && <GroupsTile d={groupChats.data} />}
-        </Tile>
-        <Tile id="firsts" i={11} a={firsts} onOpen={go('firsts', firsts)} locked={lock('firsts', firsts)}>
-          {firsts.data && <FirstsTile d={firsts.data} />}
-        </Tile>
-        <Tile id="made" i={12} a={made} onOpen={go('made', made)} locked={lock('made', made)}>
-          {made.data && <MadeTile d={made.data} />}
-        </Tile>
-        <Tile id="stream" i={13} a={stream} onOpen={go('stream')}>
-          {stream.data && <StreamTile d={stream.data} />}
-        </Tile>
-      </div>
+      {pinned.length > 0 && <h3 className="bento-head">Pinned</h3>}
+      {pinned.length > 0 && bento(pinned, 0, 'explore-pinned')}
+      {pinned.length > 0 && rest.length > 0 && <h3 className="bento-head">Everything Else</h3>}
+      {rest.length > 0 && bento(rest, pinned.length, 'explore-tiles')}
       <p className="explore-foot"><Glyph name="lock" size={11} /> Made on this Mac from your library. Nothing here leaves it, and everything opens the record it came from.</p>
     </div>
   );
@@ -879,17 +980,30 @@ function SourceRows({ ids, ctx, title, note }: { ids: string[]; ctx: Ctx; title:
   );
 }
 
-// look: 'photo' (a photo behind it), 'mesh' (a bright gradient) and 'night' (a dark map) all carry white text.
+// look: 'photo' (a photo behind it), 'mesh' (a bright gradient) and 'night' (a dark map) carry white text; the rest keep the
+// card's own, each with a picture of what it holds: faces, a map, logos, medals, words.
 // locked: built, but without enough to say: greyed, with what it needs.
-function Tile({ id, i, a, onOpen, look, locked, children }: { id: HomeId; i: number; a: { k: string; error: string | null; data: unknown }; onOpen: (el: HTMLElement) => void;
-  look?: 'photo' | 'mesh' | 'night'; locked?: boolean; children?: ReactNode }) {
+type HomeTile = { id: HomeId; a: { k: string; error: string | null; data: unknown }; look?: 'photo' | 'mesh' | 'night'; body: ReactNode };
+
+// size: columns and rows, in three columns and in two. pin: its pin, which shows when the pointer is over it.
+// It's a button that holds a button (its pin), so it's a button by its role.
+function Tile({ id, i, a, onOpen, look, locked, size, pin, children }: { id: HomeId; i: number; a: HomeTile['a']; onOpen: (el: HTMLElement) => void;
+  look?: HomeTile['look']; locked?: boolean; size: [Placed, Placed]; pin?: { on: boolean; toggle: () => void }; children?: ReactNode }) {
   const art = ART[id];
+  const [wide, narrow] = size;
   return (
-    <button className={`explore-tile t-${id} ${look && !locked ? `photo ${look}` : ''} ${locked ? 'locked' : ''} ${returnTo === id ? 'morph' : ''}`} style={{ ...tone(art.tone), '--i': i } as CSSProperties}
-      onClick={(e) => onOpen(e.currentTarget)} data-testid={`explore-card-${id}`} data-ready={a.data ? 'yes' : 'no'} data-locked={locked ? 'yes' : undefined}>
+    <div role="button" tabIndex={0} className={`explore-tile t-${id} ${look && !locked ? `photo ${look}` : ''} ${locked ? 'locked' : ''} ${returnTo === id ? 'morph' : ''}`}
+      style={{ ...tone(art.tone), '--i': i, '--w3': wide.w, '--h3': wide.h, '--w2': narrow.w, '--h2': narrow.h, '--vt': `tile-${id}` } as CSSProperties}
+      onClick={(e) => onOpen(e.currentTarget)} onKeyDown={(e) => {
+        if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+        e.preventDefault();
+        onOpen(e.currentTarget);
+      }}
+      data-testid={`explore-card-${id}`} data-ready={a.data ? 'yes' : 'no'} data-locked={locked ? 'yes' : undefined} data-pinned={pin?.on ? 'yes' : undefined}>
       <Eyebrow glyph={art.glyph}>{art.title}</Eyebrow>
+      {pin && <PinButton on={pin.on} title={art.title} onClick={pin.toggle} className="tile-pin" testId={`explore-pin-${id}`} size={13} />}
       {a.data ? <div className="tile-body appear-soft">{locked ? <LockedTile id={id} data={a.data} /> : children}</div> : a.error ? <div className="tile-note">Couldn't build this: {a.error}</div> : <TileProgress k={a.k} />}
-    </button>
+    </div>
   );
 }
 
@@ -915,7 +1029,7 @@ function TileNum({ value, unit, id, text }: { value?: number; unit: string; id?:
 }
 
 function OtdTile({ d, covers }: { d: OnThisDay; covers: number[] }) {
-  const ys = d.years.length, photos = d.years.reduce((a, y) => a + y.photos.count, 0);
+  const ys = d.years.length, photos = d.years.reduce((a, y) => a + y.photos.count, 0), videos = d.years.reduce((a, y) => a + (y.photos.videos ?? 0), 0);
   return (
     <>
       {covers.length > 0 && <div className="tile-bg settle"><Mosaic ids={covers} /></div>}
@@ -923,21 +1037,49 @@ function OtdTile({ d, covers }: { d: OnThisDay; covers: number[] }) {
         <div className="tile-title">{d.label}</div>
         <div className="tile-sub">
           {ys ? <><Num value={ys} id="home-otd-years" /> {word(ys, 'year')}</> : 'Nothing yet on this day'}
-          {photos > 0 && <> · <Num value={photos} id="home-otd-photos" /> {word(photos, 'photo')}</>}
+          {photos > videos && <> · <Num value={photos - videos} id="home-otd-photos" /> {word(photos - videos, 'photo')}</>}
+          {videos > 0 && <> · <Num value={videos} id="home-otd-videos" /> {word(videos, 'video')}</>}
         </div>
       </div>
     </>
   );
 }
 
+// A tile's circles, packed into the room left in it (explore_media's packCircles, sized by area): its people's faces,
+// or its artists. Only a picture: the tile opens its page.
+function TileBubbles<T>({ items, value, render, testId, cap: most = 0.3 }: { items: T[]; value: (x: T) => number; render: (x: T, d: number, i: number) => ReactNode; testId?: string; cap?: number }) {
+  const [ref, size] = useSize<HTMLDivElement>();
+  const values = items.map(value);
+  const placed = useMemo(() => {
+    // A few circles would each be huge: none wider than three fifths of the room, drawn in toward the middle.
+    const out = packCircles(values, size.w, size.h);
+    const big = Math.max(0, ...out.map((c) => c.r)), cap = Math.min(size.w, size.h) * most;
+    if (big <= cap) return out;
+    const k = cap / big, cx = size.w / 2, cy = size.h / 2;
+    return out.map((c) => ({ x: cx + (c.x - cx) * k, y: cy + (c.y - cy) * k, r: c.r * k }));
+  }, [values.join(','), size.w, size.h]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div ref={ref} className="tile-bubbles" data-testid={testId} aria-hidden>
+      {placed.map((c, i) => (
+        <span key={i} className="tile-bubble" style={{ left: c.x - c.r, top: c.y - c.r, width: 2 * c.r, height: 2 * c.r, animationDelay: `${120 + i * 45}ms` }}>
+          {render(items[i], 2 * c.r, i)}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+// Your people: everyone you talk to most as a cluster of faces, the more messages the bigger, over the top three.
 function PeopleTile({ d }: { d: People }) {
   return (
     <>
       <TileNum value={d.people.length} unit={d.people.length === 1 ? 'person' : 'people'} id="home-people" />
+      <TileBubbles items={d.people.slice(0, 12)} value={(p) => p.messages ** 0.6} testId="tile-faces"
+        render={(p, size) => <Avatar name={p.name} who={p.key} size={size} />} />
       <div className="tile-people">
-        {d.people.slice(0, 5).map((p, i) => (
+        {d.people.slice(0, 3).map((p, i) => (
           <div key={p.key} className="tp" style={{ animationDelay: `${120 + i * 60}ms` }} title={`${p.name}: ${counted(p.messages, 'message')}`}>
-            <Avatar name={p.name} size={28} /><span className="truncate">{short(p.name)}</span><span className="num">{count(p.messages)}</span>
+            <Avatar name={p.name} who={p.key} size={28} /><span className="truncate">{short(p.name)}</span><span className="num">{count(p.messages)}</span>
           </div>
         ))}
       </div>
@@ -949,7 +1091,7 @@ function PlacesTile({ d, world }: { d: Places; world: World | null }) {
   const n = Object.keys(d.countries).length;
   return (
     <>
-      {d.points.length > 0 && <div className="tile-bg map-bg"><MapView points={d.points} world={world} mini /></div>}
+      {d.points.length > 0 && <div className="tile-bg map-bg"><MapView points={d.points} world={world} mini pins /></div>}
       <div className="tile-front">
         <TileNum value={n} unit={n === 1 ? 'country' : 'countries'} id="home-countries" />
         <div className="tile-sub"><Num value={d.trips.length} id="home-trips" /> {word(d.trips.length, 'trip')} · <Num value={d.places} id="home-places" /> {word(d.places, 'place')}</div>
@@ -970,26 +1112,48 @@ function RhythmsTile({ d }: { d: Rhythms }) {
   );
 }
 
+// Firsts: a few of your medals, as the page draws them (explore_more's Medal): the newest of each kind, the newest biggest.
+const MEDAL_KINDS: FirstKind[] = ['person', 'country', 'app', 'place', 'project', 'milestone'];
 function FirstsTile({ d }: { d: Firsts }) {
-  const years = new Map<string, number>();
-  for (const i of d.items) years.set(i.ts.slice(0, 4), (years.get(i.ts.slice(0, 4)) ?? 0) + 1);
-  const ys = [...years.keys()].sort();
-  const all = ys.length ? Array.from({ length: Number(ys[ys.length - 1]) - Number(ys[0]) + 1 }, (_, i) => String(Number(ys[0]) + i)) : [];
-  const max = Math.max(1, ...years.values());
+  const picks = useMemo(() => {
+    const newest = [...d.items].sort((a, b) => b.ts.localeCompare(a.ts));
+    const out = MEDAL_KINDS.map((k) => newest.find((x) => x.kind === k)).filter((x): x is FirstItem => !!x);
+    for (const x of newest) if (out.length < 5 && !out.includes(x)) out.push(x);
+    return out.slice(0, 5).sort((a, b) => b.ts.localeCompare(a.ts));
+  }, [d.items]);
   return (
     <>
       <TileNum value={d.items.length} unit={word(d.items.length, 'first')} id="home-firsts" />
-      {all.length > 0 && (
-        <div className="mini-cols-wrap">
-          <div className="mini-cols">{all.map((y, i) => <i key={y} style={{ height: `${Math.max(4, ((years.get(y) ?? 0) / max) * 100)}%`, animationDelay: `${150 + i * 25}ms` }} />)}</div>
-          <div className="mini-axis"><span>{all[0]}</span><span>{all[all.length - 1]}</span></div>
-        </div>
-      )}
+      {picks.length > 0 && <TileBubbles items={picks} value={(x) => (x === picks[0] ? 1.8 : 1)} testId="tile-medals" cap={0.42}
+        render={(x, size) => <span className="tile-medal" title={`${x.what}, ${dayLabel(x.ts.slice(0, 10))}`}><Medal c={{ i: x, also: [] }} size={size} /></span>} />}
     </>
   );
 }
 
+// Apps, as their icons, packed into a tile's room: the more, the bigger (What You Made's, the stream's).
+// Those with a logo of their own, when there are enough of them; else every one, a letter for those without.
+function TileLogos({ apps, testId, most = 9 }: { apps: { name: string; n: number }[]; testId: string; most?: number }) {
+  const has = useHasLogo();
+  const pictured = apps.filter((a) => has(appIcon(a.name)));
+  const shown = (pictured.length >= 4 ? pictured : apps).slice(0, most);
+  return (
+    <TileBubbles items={shown} value={(a) => Math.log2(2 + a.n)} testId={testId}
+      render={(a, size) => <span className="tile-logo" title={`${a.name}: ${count(a.n)}`}><SourceIcon id={appIcon(a.name)} name={a.name} size={Math.round(size * 0.84)} /></span>} />
+  );
+}
+
+// What you made things in: Git for commits, each AI app, and Notes, Notion or Documents for writing.
+function madeApps(d: Made): { name: string; n: number }[] {
+  const n = new Map<string, number>();
+  const add = (name: string, k: number) => k > 0 && n.set(name, (n.get(name) ?? 0) + k);
+  add('Git', (d.projects ?? []).reduce((a, p) => a + p.commits, 0));
+  for (const apps of Object.values(d.ai ?? {})) for (const [app, k] of Object.entries(apps)) if (app !== 'Other') add(app, k);
+  for (const w of d.writing ?? []) add(w.from, 1);
+  return [...n].map(([name, k]) => ({ name, n: k })).sort((a, b) => b.n - a.n).slice(0, 8);
+}
+
 function MadeTile({ d }: { d: Made }) {
+  const apps = useMemo(() => madeApps(d), [d]);
   const active = Object.values(d.days).filter((c) => Object.entries(c).some(([k, n]) => k !== 'photos' && n)).length;
   return (
     <div className="tile-split">
@@ -998,6 +1162,7 @@ function MadeTile({ d }: { d: Made }) {
         <div className="tile-sub">{d.streak.days > 1 ? `Your longest streak${d.streak.start ? `, in ${monthYear(d.streak.start)}` : ''}` : 'Code, writing and posts'}</div>
         {d.streak.days > 1 && <div className="tile-sub"><Num value={active} id="home-made-active" /> {word(active, 'day')} you made something</div>}
       </div>
+      {apps.length > 1 && <div className="tile-logos-room"><TileLogos apps={apps} testId="tile-made-apps" /></div>}
       <MiniCalendar days={d.days} weeks={22} />
     </div>
   );
@@ -1102,6 +1267,12 @@ const MADE_GLYPH: Record<MadeKind, string> = { code: 'code', ai: 'sparkle', writ
 const MADE_TONE: Record<MadeKind, string> = { code: 'purple', ai: 'orange', writing: 'yellow', posts: 'pink', photos: 'blue' };
 
 // One year of the day, like a memory: its photos, then the people as faces and everything else as chips.
+// "12 photos and 2 videos", "1 video": a day's pictures, of which `videos` are videos.
+function photosAndVideos(all: number, videos: number): string {
+  const photos = all - videos;
+  return [photos && counted(photos, 'photo'), videos && counted(videos, 'video')].filter(Boolean).join(' and ');
+}
+
 function Memory({ y, ctx }: { y: OnThisDayYear; ctx: Ctx }) {
   const [all, setAll] = useKept(`photos-${y.date}`, false);
   const [allFaces, setAllFaces] = useKept(`faces-${y.date}`, false);
@@ -1121,11 +1292,11 @@ function Memory({ y, ctx }: { y: OnThisDayYear; ctx: Ctx }) {
         ? <Thumbs rowids={ids} onRecord={ctx.onRecord} size={120} keep={`photos-${y.date}`} />
         : <Strip ids={y.photos.sample} total={y.photos.count} onRecord={ctx.onRecord} onMore={() => setAll(true)} />)}
       <div className="pills">
-        {y.photos.count > 0 && <span className="pill" style={tone('yellow')}><Glyph name="photo" size={13} />{count(y.photos.count)} {y.photos.count === 1 ? 'photo' : 'photos'}</span>}
+        {y.photos.count > 0 && <span className="pill" style={tone('yellow')} data-testid="otd-photos-pill"><Glyph name="photo" size={13} />{photosAndVideos(y.photos.count, y.photos.videos ?? 0)}</span>}
         {y.messages.count > 0 && <span className="pill" style={tone('green')}><Glyph name="bubble" size={13} />{counted(y.messages.count, 'message')}</span>}
         {y.calls.length > 0 && <span className="pill" style={tone('green')}><Glyph name="phone" size={13} />{counted(y.calls.length, 'call')}</span>}
         {y.search_count > 0 && <span className="pill" style={tone('blue')}><Glyph name="search" size={13} />{count(y.search_count)} {y.search_count === 1 ? 'search' : 'searches'}</span>}
-        {y.watch_count > 0 && <span className="pill" style={tone('red')}><Glyph name="video" size={13} />{count(y.watch_count)} {y.watch_count === 1 ? 'video' : 'videos'}</span>}
+        {y.watch_count > 0 && <span className="pill" style={tone('red')}><Glyph name="video" size={13} />{count(y.watch_count)} {y.watch_count === 1 ? 'video' : 'videos'} watched</span>}
         {y.steps ? <span className="pill" style={tone('orange')}><Glyph name="wave" size={13} />{counted(y.steps, 'step')}</span> : null}
       </div>
       <div className="memory-grid">
@@ -1137,7 +1308,7 @@ function Memory({ y, ctx }: { y: OnThisDayYear; ctx: Ctx }) {
                 <button key={t.rowid} className="face" data-testid="otd-thread" data-group={t.group ? 'yes' : undefined} onClick={() => ctx.onConversation(t.rowid)}
                   title={`${t.name}${t.group ? ' (a group)' : ''}: ${counted(t.messages, 'message')}${t.apps?.length ? ` in ${andList(t.apps)}` : ''}`}
                   style={{ animationDelay: `${Math.min(i, 12) * 50}ms` }}>
-                  <span className="face-pic">{t.group ? <GroupAvatar names={(t.members?.length ?? 0) >= 2 ? t.members! : []} size={48} /> : <Avatar name={t.name} size={48} />}<span className="face-count">{count(t.messages)}</span></span>
+                  <span className="face-pic">{t.group ? <GroupAvatar names={(t.members?.length ?? 0) >= 2 ? t.members! : []} size={48} /> : <Avatar name={t.name} who={t.key ?? t.name} size={48} />}<span className="face-count">{count(t.messages)}</span></span>
                   <span className="face-name">{short(t.name)}</span>
                 </button>
               ))}
@@ -1200,6 +1371,9 @@ function PeopleView({ ctx }: { ctx: Ctx }) {
   const [q, setQ] = useKept('q', '');
   const [sort, setSort] = useKept<'messages' | 'recent' | 'longest'>('sort', 'messages');
   const [all, setAll] = useKept('all', false);
+  const [orbitYear, setOrbitYear] = useKept('orbit-year', 'all');
+  const [sharing, setSharing] = useState(false);
+  const examples = useContext(Examples);
   const list = useMemo(() => {
     if (!data) return [];
     const f = q.trim().toLowerCase();
@@ -1214,7 +1388,7 @@ function PeopleView({ ctx }: { ctx: Ctx }) {
   const openP = (p: { key: string; name: string }) => ctx.open({ id: 'person', key: p.key, name: p.name });
   const shown = all || q ? list : list.slice(0, 60);
   const apps = new Set(data.people.flatMap((p) => Object.keys(p.apps)));
-  const most = Math.max(1, ...data.people.map((p) => p.messages));
+  const lifeYears = [...years].reverse();
   return (
     <div className="stagger" data-testid="explore-people">
       <section className="explore-hero tinted people-hero" style={tone('green')}>
@@ -1225,40 +1399,26 @@ function PeopleView({ ctx }: { ctx: Ctx }) {
             <div className="hero-sub"><Num value={data.total_messages} id="people-messages" /> one-on-one {word(data.total_messages, 'message')}, across {counted(apps.size, 'app')} and your calls</div>
           </div>
           <div className="avatar-stack" aria-hidden>
-            {data.people.slice(0, 7).map((p, i) => <span key={p.key} style={{ zIndex: 10 - i, animationDelay: `${200 + i * 60}ms` }}><Avatar name={p.name} size={46} /></span>)}
+            {data.people.slice(0, 7).map((p, i) => <span key={p.key} style={{ zIndex: 10 - i, animationDelay: `${200 + i * 60}ms` }}><Avatar name={p.name} who={p.key} size={46} /></span>)}
           </div>
         </div>
       </section>
-      <h3 className="section-title">Closest, year by year</h3>
-      <div className="circle" data-testid="circle">
-        {years.map((y, yi) => {
-          const [top, ...rest] = data.circle[y];
-          return (
-            <div key={y} className="circle-year" style={{ animationDelay: `${yi * 40}ms` }}>
-              <div className="circle-y">{y}</div>
-              {top && (
-                <button className="circle-top" onClick={() => openP(top)} title={`${top.name}: ${counted(top.messages, 'message')} in ${y}`}>
-                  <Avatar name={top.name} size={52} />
-                  <span className="truncate">{top.name}</span>
-                  <em>{counted(top.messages, 'message')}</em>
-                </button>
-              )}
-              {rest.map((p, i) => (
-                <button key={p.key} className="circle-p" onClick={() => openP(p)} title={`${p.name}: ${counted(p.messages, 'message')} in ${y}`}>
-                  <span className="circle-n">{i + 2}</span><Avatar name={p.name} size={20} /><span className="truncate">{p.name}</span>
-                </button>
-              ))}
-            </div>
-          );
-        })}
+      <div className="section-row">
+        <h3 className="section-title">Your circle</h3>
+        <div className="spacer" />
+        {!examples && years.length > 0 && <Button testAction="share-people" title="A picture of who you talked to most each year, to send to friends" onClick={() => setSharing(true)}><Glyph name="share" size={13} />Share…</Button>}
       </div>
+      <p className="section-note">Everyone you've talked to one on one, around you: the more you talked, the nearer. Drag along the years, or play them, to watch people come and go.</p>
+      {sharing && <PeopleShareSheet data={data} onClose={() => setSharing(false)} />}
+      <PeopleOrbit people={data.people} year={orbitYear} onYear={setOrbitYear} onOpen={openP} />
       <h3 className="section-title">Everyone</h3>
       <div className="explore-bar">
         <div className="search-wrap"><Glyph name="search" size={13} /><input className="search-field" placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} data-testid="people-search" /></div>
         <Segmented value={sort} onChange={setSort} items={[{ id: 'messages', label: 'Most Messages' }, { id: 'recent', label: 'Most Recent' }, { id: 'longest', label: 'Known Longest' }]} />
       </div>
       <div className="panel list-panel">
-        {shown.map((p) => <PersonRow key={p.key} p={p} max={most} onOpen={() => openP(p)} />)}
+        {shown.length > 0 && <div className="list-axis"><span>Your years together</span><LifelineAxis years={lifeYears} /></div>}
+        {shown.map((p) => <PersonRow key={p.key} p={p} years={lifeYears} onOpen={() => openP(p)} />)}
         {!shown.length && <div className="list-empty">No one matches “{q}”</div>}
       </div>
       {!all && !q && list.length > shown.length && <div className="more-row"><Button onClick={() => setAll(true)}>Show All {count(list.length)}</Button></div>}
@@ -1266,16 +1426,16 @@ function PeopleView({ ctx }: { ctx: Ctx }) {
   );
 }
 
-function PersonRow({ p, max, onOpen }: { p: Person; max: number; onOpen: () => void }) {
+function PersonRow({ p, years, onOpen }: { p: Person; years: string[]; onOpen: () => void }) {
   const since = p.first ? new Date(p.first.ts).getFullYear() : null;
   return (
     <button className="person-row" data-testid="person-row" onClick={onOpen} title={p.name}>
-      <Avatar name={p.name} size={34} />
+      <Avatar name={p.name} who={p.key} size={34} />
       <span className="person-main">
         <span className="truncate person-name">{p.name}</span>
-        <span className="person-sub">{counted(p.messages, 'message')}{p.calls ? ` · ${counted(p.calls, 'call')}` : ''}{since ? ` · since ${since}` : ''}</span>
+        <span className="person-sub">{counted(p.messages, 'message')}{p.calls ? ` · ${counted(p.calls, 'call')}` : ''}{p.photos ? ` · ${counted(p.photos, 'photo')} together` : ''}{since ? ` · since ${since}` : ''}</span>
       </span>
-      <span className="share-bar" aria-hidden><span style={{ width: `${Math.min(100, Math.max(2, (p.messages / max) * 100))}%` }} /></span>
+      <Lifeline years={years} by={p.years} tint={toneOf(p.name)} />
       <Glyph name="chevronRight" size={12} className="row-chevron" />
     </button>
   );
@@ -1286,21 +1446,25 @@ function PersonView({ ctx, k }: { ctx: Ctx; k: string }) {
   const people = useArtifact<People>('people').data;
   const p = people?.people.find((x) => x.key === k || x.aliases?.includes(k)); // by any name Your People made them one by
   if (!data || !p) return <Building k={building} what="person" error={error} name={p?.name} />;
-  const months = fillMonths(Object.keys(data.months));
-  const series = months.map((m) => {
-    const apps = data.months[m] ?? {};
-    const total = Object.values(apps).reduce((a, b) => a + b, 0);
-    return { key: m, label: monthLabel(m), value: total, detail: Object.entries(apps).map(([a, n]) => [APP_LABEL[a] ?? a, count(n)] as [string, string]) };
-  });
+  // The story of you two, month by month: yours and theirs (or, from an older library, every message as one).
+  const story = data.story ?? Object.fromEntries(Object.entries(data.months).map(([m, apps]) => [m, [Object.values(apps).reduce((x, y) => x + y, 0), 0, 0]]));
+  const ms = Object.keys(story).sort();
+  const up = Object.fromEntries(ms.map((m) => [m, story[m][0]])), down = Object.fromEntries(ms.map((m) => [m, story[m][1]]));
+  const sides = ms.some((m) => story[m][1] > 0) && ms.some((m) => story[m][0] > 0);
+  const peak = ms.reduce((best, m) => (!best || story[m][0] + story[m][1] > story[best][0] + story[best][1] ? m : best), '');
   const both = p.starts_me + p.starts_them;
   const apps = Object.keys(p.apps).map((a) => APP_LABEL[a] ?? a);
   if (p.calls) apps.push('Phone');
   const firstTs = p.first?.ts, lastTs = p.last?.ts;
+  const them = p.name.split(/\s+/)[0] || p.name;
+  const lc = data.longest_call;
+  const span = firstTs && lastTs ? Math.max(0, new Date(lastTs).getFullYear() - new Date(firstTs).getFullYear()) : 0;
   return (
     <div className="stagger" data-testid="explore-person">
       <section className="explore-hero tinted person-hero" style={tone(toneOf(p.name))}>
-        <Avatar name={p.name} size={88} />
+        <Avatar name={p.name} who={p.key} size={88} />
         <h2 className="hero-title">{p.name}</h2>
+        {firstTs && <div className="person-since">Since {monthYear(firstTs)}{span > 0 ? ` · ${counted(span, 'year')}` : ''}</div>}
         <div className="app-chips">{apps.map((a) => <span key={a} className="app-chip">{a}</span>)}</div>
         <div className="hero-actions">
           {data.first && <button className="glass-pill big" onClick={() => ctx.onConversation(data.first!)}><Glyph name="bubble" size={13} />First Conversation{firstTs && <>{' '}<em>{monthYear(firstTs)}</em></>}</button>}
@@ -1309,29 +1473,41 @@ function PersonView({ ctx, k }: { ctx: Ctx; k: string }) {
       </section>
       <BigStats items={[
         { label: 'Messages', value: p.messages, sub: p.first ? `since ${monthYear(p.first.ts)}` : undefined },
-        { label: 'From you', value: Math.round((p.sent / Math.max(1, p.messages)) * 100), format: pct, sub: `${count(p.sent)} sent` },
-        p.calls > 0 && { label: 'Calls', value: p.calls, sub: counted(p.call_minutes, 'minute') },
+        p.calls > 0 && { label: 'Calls', value: p.calls, sub: p.call_minutes >= 120 ? `${count(Math.round(p.call_minutes / 60))} hours` : counted(p.call_minutes, 'minute') },
         p.photos > 0 && { label: 'Photos together', value: p.photos },
-        both > 0 && { label: 'They start', value: Math.round((p.starts_them / both) * 100), format: pct, sub: p.starts_me === 1 ? 'you did once' : `you did ${count(p.starts_me)} times` },
+        !!lc && { label: 'Longest call', value: Math.round(lc.minutes) >= 60 ? `${Math.floor(Math.round(lc.minutes) / 60)}h${Math.round(lc.minutes) % 60 ? ` ${Math.round(lc.minutes) % 60}m` : ''}` : `${Math.max(1, Math.round(lc.minutes))} min`, sub: monthYear(lc.ts), onClick: () => ctx.onRecord(lc.rowid) },
       ]} />
-      <Panel title="Messages by month" note={`Every one-on-one message, in ${Object.keys(p.apps).map((a) => APP_LABEL[a] ?? a).join(', ')}`}>
-        <Columns data={series} height={170} unit="messages" xTicks={yearTicks(months)} />
-      </Panel>
-      <div className="two-col">
-        <Panel title="When you talk" note="By hour of the day, your time">
-          <Columns data={data.hours.map((n, h) => ({ key: String(h), label: hourLabel(h), value: n }))} height={130} unit="messages"
-            xTicks={[0, 6, 12, 18].map((h) => ({ key: String(h), label: hourLabel(h) }))} />
+      {ms.length > 0 && (
+        <Panel title="The story of you two" note={`${sides ? `Yours above the line, ${them}'s below, month by month` : 'Month by month'}${data.photo_count ? ', with photos together as dots' : ''}. Click a month to read it.`} className="story-panel">
+          <StoryWave months={ms} up={up} down={sides ? down : undefined} upLabel={sides ? 'from you' : 'messages'} downLabel={`from ${them}`}
+            photos={data.photo_months} marks={peak ? [{ month: peak, label: `Busiest: ${monthLabel(peak)}`, glyph: 'sparkle' }] : []}
+            onMonth={data.story ? (m) => ctx.onConversation(story[m][2]) : undefined} />
         </Panel>
-        <Panel title="By year">
-          <HBars rows={Object.entries(p.years).sort().reverse().map(([y, n]) => ({ key: y, label: y, value: n }))} unit="messages" />
+      )}
+      <div className="two-col">
+        <Panel title="Who reaches out" note="Who breaks the silence after eight quiet hours, and who writes more">
+          <div className="seesaws">
+            {both > 0 && <Seesaw title="Starts the conversation" left={p.starts_me} right={p.starts_them} leftName="You" rightName={p.name} rightWho={p.key} verb="start" testId="seesaw-starts" />}
+            <Seesaw title="Writes more" left={p.sent} right={p.messages - p.sent} leftName="You" rightName={p.name} rightWho={p.key} verb="write" testId="seesaw-writes" />
+          </div>
+        </Panel>
+        <Panel title="When you talk" note="Around the clock, your time">
+          <HourClock hours={data.hours} />
         </Panel>
       </div>
-      <Panel title="Your busiest days" note="Click one to read that day">
-        <HBars rows={data.busiest_days.map((d) => ({ key: d.date, label: dayLabel(d.date), value: d.messages, onClick: () => ctx.onConversation(d.rowid) }))} unit="messages" />
-      </Panel>
+      {((data.words?.length ?? 0) > 0 || (data.emoji?.length ?? 0) > 0) && (
+        <Panel title="Words you both use" note={`Ones you and ${them} use far more with each other than with anyone else. Click one for the first time either of you said it.`}>
+          <WordDuet words={data.words ?? []} emoji={data.emoji ?? []} them={p.name} onWord={(r) => ctx.onConversation(r)} />
+        </Panel>
+      )}
       {data.photos.length > 0 && (
-        <Panel title="Photos together" note={`${counted(data.photo_count, 'photo')}, the latest first`}>
-          <PhotoGrid rowids={[...data.photos].reverse()} onRecord={ctx.onRecord} size={92} keep="photos" />
+        <Panel title="Photos together" note={`${counted(data.photo_count, 'photo')} they're named in, the latest first`}>
+          <PhotoGrid rowids={[...data.photos].reverse()} onRecord={ctx.onRecord} size={92} first={24} keep="photos" />
+        </Panel>
+      )}
+      {data.busiest_days.length > 0 && (
+        <Panel title="Your biggest days" note="The days you talked most. Click one to read it">
+          <DayCards days={data.busiest_days} onOpen={ctx.onConversation} />
         </Panel>
       )}
     </div>
@@ -1343,41 +1519,13 @@ function PersonView({ ctx, k }: { ctx: Ctx; k: string }) {
 function PlacesView({ ctx }: { ctx: Ctx }) {
   const { data, error, k } = useArtifact<Places>('places');
   const world = useArtifact<World>('world').data;
-  const [allTrips, setAllTrips] = useKept('all-trips', false);
   if (!data) return <Building k={k} what="places" error={error} />;
   if (!data.points.length) return <div className="empty"><h2>No photos with a place</h2>Places come from where your photos were taken.</div>;
-  const trips = allTrips ? data.trips : data.trips.slice(0, 24);
-  const n = Object.keys(data.countries).length;
+  // The map through the years, home and away, every trip, and a passport (explore_places.tsx).
   return (
     <div className="stagger" data-testid="explore-places">
-      <section className="explore-hero map-hero" style={tone('teal')}>
-        <MapView points={data.points} world={world} onRecord={ctx.onRecord} />
-        <div className="map-overlay glass-panel">
-          <Eyebrow glyph="globe">Places and Trips</Eyebrow>
-          <div className="map-stats">
-            <div><b><Num value={n} id="places-countries" /></b><span>{n === 1 ? 'country' : 'countries'}</span></div>
-            <div><b><Num value={data.trips.length} id="places-trips" /></b><span>{data.trips.length === 1 ? 'trip' : 'trips'}</span></div>
-            <div><b><Num value={data.places} id="places-places" /></b><span>{word(data.places, 'place')}</span></div>
-          </div>
-          <div className="map-note">{counted(data.photos_with_place, 'photo')} with a place, {data.first?.slice(0, 4) === data.last?.slice(0, 4) ? `in ${data.first?.slice(0, 4)}` : `${data.first?.slice(0, 4)} to ${data.last?.slice(0, 4)}`}</div>
-        </div>
-      </section>
-      <h3 className="section-title">Trips</h3>
-      <p className="section-note">Days in a row whose photos are more than 100 km from home.</p>
-      <div className="trips">
-        {trips.map((t, i) => <TripCard key={t.id} t={t} i={i} onOpen={() => ctx.open({ id: 'trip', trip: t })} />)}
-      </div>
-      {!allTrips && data.trips.length > trips.length && <div className="more-row"><Button onClick={() => setAllTrips(true)}>Show All {count(data.trips.length)} Trips</Button></div>}
-      <h3 className="section-title">Countries</h3>
-      <div className="countries">
-        {Object.entries(data.countries).map(([c, m], i) => (
-          <div key={c} className="country" style={{ animationDelay: `${Math.min(i, 20) * 25}ms` }} title={`${c}: ${counted(m, 'photo')}`}>
-            <span className="flag">{flagOf(c) ?? <Glyph name="globe" size={18} />}</span>
-            <span className="truncate">{c}</span>
-            <em>{count(m)}</em>
-          </div>
-        ))}
-      </div>
+      <PlacesHero data={data} world={world} onRecord={ctx.onRecord} />
+      <PlacesBody data={data} onOpen={(t) => ctx.open({ id: 'trip', trip: t })} onRecord={ctx.onRecord} />
     </div>
   );
 }
@@ -1399,28 +1547,13 @@ export function shortRange(a: string, b: string) {
   return `${da.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} to ${db.toLocaleDateString(undefined, sameMonth ? { day: 'numeric' } : { month: 'short', day: 'numeric' })}, ${db.getFullYear()}`;
 }
 
-// A trip as a Memories card: its cover photo, the place over it.
-function TripCard({ t, i, onOpen }: { t: Trip; i: number; onOpen: () => void }) {
-  const th = useThumbs(t.sample.slice(0, 1), 480);
-  const cover = th.get(t.sample[0]);
-  const flags = t.countries.map(flagOf).filter(Boolean).slice(0, 3);
-  return (
-    <button className="trip-card" onClick={onOpen} data-testid="trip" style={{ animationDelay: `${Math.min(i, 12) * 40}ms` }}>
-      <div className="trip-cover">{cover && <img src={cover} alt="" draggable={false} />}</div>
-      {t.people.length > 0 && <div className="trip-people">{t.people.slice(0, 3).map((p) => <Avatar key={p.key} name={p.name} size={22} />)}</div>}
-      <div className="trip-text">
-        <div className="trip-title" title={tripTitle(t)}>{flags.length > 0 && <span className="trip-flag">{flags.join('')}</span>}<span className="truncate">{tripTitle(t)}</span></div>
-        <div className="trip-sub">{shortRange(t.start, t.end)} · {counted(t.days, 'day')}</div>
-      </div>
-    </button>
-  );
-}
-
 function TripView({ ctx, trip: t }: { ctx: Ctx; trip: Trip }) {
+  const world = useWorld();
   return (
     <div className="stagger" data-testid="explore-trip">
       <section className={`explore-hero trip-hero ${t.sample.length ? 'photo' : 'tinted'}`} style={tone('teal')}>
         {t.sample.length > 0 && <div className="hero-bg settle"><Mosaic ids={t.sample} /></div>}
+        <TripStamp t={t} />
         <Eyebrow glyph="pin">Trip</Eyebrow>
         <div className="hero-front">
           <h2 className="hero-title">{tripTitle(t)}</h2>
@@ -1433,20 +1566,21 @@ function TripView({ ctx, trip: t }: { ctx: Ctx; trip: Trip }) {
         { label: 'Farthest from home', value: t.farthest_km, format: (n) => `${count(Math.round(n))} km` },
         t.money > 0 && { label: 'Splitwise and Venmo', value: t.money, sub: `${word(t.money, 'record')} those days` },
       ]} />
+      <TripDays t={t} world={world} onRecord={ctx.onRecord} />
       <PhotoGrid rowids={t.photo_ids ?? t.sample} onRecord={ctx.onRecord} size={140} first={48} keep="photos" />
       <div className="two-col">
-        <Panel title="Places">
+        {!t.route?.length && <Panel title="Places">
           <div className="chips">
             {t.countries.map((c) => <span key={`c-${c}`} className="chip static"><span className="flag-sm">{flagOf(c) ?? '🌐'}</span>{c}</span>)}
             {t.places.map((p) => <span key={`p-${p}`} className="chip static"><Glyph name="pin" size={12} />{p}</span>)}
           </div>
-        </Panel>
+        </Panel>}
         {t.people.length > 0 && (
           <Panel title="Who you talked to">
             <div className="faces">
               {t.people.map((p, i) => (
                 <button key={p.key} className="face" onClick={() => ctx.open({ id: 'person', key: p.key, name: p.name })} title={`${p.name}: ${counted(p.messages, 'message')}`} style={{ animationDelay: `${Math.min(i, 12) * 50}ms` }}>
-                  <span className="face-pic"><Avatar name={p.name} size={48} /><span className="face-count">{count(p.messages)}</span></span>
+                  <span className="face-pic"><Avatar name={p.name} who={p.key} size={48} /><span className="face-count">{count(p.messages)}</span></span>
                   <span className="face-name">{short(p.name)}</span>
                 </button>
               ))}
@@ -1461,10 +1595,11 @@ function TripView({ ctx, trip: t }: { ctx: Ctx; trip: Trip }) {
 // A Mercator map of where your photos were taken, drawn from bundled coastlines (data/world_land.json): no tiles,
 // nothing fetched. Dots are places (about 10 km across), sized by photos. `mini` is the home tile's: no controls,
 // filling its box.
-export function MapView({ points, world, onRecord, mini, inset }: { points: Places['points']; world: World | null; onRecord?: (n: number) => void; mini?: boolean; inset?: boolean }) {
+// pins (a mini map's): a photo pinned at the three places with the most, far enough apart to each be seen.
+export function MapView({ points, world, onRecord, mini, inset, pins }: { points: Places['points']; world: World | null; onRecord?: (n: number) => void; mini?: boolean; inset?: boolean; pins?: boolean }) {
   const [ref, size] = useSize<HTMLDivElement>();
   const [zoom, setZoom] = useKept<'yours' | 'world'>(mini || inset ? null : 'map-zoom', 'yours');
-  const [tip, setTip] = useState<Tip>(null);
+  const hover = usePhotoHover();
   const width = size.w;
   const height = mini ? size.h : inset ? 230 : Math.round(Math.min(500, Math.max(320, width * 0.5)));
   const merc = (lat: number) => Math.log(Math.tan(Math.PI / 4 + (Math.max(-85, Math.min(85, lat)) * Math.PI) / 360)) * (180 / Math.PI);
@@ -1503,8 +1638,20 @@ export function MapView({ points, world, onRecord, mini, inset }: { points: Plac
   }, [points]);
   // Biggest first in the pop-in, smallest drawn last on top.
   const order = useMemo(() => new Map([...points].sort((a, b) => b.photos - a.photos).map((p, i) => [p, i])), [points]);
+  const pinned = useMemo(() => {
+    if (!pins || !width || !height) return [];
+    const out: { p: Places['points'][number]; x: number; y: number }[] = [];
+    for (const p of [...points].sort((a, b) => b.photos - a.photos)) {
+      const x = sx(p.lon), y = sy(p.lat);
+      // Clear of the map's faded left side and its edges, and of the pins already placed.
+      if (x < width * 0.42 || x > width - 28 || y < 80 || y > height - 8) continue;
+      if (out.every((q) => Math.hypot(q.x - x, q.y - y) > 86)) out.push({ p, x, y });
+      if (out.length === 3) break;
+    }
+    return out;
+  }, [pins, points, view, width, height]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <div ref={ref} className={`viz map ${mini ? 'mini' : ''}`} style={mini ? undefined : { height }} onPointerLeave={() => setTip(null)}>
+    <div ref={ref} className={`viz map ${mini ? 'mini' : ''}`} style={mini ? undefined : { height }}>
       {!mini && !inset && (
         <div className="map-bar">
           <Segmented glass value={zoom} onChange={setZoom} items={[{ id: 'yours', label: 'Where You\'ve Been' }, { id: 'world', label: 'World' }]} />
@@ -1521,7 +1668,8 @@ export function MapView({ points, world, onRecord, mini, inset }: { points: Plac
             if (mini) return <circle key={`${p.lat},${p.lon}`} cx={x} cy={y} r={radius(p.photos)} className="dot pop" style={delay} />;
             return (
               <g key={`${p.lat},${p.lon}`} className="map-dot" onClick={() => onRecord?.(p.rowid)}
-                onPointerMove={(e) => setTip(tipAt(e, ref, p.place ?? 'A place', [[count(p.photos), p.photos === 1 ? 'photo' : 'photos'], [count(p.days), p.days === 1 ? 'day' : 'days'], [rangeLabel(p.first, p.last), '']]))}>
+                {...hover.bind({ key: `${p.lat},${p.lon}`, photos: p.sample ?? [p.rowid], title: p.place ?? 'A place', sub: rangeLabel(p.first, p.last),
+                  rows: [[count(p.photos), p.photos === 1 ? 'photo' : 'photos'], [count(p.days), p.days === 1 ? 'day' : 'days']], hint: onRecord ? 'Click to open the first photo there' : undefined })}>
                 <circle cx={x} cy={y} r={Math.max(12, radius(p.photos))} fill="transparent" />
                 <circle cx={x} cy={y} r={radius(p.photos)} className="dot pop" style={delay} />
               </g>
@@ -1534,14 +1682,27 @@ export function MapView({ points, world, onRecord, mini, inset }: { points: Plac
           })}
         </svg>
       )}
-      {!mini && <TipBox tip={tip} />}
+      {pinned.map(({ p, x, y }, i) => <MapPin key={`${p.lat},${p.lon}`} p={p} x={x} y={y} i={i} />)}
+      {!mini && hover.card}
     </div>
+  );
+}
+
+// A photo from a place, pinned on a mini map the way Photos' map shows one, its name over it.
+function MapPin({ p, x, y, i }: { p: Places['points'][number]; x: number; y: number; i: number }) {
+  const t = useThumbs([p.rowid], 240);
+  const src = t.get(p.rowid);
+  return (
+    <span className="map-pin" style={{ left: x, top: y, animationDelay: `${450 + i * 120}ms` }} data-testid="map-pin">
+      {p.place && <span className="map-pin-name">{p.place.split(',')[0]}</span>}
+      <span className="map-pin-pic">{src ? <img src={src} alt="" draggable={false} /> : <Glyph name="photo" size={13} />}</span>
+    </span>
   );
 }
 
 // A coastline that crosses the date line jumps from 180° to -180° and back; drawn as one ring, those jumps would be
 // lines across the whole map. Cut it there into pieces, each closing along the date line (Wrangel Island, Chukotka).
-function atDateLine(r: [number, number][]): [number, number][][] {
+export function atDateLine(r: [number, number][]): [number, number][][] {
   const jump = (i: number) => Math.abs(r[i][0] - r[i - 1][0]) > 180;
   const first = r.findIndex((_, i) => i > 0 && jump(i));
   if (first < 0) return [r];
@@ -1559,57 +1720,16 @@ export const useWorld = () => useArtifact<World>('world').data;
 
 // ---------------------------------------------------------------- rhythms
 
+// The page itself is in explore_rhythms.tsx.
 function RhythmsView() {
-  const { data, error, k } = useArtifact<Rhythms>('rhythms');
-  const [kind, setKind] = useKept('kind', 'messages');
-  const [table, setTable] = useKept('table', false);
-  if (!data) return <Building k={k} what="rhythms" error={error} />;
-  const kinds = Object.entries(data.kinds);
-  if (!kinds.length) return <div className="empty"><h2>Not enough yet</h2>Rhythms come from timed records: messages, browsing, photos.</div>;
-  const r = data.kinds[kind] ?? kinds[0][1];
-  const bed = Object.entries(r.bedtime);
-  return (
-    <div className="stagger" data-testid="explore-rhythms">
-      <section className="explore-hero tinted" style={tone('indigo')}>
-        <Eyebrow glyph="clock">Your Rhythms</Eyebrow>
-        <div className="hero-kind" data-testid="rhythm-kind">{r.label}</div>
-        <BigStats items={[
-          { label: 'Busiest hour', value: hourLabel(r.peak_hour) },
-          { label: 'Busiest day', value: WEEKDAYS[r.peak_day] },
-          { label: 'After midnight', value: Math.round(r.after_midnight * 100), format: pct, id: `rh-night-${kind}`, sub: '12 to 5 am' },
-          { label: 'On weekends', value: Math.round(r.weekend * 100), format: pct, id: `rh-weekend-${kind}` },
-        ]} />
-      </section>
-      <div className="explore-bar">
-        <Segmented value={kind in data.kinds ? kind : kinds[0][0]} onChange={setKind} items={kinds.map(([id, x]) => ({ id, label: x.label, testId: `rhythm-${id}` }))} />
-      </div>
-      <Panel title={`${r.label}, by day and hour`} note={`${count(r.count)} in all, in ${zoneName(data.timezone)}`}
-        right={<button className="link-btn" onClick={() => setTable((t) => !t)}>{table ? 'Show as Chart' : 'Show as Table'}</button>}>
-        {table ? <GridTable grid={r.grid} /> : <HeatGrid grid={r.grid} unit={r.label.toLowerCase()} />}
-        <div className="viz-foot"><HeatLegend /></div>
-      </Panel>
-      <div className="two-col">
-        {bed.length > 1 && (
-          <Panel title="When your day winds down" note="The usual last one, on days with five or more">
-            <BedtimeLine points={bed.map(([y, h]) => ({ key: y, value: h }))} />
-          </Panel>
-        )}
-        {data.steps && (
-          <Panel title="Steps by weekday" note={`Average, over ${counted(data.steps.days, 'day')} with Health data`}>
-            <Columns data={data.steps.weekday.map((n, i) => ({ key: String(i), label: WEEKDAYS[i], value: n }))} height={150} unit="steps on average"
-              xTicks={WEEKDAYS.map((d, i) => ({ key: String(i), label: d.slice(0, 3) }))} />
-          </Panel>
-        )}
-      </div>
-    </div>
-  );
+  return <RhythmsPage />;
 }
 
 // ---------------------------------------------------------------- firsts
 
 const FIRST_TABS: [FirstKind | 'all', string][] = [['all', 'All'], ['person', 'People'], ['place', 'Places'], ['country', 'Countries'], ['project', 'Projects'], ['app', 'Apps']];
 // What kind of first, over the thing itself: "First photo in" / "Japan".
-const FIRST_LEAD: Record<FirstKind, (i: FirstItem) => string> = {
+export const FIRST_LEAD: Record<FirstKind, (i: FirstItem) => string> = {
   person: () => 'First message with',
   place: (i) => (/^(home|work)$/i.test(i.what) ? 'First photo at' : 'First photo in'), // Photos names your own addresses
   country: () => 'First photo in',
@@ -1617,38 +1737,11 @@ const FIRST_LEAD: Record<FirstKind, (i: FirstItem) => string> = {
   app: () => 'Earliest in your data',
   milestone: () => 'Milestone',
 };
-const FIRST_GLYPH: Record<FirstKind, string> = { person: 'person', place: 'pin', country: 'globe', project: 'code', app: 'layers', milestone: 'sparkle' };
-const FIRST_TONE: Record<FirstKind, string> = { person: 'green', place: 'red', country: 'teal', project: 'purple', app: 'blue', milestone: 'orange' };
+export const FIRST_GLYPH: Record<FirstKind, string> = { person: 'person', place: 'pin', country: 'globe', project: 'code', app: 'layers', milestone: 'sparkle' };
+export const FIRST_TONE: Record<FirstKind, string> = { person: 'green', place: 'red', country: 'teal', project: 'purple', app: 'blue', milestone: 'orange' };
 
-// A day's firsts as cards: new places that day are one card (with that day's new country, when there is one).
-type FirstCard = { i: FirstItem; places: string[] };
-function firstCards(items: FirstItem[]): FirstCard[] {
-  const out: FirstCard[] = [];
-  const day = new Map<string, FirstCard>(); // date -> the card that day's places join
-  for (const i of items) {
-    const d = i.ts.slice(0, 10);
-    if (i.kind === 'country') {
-      const c: FirstCard = { i, places: [] };
-      const at = day.get(d);
-      if (at && at.i.kind === 'place') { // places came first that day: they join the country instead
-        c.places.push(at.i.what, ...at.places);
-        out.splice(out.indexOf(at), 1);
-      }
-      day.set(d, c);
-      out.push(c);
-    } else if (i.kind === 'place' && day.has(d)) {
-      day.get(d)!.places.push(i.what);
-    } else {
-      const c: FirstCard = { i, places: [] };
-      if (i.kind === 'place') day.set(d, c);
-      out.push(c);
-    }
-  }
-  return out;
-}
-
-function FirstBadge({ i }: { i: FirstItem }) {
-  if (i.kind === 'person') return <Avatar name={i.what} size={38} />;
+export function FirstBadge({ i }: { i: FirstItem }) {
+  if (i.kind === 'person') return <Avatar name={i.what} who={i.what} size={38} />;
   const flag = i.kind === 'country' ? flagOf(i.what) : null;
   if (flag) return <span className="glyph-badge flag-badge">{flag}</span>;
   return <span className="glyph-badge" style={tone(FIRST_TONE[i.kind])}><Glyph name={FIRST_GLYPH[i.kind]} size={17} strokeWidth={2} /></span>;
@@ -1657,54 +1750,31 @@ function FirstBadge({ i }: { i: FirstItem }) {
 function FirstsView({ ctx }: { ctx: Ctx }) {
   const { data, error, k } = useArtifact<Firsts>('firsts');
   const [tab, setTab] = useKept<FirstKind | 'all'>('tab', 'all');
+  const [flipped, setFlipped] = useKept<string | null>('flipped', null);
+  const cards = useMemo(() => firstCards(data?.items ?? []), [data]);
   if (!data) return <Building k={k} what="firsts" error={error} />;
-  const items = data.items.filter((i) => tab === 'all' || i.kind === tab || (tab === 'app' && i.kind === 'milestone'));
-  const byYear = new Map<string, FirstCard[]>();
-  for (const c of firstCards(items)) byYear.set(c.i.ts.slice(0, 4), [...(byYear.get(c.i.ts.slice(0, 4)) ?? []), c]);
+  const on = (c: FirstCard) => tab === 'all' || c.i.kind === tab || (tab === 'app' && c.i.kind === 'milestone');
   const since = data.items[0]?.ts;
+  const pick = (c: FirstCard) => {
+    setFlipped(firstKey(c.i));
+    requestAnimationFrame(() => document.getElementById(`fx-${firstKey(c.i)}`)?.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' }));
+  };
   return (
     <div className="stagger" data-testid="explore-firsts">
       <section className="explore-hero tinted" style={tone('orange')}>
         <Eyebrow glyph="sparkle">Firsts</Eyebrow>
         <div className="hero-num"><b><Num value={data.items.length} id="firsts-count" /></b> <span>{word(data.items.length, 'first')}</span></div>
         <div className="hero-sub">{since ? `Since ${monthYear(since)}, as far back as your data goes` : ''}</div>
+        <FirstsRibbon cards={cards} on={on} onPick={pick} />
       </section>
       <div className="explore-bar">
-        <Segmented value={tab} onChange={setTab} items={FIRST_TABS.flatMap(([id, label]) => {
+        <Segmented value={tab} onChange={(t) => { setTab(t); setFlipped(null); }} items={FIRST_TABS.flatMap(([id, label]) => {
           const n = id === 'all' ? data.items.length : (data.counts[id] ?? 0) + (id === 'app' ? data.counts.milestone ?? 0 : 0);
-          return n ? [{ id, label: <>{label} <span>{count(n)}</span></>, testId: `firsts-${id}` }] : [];
+          return n ? [{ id, label: <>{id !== 'all' && <i className="fx-key" style={tone(FIRST_TONE[id])} />}{label} <span>{count(n)}</span></>, testId: `firsts-${id}` }] : [];
         })} />
       </div>
-      <p className="section-note">People you went on to exchange 20 or more messages with; places with photos on three or more days, several new on one day together. A Mac's Messages start when that Mac does.</p>
-      <div className="first-years" key={tab}>
-        {[...byYear.entries()].reverse().map(([y, xs]) => (
-          <section key={y} className="first-year">
-            <div className="first-y">{y}</div>
-            <div className="first-grid">
-              {[...xs].reverse().map(({ i, places }, n) => {
-                const many = i.kind === 'place' && places.length > 0;
-                const what = /^(home|work)$/i.test(i.what) && i.kind === 'place' ? i.what.toLowerCase() : i.what;
-                const names = many ? [what, ...places] : [what];
-                const shownWhat = names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${count(names.length - 2)} more` : andList(names);
-                const when = [dayLabel(i.ts.slice(0, 10)), i.kind === 'country' && places.length ? `also ${andList(places.slice(0, 2))}${places.length > 2 ? ` and ${count(places.length - 2)} more` : ''}` : many ? null : i.detail]
-                  .filter(Boolean).join(' · ');
-                return (
-                  <button key={`${i.kind}${i.what}${i.rowid}`} className="first-card" data-testid="first" style={{ animationDelay: `${Math.min(n, 12) * 30}ms` }}
-                    title={[...names, ...(i.kind === 'country' ? places : [])].join(', ')}
-                    onClick={() => (i.kind === 'person' ? ctx.onConversation(i.rowid) : ctx.onRecord(i.rowid))}>
-                    <FirstBadge i={i} />
-                    <span className="first-text">
-                      <span className="first-lead">{many ? 'First photos in' : FIRST_LEAD[i.kind](i)}</span>
-                      <span className="first-what truncate">{shownWhat}</span>
-                      <span className="first-when truncate">{when}</span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-        ))}
-      </div>
+      <p className="section-note">People you went on to exchange 20 or more messages with; places with photos on three or more days, several new on one day together. A Mac's Messages start when that Mac does. Click an award to turn it over.</p>
+      <FirstShelves key={tab} cards={cards.filter(on)} ctx={ctx} flipped={flipped} setFlipped={setFlipped} />
     </div>
   );
 }
@@ -1726,10 +1796,10 @@ function MadeView({ ctx }: { ctx: Ctx }) {
   const value = (c: Partial<Record<MadeKind, number>> | undefined) =>
     !c ? 0 : kind === 'all' ? Object.entries(c).reduce((a, [k, n]) => a + (k === 'photos' ? 0 : n ?? 0), 0) : c[kind] ?? 0;
   const [one, many] = MADE_UNIT[kind];
-  const label = many;
   const days = Object.entries(data.days).filter(([d]) => d.startsWith(y));
   const active = days.filter(([, c]) => value(c) > 0).length;
   const kinds = MADE_TABS.filter((k) => k === 'all' || Object.values(data.totals).some((t) => t[k]));
+  const made = kinds.filter((k): k is MadeKind => k !== 'all');
   const busiest = kind !== 'all' ? data.busiest[kind] : undefined;
   const everActive = Object.values(data.days).filter((c) => Object.entries(c).some(([k, n]) => k !== 'photos' && n)).length;
   return (
@@ -1755,17 +1825,27 @@ function MadeView({ ctx }: { ctx: Ctx }) {
         { label: `In ${y}`, value: value(data.totals[y]), id: `made-total-${kind}`, sub: word(value(data.totals[y]), one, many) },
         busiest && { label: 'Busiest day ever', value: busiest.count, sub: dayLabel(busiest.date), onClick: () => ctx.onRecord(busiest.rowid) },
       ]} />
-      <Panel title={`${y}, day by day`} note={`${kind === 'all' ? 'Code, AI conversations, writing and posts; photos have their own tab. ' : ''}Click a day to see it in Your Stream.`}>
-        <Calendar year={Number(y)} value={(d) => value(data.days[d])} unit={label} onDay={(d) => ctx.open({ id: 'stream', month: d.slice(0, 7), day: d })} />
-        <div className="viz-foot"><HeatLegend /></div>
+      <Panel title={`${y}, day by day`} note={`${kind === 'all' ? 'Each day in the color of what you made most; photos have their own tab. ' : ''}Click a day to see it in Your Stream.`}>
+        <MadeCalendar year={Number(y)} days={data.days} kind={kind} kinds={made} streak={data.streak} onDay={(d) => ctx.open({ id: 'stream', month: d.slice(0, 7), day: d })} />
+        <div className="viz-foot"><MadeLegend kinds={made} kind={kind} /></div>
       </Panel>
-      <Panel title="Every year">
-        <div className="table-wrap">
-          <table className="viz-table">
-            <thead><tr><th>Year</th>{kinds.filter((k) => k !== 'all').map((k) => <th key={k}>{data.labels[k as MadeKind]}</th>)}</tr></thead>
-            <tbody>{years.map((yy) => <tr key={yy} className={yy === y ? 'on' : ''} onClick={() => setYear(yy)}><td>{yy}</td>{kinds.filter((k) => k !== 'all').map((k) => <td key={k}>{count(data.totals[yy][k as MadeKind] ?? 0)}</td>)}</tr>)}</tbody>
-          </table>
-        </div>
+      {(kind === 'all' || kind === 'code') && !!data.projects?.length && (
+        <Panel title="Your projects" note="Each from its first commit to its last, darker in busier months. Click one to open its latest commit." testId="made-projects-panel">
+          <ProjectLanes projects={data.projects} year={y} onRecord={ctx.onRecord} />
+        </Panel>
+      )}
+      {(kind === 'all' || kind === 'writing') && !!data.writing?.length && (
+        <Panel title={`What you wrote in ${y}`} note="Every note and document, oldest first, as tall as it is long" testId="made-writing-panel">
+          <WritingShelf key={y} pieces={data.writing} year={y} onRecord={ctx.onRecord} />
+        </Panel>
+      )}
+      {(kind === 'all' || kind === 'ai') && !!data.ai?.[y] && (
+        <Panel title={`Which AI you talked with in ${y}`} note="Your AI conversations by app, each counted once, the year it started" testId="made-ai-panel">
+          <AiApps apps={data.ai[y]} />
+        </Panel>
+      )}
+      <Panel title="Every year" note={kind === 'all' ? 'Everything but photos. Click a year to see it.' : 'Click a year to see it.'}>
+        <YearStacks totals={data.totals} kinds={made} kind={kind} year={y} labels={data.labels} onYear={setYear} />
       </Panel>
     </div>
   );
@@ -1793,6 +1873,11 @@ function StreamTile({ d }: { d: Stream }) {
     return { date, n: by.get(date) ?? 0 };
   });
   const max = Math.max(1, ...days.map((x) => x.n));
+  const apps = useMemo(() => {
+    const n = new Map<string, number>();
+    for (const e of past) n.set(e.app, (n.get(e.app) ?? 0) + 1);
+    return [...n].map(([name, k]) => ({ name, n: k })).sort((a, b) => b.n - a.n);
+  }, [d.events]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <>
       <div className="tile-front">
@@ -1804,7 +1889,8 @@ function StreamTile({ d }: { d: Stream }) {
           </> : 'Nothing in your library yet'}
         </div>
       </div>
-      <div className="stream-mini" aria-hidden="true">
+      {apps.length > 1 && <div className="tile-logos-room stream-logos"><TileLogos apps={apps} testId="tile-stream-apps" most={10} /></div>}
+      <div className={`stream-mini ${apps.length > 1 ? 'beside' : ''}`} aria-hidden="true">
         {days.map((x) => <i key={x.date} className={x.n ? '' : 'none'} style={{ height: `${x.n ? Math.max(8, (x.n / max) * 100) : 3}%` }} />)}
       </div>
     </>
@@ -1869,6 +1955,16 @@ function StreamView({ ctx, month: start, day }: { ctx: Ctx; month?: string; day?
       return { date, total: by.get(date) ?? 0 };
     });
   }, [data, allDays]);
+  const perDay = useMemo(() => {
+    const m = new Map<string, Map<string, number>>();
+    for (const e of data?.events ?? []) {
+      const d = e.start.slice(0, 10), g = GROUP_OF[e.kind]?.id ?? 'other';
+      if (!m.has(d)) m.set(d, new Map());
+      m.get(d)!.set(g, (m.get(d)!.get(g) ?? 0) + 1);
+    }
+    return m;
+  }, [data]);
+  const here = useDayInView(stuck, `${data?.month}|${group}|${q}`);
   // Opened at a day: there, once its month is here.
   useEffect(() => {
     if (jumped || !data || !day || data.month !== day.slice(0, 7)) return;
@@ -1901,12 +1997,27 @@ function StreamView({ ctx, month: start, day }: { ctx: Ctx; month?: string; day?
     setSaved({ month: data.month, file: isError(again) ? null : again.file });
     setSaving(null);
   };
-  const max = Math.max(1, ...monthDays.map((d) => d.total));
   const coming = data.events.length - past;
   const shownOn = new Map([...days, ...later].map((d) => [d.date, d.events.length]));
+  // At once, not smoothly: days not drawn yet (content-visibility) would change size on the way and move the target.
+  const jump = (date: string) => document.getElementById(`stream-day-${date}`)?.scrollIntoView({ block: 'start' });
+  // From a day's river: the event opened in the list, brought to the middle and flashed.
+  const pick = (e: StreamEvent) => {
+    setOpenKeys((s) => new Set(s).add(keyOfEvent(e)));
+    requestAnimationFrame(() => {
+      const el = document.querySelector(`[data-ev="${CSS.escape(keyOfEvent(e))}"]`);
+      el?.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
+      el?.classList.remove('flash');
+      requestAnimationFrame(() => el?.classList.add('flash'));
+    });
+  };
+  const listed = [...days, ...later].map((d) => d.date);
+  const today = iso(now);
   const dayList = (ds: { date: string; events: StreamEvent[] }[]) => ds.map((d) => (
     <section key={d.date} id={`stream-day-${d.date}`} className="stream-day" data-testid="stream-day">
-      <h3 className="stream-day-head"><span>{dayHead(d.date)}</span><span className="stream-day-n">{counted(d.events.length, 'event')}</span></h3>
+      <h3 className="stream-day-head"><span>{dayHead(d.date)}</span><span className="stream-day-n">{counted(d.events.length, 'event')}
+        <DaySteps prev={listed[listed.indexOf(d.date) - 1]} next={listed[listed.indexOf(d.date) + 1]} onJump={jump} /></span></h3>
+      <DayRiver date={d.date} events={d.events} today={today} onPick={pick} />
       {d.events.map((e) => <EventRow key={keyOfEvent(e)} e={e} open={openKeys.has(keyOfEvent(e))} onToggle={() => toggle(e)} ctx={ctx}
         onRecords={example ? undefined : () => setRecords(e)} />)}
     </section>
@@ -1921,6 +2032,7 @@ function StreamView({ ctx, month: start, day }: { ctx: Ctx; month?: string; day?
           {data.records > 0 && <>From {counted(data.records, 'record')}, in the order they happened. Copies of one thing from several apps count once, and a run of the same thing (a conversation, a stretch of browsing, a batch of photos) is one event.</>}
           {data.left_out > 0 && <> {data.left_out === 1 ? '1 record isn\'t an event and is' : `${count(data.left_out)} records aren't events and are`} left out: device bookkeeping, raw Health samples, spam.</>}
         </div>
+        <KindsBar events={found} group={group} onGroup={setGroup} />
       </section>
       <div className="stream-controls" ref={controls} data-testid="stream-controls">
         <div className="explore-bar stream-bar">
@@ -1940,25 +2052,12 @@ function StreamView({ ctx, month: start, day }: { ctx: Ctx; month?: string; day?
         <div className="stream-chips" role="tablist" aria-label="Kinds of events">
           <button role="tab" aria-selected={group === 'all'} className={group === 'all' ? 'on' : ''} onClick={() => setGroup('all')} data-testid="stream-kind-all">Everything <span>{count(found.length)}</span></button>
           {STREAM_GROUPS.filter((g) => counts[g.id] || group === g.id).map((g) => (
-            <button key={g.id} role="tab" aria-selected={group === g.id} className={group === g.id ? 'on' : ''} style={tone(g.tone)} onClick={() => setGroup(group === g.id ? 'all' : g.id)} data-testid={`stream-kind-${g.id}`}>
+            <button key={g.id} role="tab" aria-selected={group === g.id} className={group === g.id ? 'on' : ''} style={shade(g.id)} onClick={() => setGroup(group === g.id ? 'all' : g.id)} data-testid={`stream-kind-${g.id}`}>
               <Glyph name={g.glyph} size={12} /> {g.label} <span>{count(counts[g.id] ?? 0)}</span>
             </button>
           ))}
         </div>
-        <div className="stream-days" aria-label="Days">
-          {monthDays.map((d) => {
-            const n = shownOn.get(d.date) ?? 0;
-            const ahead = d.date > iso(now);
-            return (
-              <button key={d.date} className={`${n ? '' : 'none'} ${ahead ? 'ahead' : ''}`} disabled={!n} title={`${dayHead(d.date)}: ${counted(n, 'event')}${ahead ? ', still to come' : ''}`} data-testid="stream-day-jump"
-                // At once, not smoothly: days not drawn yet (content-visibility) would change size on the way and move the target.
-                onClick={() => document.getElementById(`stream-day-${d.date}`)?.scrollIntoView({ block: 'start' })}>
-                <i style={{ height: `${d.total ? Math.max(10, (d.total / max) * 100) : 4}%` }} />
-                <span>{Number(d.date.slice(8))}</span>
-              </button>
-            );
-          })}
-        </div>
+        <DayStrip days={monthDays} perDay={perDay} shownOn={shownOn} group={group} today={iso(now)} here={here} onJump={jump} />
       </div>
       {!shown.length && <div className="empty" data-testid="stream-none"><h2>No events</h2>{q ? 'Nothing this month matches your search.' : group !== 'all' ? 'Nothing of this kind this month.'
         : data.months.length ? 'Nothing in your data this month.' : 'Nothing in your library yet.'}</div>}
@@ -1991,7 +2090,7 @@ function EventRow({ e, open, onToggle, ctx, onRecords }: { e: StreamEvent; open:
     e.count > 1 ? counted(e.count, 'record') : null].filter(Boolean).join(' · ');
   const preview = e.lines.filter((l) => !repeats(l, e.title)).slice(0, 2);
   return (
-    <div className={`stream-event ${open ? 'open' : ''}`} data-testid="stream-event" data-kind={e.kind}>
+    <div className={`stream-event ${open ? 'open' : ''}`} data-testid="stream-event" data-kind={e.kind} data-ev={keyOfEvent(e)}>
       <button className="stream-row" onClick={onToggle} aria-expanded={open}>
         <span className="stream-time">{e.all_day ? 'All day' : clockOf(e.start)}</span>
         <span className="stream-dot" style={tone(g.tone)}><Glyph name={glyph} size={13} strokeWidth={2} /></span>
@@ -2081,7 +2180,7 @@ const SLIDE_SECONDS = 6.5;
 // it, moving on by itself (not with Reduce Motion). Click the right side or press → for the next, the left or ← for
 // the one before; hold to pause. Below it, every number at once.
 // Your Year's numbers, one or many.
-const YEAR_WORD: Record<string, [string, string]> = {
+export const YEAR_WORD: Record<string, [string, string]> = {
   'people you talked to': ['person you talked to', 'people you talked to'], 'new people': ['new person', 'new people'], trips: ['trip', 'trips'],
   'km traveled': ['km traveled', 'km traveled'], flights: ['flight', 'flights'], countries: ['country', 'countries'],
   'days you made something': ['day you made something', 'days you made something'], steps: ['step', 'steps'], firsts: ['first', 'firsts'],
@@ -2102,11 +2201,6 @@ function YearView({ ctx }: { ctx: Ctx }) {
     if (t) ctx.open({ id: 'trip', trip: t });
   };
   const slides = yearSlides(data, world, ctx, openTrip);
-  const numbers: [string, number][] = [
-    ['people you talked to', data.people.count], ['new people', data.people.new], ['trips', data.trip_count], ['km traveled', data.travel.km],
-    ['flights', data.travel.flights], ['countries', data.travel.countries.length], ['days you made something', data.made.days],
-    ['steps', data.steps?.total ?? 0], ['firsts', data.firsts.count], ...Object.entries(data.counts),
-  ];
   return (
     <div className="stagger" data-testid="explore-year">
       <Story key={`story-${data.year}`} slides={slides} keep={`slide-${data.year}`} />
@@ -2114,14 +2208,8 @@ function YearView({ ctx }: { ctx: Ctx }) {
         <YearPicker years={data.years.includes(data.year) ? data.years : [data.year, ...data.years]} value={data.year} onChange={setY} testId="year-picker" />
         {loading && <Spinner size={13} />}
       </div>
-      <h3 className="section-title">{data.year}{data.so_far ? ' so far' : ''}, in numbers</h3>
-      <div className="year-numbers" data-testid="year-numbers" key={`numbers-${data.year}`}>
-        {numbers.filter(([, n]) => n > 0).map(([label, n], i) => (
-          <div key={label} className="num-card" style={{ animationDelay: `${Math.min(i, 16) * 25}ms` }}>
-            <b><Num value={n} /></b><span>{YEAR_WORD[label] ? word(n, ...YEAR_WORD[label]) : label}</span>
-          </div>
-        ))}
-      </div>
+      <h3 className="section-title">{data.year}{data.so_far ? ' so far' : ''}, at a glance</h3>
+      <YearWidgets d={data} world={world} ctx={ctx} openTrip={openTrip} />
     </div>
   );
 }
@@ -2189,11 +2277,11 @@ function yearSlides(d: YearStory, world: World | null, ctx: Ctx, openTrip: (id: 
         {top && (
           <div className="slide-people">
             <button className="slide-top" onClick={() => ctx.open({ id: 'person', key: top.key, name: top.name })}>
-              <Avatar name={top.name} size={96} /><b className="truncate" title={top.name}>{short(top.name)}</b><span>Your #1 · {counted(top.messages, 'message')}</span>
+              <Avatar name={top.name} who={top.key} size={96} /><b className="truncate" title={top.name}>{short(top.name)}</b><span>Your #1 · {counted(top.messages, 'message')}</span>
             </button>
             <div className="slide-rest">{rest.map((p, j) => (
               <button key={p.key} className="slide-face" style={{ animationDelay: `${300 + j * 80}ms` }} onClick={() => ctx.open({ id: 'person', key: p.key, name: p.name })}>
-                <Avatar name={p.name} size={44} /><span className="truncate">{short(p.name)}</span>
+                <Avatar name={p.name} who={p.key} size={44} /><span className="truncate">{short(p.name)}</span>
               </button>
             ))}</div>
           </div>
@@ -2217,7 +2305,7 @@ function yearSlides(d: YearStory, world: World | null, ctx: Ctx, openTrip: (id: 
         <div><div className="slide-eyebrow">New this year</div><div className="slide-num"><Num value={d.people.new} /></div><div className="slide-sub">{d.people.new === 1 ? 'person' : 'people'} you talked to for the first time</div></div>
         <div className="slide-grid-faces">{d.people.new_top.map((p, j) => (
           <button key={p.key} className="slide-face" style={{ animationDelay: `${200 + j * 70}ms` }} onClick={() => ctx.open({ id: 'person', key: p.key, name: p.name })}>
-            <Avatar name={p.name} size={56} /><span className="truncate">{short(p.name)}</span>
+            <Avatar name={p.name} who={p.key} size={56} /><span className="truncate">{short(p.name)}</span>
           </button>
         ))}</div>
       </div>) });
@@ -2338,7 +2426,7 @@ function JourneysView({ ctx }: { ctx: Ctx }) {
   const { data, error, k } = useArtifact<Journeys>('journeys');
   const world = useArtifact<World>('world').data;
   const [picked, setY] = useKept('year', 'all');
-  const [all, setAll] = useKept('all', false);
+  const hover = usePhotoHover();
   if (!data) return <Building k={k} what="journeys" error={error} />;
   if (!data.legs.length) return <div className="empty"><h2>No journeys yet</h2>Journeys come from where your photos (or anything else with a location) were made.</div>;
   const years = Object.keys(data.by_year).filter((yy) => data.by_year[yy].legs).sort().reverse();
@@ -2348,12 +2436,11 @@ function JourneysView({ ctx }: { ctx: Ctx }) {
   const countries = yd ? yd.order ?? [] : data.countries;
   const cities = yd ? yd.cities ?? [] : data.cities;
   const km = legs.reduce((a, l) => a + l.km, 0), flights = legs.filter((l) => l.flew).length;
-  const longest = legs.reduce<Leg | null>((a, l) => (!a || l.km > a.km ? l : a), null);
-  const shown = all ? legs : legs.slice(0, 40);
   return (
     <div className="stagger" data-testid="explore-journeys">
+      {hover.card}
       <section className="explore-hero night-hero" style={tone('yellow')}>
-        <ArcMap legs={legs} world={world} onLeg={(l) => ctx.onRecord(l.to_rowid)} />
+        <ArcMap legs={legs} world={world} onLeg={(l) => ctx.onRecord(l.to_rowid)} onRecord={ctx.onRecord} cities={[...cities, ...data.cities]} />
         <div className="map-overlay glass-panel night">
           <Eyebrow glyph="airplane">Journeys</Eyebrow>
           <div className="map-stats">
@@ -2364,62 +2451,34 @@ function JourneysView({ ctx }: { ctx: Ctx }) {
           <div className="map-note">{y === 'all' ? 'All years' : y}: worked out from where {counted(data.points, 'photo was', 'photos were')} taken{data.first ? `, since ${data.first.slice(0, 4)}` : ''}</div>
         </div>
       </section>
-      <div className="explore-bar"><YearPicker years={years} value={y} onChange={(v) => { setY(v); setAll(false); }} all testId="journeys-year" /></div>
-      {longest && (
-        <BigStats items={[
-          { label: y === 'all' ? 'Journeys' : `Journeys in ${y}`, value: legs.length, id: `j-legs-${y}`, sub: legs.length === 1 ? 'a move of more than 150 km' : 'moves of more than 150 km' },
-          { label: 'Longest', value: longest.km, format: (n) => `${count(Math.round(n))} km`, sub: `${placeName(longest.from)} to ${placeName(longest.to)}`, onClick: () => ctx.onRecord(longest.to_rowid) },
-          { label: 'Countries', value: countries.length, id: `j-c-${y}`, sub: y === 'all' ? 'you were in' : `you were in, in ${y}` },
-        ]} />
-      )}
-      <h3 className="section-title">{y === 'all' ? 'Every journey' : `Every journey in ${y}`}</h3>
-      <p className="section-note">A flight is a move nothing on the ground could have made as fast. Click one for the first photo when you got there.</p>
-      <div className="panel list-panel" key={y}>
-        {shown.map((l, i) => <LegRow key={`${l.left}${l.to_rowid}`} l={l} i={i} onOpen={() => ctx.onRecord(l.to_rowid)} />)}
-      </div>
-      {!all && legs.length > shown.length && <div className="more-row"><Button onClick={() => setAll(true)}>Show All {count(legs.length)}</Button></div>}
-      <div className="two-col">
-        <Panel title="Countries, in the order you went" note={y === 'all' ? 'The first time you were in each' : `The first time you were in each in ${y}`} testId="journeys-countries">
-          <div className="country-steps">
-            {countries.map((c, i) => (
-              <button key={c.country} className="country-step" onClick={() => ctx.onRecord(c.rowid)} style={{ animationDelay: `${Math.min(i, 20) * 30}ms` }} title={c.country}>
-                <span className="flag">{flagOf(c.country) ?? <Glyph name="globe" size={18} />}</span>
-                <span className="truncate">{c.country}</span><em>{monthYear(`${c.date}T12:00:00`)}</em>
-              </button>
-            ))}
-          </div>
-        </Panel>
-        <Panel title="Where your days were" note={`Days with photos in each place${y === 'all' ? '' : `, in ${y}`}`}>
-          <HBars rows={cities.slice(0, 10).map((c) => ({ key: `${c.place}${c.country}`, label: c.place, value: c.days, onClick: () => ctx.onRecord(c.rowid) }))} unit="days" />
-        </Panel>
-      </div>
-      <Panel title="Kilometers by year" note="Click a year to see it">
-        <HBars rows={years.map((yy) => ({ key: yy, label: yy, value: data.by_year[yy].km, on: yy === y, onClick: () => setY(yy) }))} unit="km" />
+      <div className="explore-bar"><YearPicker years={years} value={y} onChange={setY} all testId="journeys-year" /></div>
+      {/* How far, the longest and most often, a departures board, and the countries as a trail (explore_places.tsx). */}
+      <JourneyNumbers legs={legs} y={y} onOpen={(l) => ctx.onRecord(l.to_rowid)} />
+      <DeparturesBoard legs={legs} y={y} onOpen={(l) => ctx.onRecord(l.to_rowid)} />
+      <Panel title="Countries, in the order you went" note={y === 'all' ? 'The first time you were in each' : `The first time you were in each in ${y}`} testId="journeys-countries">
+        <CountryTrail key={y} countries={countries} onRecord={ctx.onRecord} />
       </Panel>
+      <div className="two-col">
+        <Panel title="Where your days were" note={`Days with photos in each place${y === 'all' ? '' : `, in ${y}`}`}>
+          <HBars unit="days" rows={cities.slice(0, 10).map((c) => ({ key: `${c.place}${c.country}`, label: c.place, value: c.days, onClick: () => ctx.onRecord(c.rowid),
+            hover: hover.bind({ key: `city ${c.place} ${c.country}`, photos: c.sample ?? [c.rowid], title: [c.place, c.country].filter(Boolean).join(', '),
+              rows: [[count(c.days), c.days === 1 ? 'day with photos' : 'days with photos']], hint: 'Click to open the first photo there' }) }))} />
+        </Panel>
+        <Panel title="Kilometers by year" note="Click a year to see it" right={<Legend items={[['km-flown', 'Flown'], ['km-ground', 'On the ground']]} />}>
+          <KmByYear data={data} years={years} y={y} onYear={setY} />
+        </Panel>
+      </div>
     </div>
-  );
-}
-
-function LegRow({ l, i, onOpen }: { l: Leg; i: number; onOpen: () => void }) {
-  const flag = l.to.country ? flagOf(l.to.country) : null;
-  return (
-    <button className="leg-row" data-testid="leg" onClick={onOpen} style={{ animationDelay: `${Math.min(i, 14) * 25}ms` }}>
-      <span className={`leg-icon ${l.flew ? 'flew' : ''}`}><Glyph name={l.flew ? 'airplane' : 'pin'} size={14} strokeWidth={2} /></span>
-      <span className="person-main">
-        <span className="truncate person-name">{placeName(l.from)} → {placeName(l.to)}</span>
-        <span className="person-sub">{dayLabel(l.arrived)} · {count(l.km)} km{l.flew ? ' · flew' : ''}</span>
-      </span>
-      {flag && <span className="flag">{flag}</span>}
-    </button>
   );
 }
 
 // Great-circle arcs between where you were, on a dark map, the way a flight tracker draws them. The map turns to put
 // the seam where the fewest arcs cross it (the Pacific's middle, for someone who flies across it), arcs draw
 // themselves in order, and the places glow by how often you came and went. `mini` is for a tile: no hover.
-function ArcMap({ legs, world, mini, onLeg }: { legs: Leg[]; world: World | null; mini?: boolean; onLeg?: (l: Leg) => void }) {
+function ArcMap({ legs, world, mini, onLeg, onRecord, cities }: { legs: Leg[]; world: World | null; mini?: boolean; onLeg?: (l: Leg) => void;
+  onRecord?: (n: number) => void; cities?: JourneyCity[] }) {
   const [ref, size] = useSize<HTMLDivElement>();
-  const [tip, setTip] = useState<Tip>(null);
+  const hover = usePhotoHover();
   const width = size.w;
   const height = mini ? size.h : Math.round(Math.min(520, Math.max(340, width * 0.5)));
   const merc = (lat: number) => Math.log(Math.tan(Math.PI / 4 + (Math.max(-85, Math.min(85, lat)) * Math.PI) / 360)) * (180 / Math.PI);
@@ -2465,21 +2524,30 @@ function ArcMap({ legs, world, mini, onLeg }: { legs: Leg[]; world: World | null
     const shifted = world.rings.map((r) => r.map(([lon, lat]) => [wrap(lon - center), lat] as [number, number]));
     return shifted.flatMap(atDateLine).map((r) => `M${r.map(([x, lat]) => `${(((x - view.x0) / (view.x1 - view.x0)) * width).toFixed(1)},${sy(lat).toFixed(1)}`).join('L')}Z`).join('');
   }, [world, center, view, width, height]);
+  // The places you came and went, each a light: how often, and the photos from when you got there and left (newest
+  // first), or that place's own few when Journeys has them.
   const lights = useMemo(() => {
-    const m = new Map<string, { lat: number; lon: number; n: number; name: string }>();
+    const m = new Map<string, { lat: number; lon: number; n: number; name: string; country: string | null; came: number; went: number; photos: number[] }>();
     for (const l of legs) {
-      for (const p of [l.from, l.to]) {
+      for (const [p, arrived] of [[l.from, false], [l.to, true]] as [JourneyPlace, boolean][]) {
         const kk = `${Math.round(p.lat)},${Math.round(p.lon)}`;
-        const e = m.get(kk) ?? { lat: p.lat, lon: p.lon, n: 0, name: placeName(p) };
+        const e = m.get(kk) ?? { lat: p.lat, lon: p.lon, n: 0, name: placeName(p), country: p.country, came: 0, went: 0, photos: [] };
         e.n += 1;
+        if (arrived) e.came += 1; else e.went += 1;
+        const r = arrived ? l.to_rowid : l.from_rowid;
+        if (e.photos.length < 4 && !e.photos.includes(r)) e.photos.push(r);
         m.set(kk, e);
       }
     }
+    for (const e of m.values()) {
+      const own = cities?.find((c) => c.place === e.name && (c.country ?? null) === e.country)?.sample;
+      if (own?.length) e.photos = own;
+    }
     return [...m.values()];
-  }, [legs]);
+  }, [legs, cities]);
   const order = [...routes].reverse(); // oldest first, so they draw in the order you went
   return (
-    <div ref={ref} className={`viz arc-map ${mini ? 'mini' : ''}`} style={mini ? undefined : { height }} onPointerLeave={() => setTip(null)}>
+    <div ref={ref} className={`viz arc-map ${mini ? 'mini' : ''}`} style={mini ? undefined : { height }}>
       {width > 0 && height > 0 && (
         <svg width={width} height={height} role="img" aria-label={`Map of ${legs.length} journeys`}>
           {!mini && <rect width={width} height={height} className="night-sea" />}
@@ -2493,20 +2561,27 @@ function ArcMap({ legs, world, mini, onLeg }: { legs: Leg[]; world: World | null
           </g>
           {lights.map((p) => <circle key={`${p.lat},${p.lon}`} cx={sx(p.lon)} cy={sy(p.lat)} r={(mini ? 1.2 : 2) + Math.sqrt(p.n) * (mini ? 0.5 : 0.9)} className="city-light" />)}
           {!mini && order.map((r, i) => (
-            <path key={`h${i}`} d={pathOf(r.pts)} className="arc-hit" onClick={() => onLeg?.(r.leg)}
-              onPointerMove={(e) => setTip(tipAt(e, ref, `${placeName(r.leg.from)} → ${placeName(r.leg.to)}`, [[`${count(r.leg.km)} km`, r.leg.flew ? 'flew' : ''], [dayLabel(r.leg.arrived), '']]))} />
+            <path key={`h${i}`} d={pathOf(r.pts)} className="arc-hit" data-testid="arc-hit" onClick={() => onLeg?.(r.leg)} {...hover.bind(legCard(r.leg))} />
+          ))}
+          {/* Over the arcs, so a place wins where its routes meet; bigger than the light, so a small one is easy to point at. */}
+          {!mini && lights.map((p) => (
+            <circle key={`hit${p.lat},${p.lon}`} cx={sx(p.lon)} cy={sy(p.lat)} r={Math.max(9, 6 + Math.sqrt(p.n) * 0.9)} fill="transparent" className="light-hit" data-testid="city-light"
+              onClick={() => p.photos[0] !== undefined && onRecord?.(p.photos[0])}
+              {...hover.bind({ key: `light ${p.lat},${p.lon}`, photos: p.photos, title: p.name, flag: p.country && flagOf(p.country),
+                rows: [[count(p.came), p.came === 1 ? 'arrival' : 'arrivals'], [count(p.went), p.went === 1 ? 'departure' : 'departures']],
+                hint: onRecord ? 'Click to open a photo from there' : undefined })} />
           ))}
         </svg>
       )}
-      {!mini && <TipBox tip={tip} />}
+      {!mini && hover.card}
     </div>
   );
 }
 
-const wrap = (lon: number) => ((((lon + 180) % 360) + 360) % 360) - 180;
+export const wrap = (lon: number) => ((((lon + 180) % 360) + 360) % 360) - 180;
 
 // Points along the shortest path over the globe between two places, [lat, lon].
-function greatCircle(a: { lat: number; lon: number }, b: { lat: number; lon: number }, n: number): [number, number][] {
+export function greatCircle(a: { lat: number; lon: number }, b: { lat: number; lon: number }, n: number): [number, number][] {
   const r = Math.PI / 180;
   const v = (p: { lat: number; lon: number }) => [Math.cos(p.lat * r) * Math.cos(p.lon * r), Math.cos(p.lat * r) * Math.sin(p.lon * r), Math.sin(p.lat * r)];
   const [p, q] = [v(a), v(b)];
@@ -2525,12 +2600,12 @@ function greatCircle(a: { lat: number; lon: number }, b: { lat: number; lon: num
 function GroupAvatar({ names, size = 40 }: { names: string[]; size?: number }) {
   const ns = names.slice(0, 3);
   if (!ns.length) return <span className="avatar" style={{ width: size, height: size, ...tone('blue') }} aria-hidden><Glyph name="bubbles" size={Math.round(size * 0.5)} /></span>;
-  if (ns.length === 1) return <Avatar name={ns[0]} size={size} />;
+  if (ns.length === 1) return <Avatar name={ns[0]} who={ns[0]} size={size} />;
   const s = Math.round(size * (ns.length === 2 ? 0.66 : 0.56));
   const pos = ns.length === 2 ? [[0, 0], [size - s, size - s]] : [[(size - s) / 2, 0], [0, size - s], [size - s, size - s]];
   return (
     <span className="group-avatar" style={{ width: size, height: size }} aria-hidden>
-      {ns.map((n, i) => <span key={i} style={{ left: pos[i][0], top: pos[i][1] }}><Avatar name={n} size={s} /></span>)}
+      {ns.map((n, i) => <span key={i} style={{ left: pos[i][0], top: pos[i][1] }}><Avatar name={n} who={n} size={s} /></span>)}
     </span>
   );
 }
@@ -2541,10 +2616,11 @@ function GroupsTile({ d }: { d: GroupChats }) {
   return (
     <>
       <TileNum value={d.groups.length} unit={d.groups.length === 1 ? 'group chat' : 'group chats'} id="home-groups" />
-      <div className="tile-people">
+      <div className="tile-chat">
         {d.groups.slice(0, 2).map((g, i) => (
-          <div key={g.key} className="tp" style={{ animationDelay: `${120 + i * 60}ms` }} title={`${g.name}: ${counted(g.messages, 'message')}`}>
-            <GroupAvatar names={othersIn(g)} size={28} /><span className="truncate">{g.name}</span><span className="num">{count(g.messages)}</span>
+          <div key={g.key} className="chat-row" style={{ animationDelay: `${160 + i * 90}ms` }} title={`${g.name}: ${counted(g.messages, 'message')}`}>
+            <GroupAvatar names={othersIn(g)} size={26} />
+            <span className="chat-bubble"><b className="truncate">{g.name}</b><em>{counted(g.messages, 'message')}</em></span>
           </div>
         ))}
       </div>
@@ -2568,6 +2644,7 @@ function GroupsView({ ctx }: { ctx: Ctx }) {
   if (!data) return <Building k={k} what="groups" error={error} />;
   if (!data.groups.length) return <div className="empty"><h2>No group chats</h2>Conversations with two or more other people show up here, from any app.</div>;
   const shown = all || q ? list : list.slice(0, 48);
+  const gYears = [...new Set(data.groups.flatMap((g) => Object.keys(g.months).map((m) => m.slice(0, 4))))].sort();
   return (
     <div className="stagger" data-testid="explore-groups">
       <section className="explore-hero tinted" style={tone('blue')}>
@@ -2577,7 +2654,7 @@ function GroupsView({ ctx }: { ctx: Ctx }) {
             <div className="hero-num"><b><Num value={data.groups.length} id="groups-count" /></b> <span>{word(data.groups.length, 'group chat')}</span></div>
             <div className="hero-sub"><Num value={data.messages} id="groups-messages" /> {word(data.messages, 'message')} with two or more others, in {andList(data.apps)}</div>
           </div>
-          <div className="group-stack" aria-hidden>{data.groups.slice(0, 3).map((g, i) => <span key={g.key} style={{ animationDelay: `${200 + i * 80}ms` }}><GroupAvatar names={othersIn(g)} size={58} /></span>)}</div>
+          <div className="group-stack" aria-hidden>{data.groups.slice(0, 3).map((g, i) => <span key={g.key} style={{ animationDelay: `${200 + i * 80}ms` }}><FaceCluster members={g.members} size={68} max={6} /></span>)}</div>
         </div>
       </section>
       <div className="explore-bar">
@@ -2588,12 +2665,12 @@ function GroupsView({ ctx }: { ctx: Ctx }) {
         {shown.map((g, i) => (
           <button key={g.key} className="group-card" data-testid="group-card" onClick={() => ctx.open({ id: 'group', key: g.key, name: g.name })} style={{ animationDelay: `${Math.min(i, 12) * 30}ms` }}
             title={`${g.name}: ${counted(g.messages, 'message')} in ${g.app}, ${yearsOf(g)}`}>
-            <GroupAvatar names={othersIn(g)} size={46} />
+            <FaceCluster members={g.members} size={52} max={7} />
             <span className="group-main">
               <span className="truncate group-name">{g.name}</span>
-              <span className="group-sub">{g.app} · {counted(g.messages, 'message')} · {yearsOf(g)}</span>
+              <span className="group-sub">{g.app} · {counted(g.messages, 'message')}</span>
+              <span className="group-life"><Lifeline years={gYears} by={yearsBy(g.months)} /><em>{yearsOf(g)}</em></span>
             </span>
-            <Spark months={g.months} />
           </button>
         ))}
         {!shown.length && <div className="list-empty">No chat matches “{q}”</div>}
@@ -2603,13 +2680,12 @@ function GroupsView({ ctx }: { ctx: Ctx }) {
   );
 }
 
-// A chat's months as a tiny column chart: when it was alive.
-function Spark({ months }: { months: Record<string, number> }) {
-  const ms = fillMonths(Object.keys(months));
-  const max = Math.max(1, ...Object.values(months));
-  const shown = ms.length > 36 ? ms.slice(-36) : ms;
-  return <span className="spark" aria-hidden>{shown.map((m) => <i key={m} style={{ height: `${Math.max(6, ((months[m] ?? 0) / max) * 100)}%`, opacity: months[m] ? 1 : 0.25 }} />)}</span>;
-}
+// A chat's months added up by year, for its lifeline.
+const yearsBy = (months: Record<string, number>) => {
+  const out: Record<string, number> = {};
+  for (const [m, n] of Object.entries(months)) out[m.slice(0, 4)] = (out[m.slice(0, 4)] ?? 0) + n;
+  return out;
+};
 
 // Someone in a group chat as one of your people, when they are: the way Your People's names compare.
 const nameKey = (name: string) => name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
@@ -2638,12 +2714,12 @@ function GroupView({ ctx, k }: { ctx: Ctx; k: string }) {
     const p = personOf(name);
     return p ? () => ctx.open({ id: 'person', key: p.key, name: p.name }) : undefined;
   };
-  const months = fillMonths(Object.keys(g.months));
   const maxWord = Math.max(1, ...g.words.map((w) => w.count));
+  const members = g.members.map((m) => ({ ...m, who: personOf(m.name)?.key ?? m.name, onOpen: openMember(m.name) }));
   return (
     <div className="stagger" data-testid="explore-group">
       <section className="explore-hero tinted person-hero" style={tone(toneOf(g.name))}>
-        <GroupAvatar names={othersIn(g)} size={88} />
+        <FaceCluster members={members} size={104} max={9} />
         <h2 className="hero-title">{g.name}</h2>
         <div className="app-chips"><span className="app-chip">{g.app}</span><span className="app-chip">{g.member_count + 1} people</span><span className="app-chip">{yearsOf(g)}</span></div>
         <div className="hero-actions">
@@ -2661,7 +2737,7 @@ function GroupView({ ctx, k }: { ctx: Ctx; k: string }) {
         <div className="superlatives">
           {g.superlatives.map((x, i) => {
             const open = openMember(x.name);
-            const body = <><Avatar name={x.name} size={40} /><span><em>{x.title}</em><b className="truncate">{x.name}</b><span>{x.value}</span></span></>;
+            const body = <><Avatar name={x.name} who={x.name} size={40} /><span><em>{x.title}</em><b className="truncate">{x.name}</b><span>{x.value}</span></span></>;
             return open
               ? <button key={x.title} className="superlative clickable" style={{ animationDelay: `${i * 60}ms` }} onClick={open} title={`${x.name}: open their page`}>{body}</button>
               : <div key={x.title} className="superlative" style={{ animationDelay: `${i * 60}ms` }} title={x.name}>{body}</div>;
@@ -2669,8 +2745,8 @@ function GroupView({ ctx, k }: { ctx: Ctx; k: string }) {
         </div>
       )}
       <div className="two-col">
-        <Panel title="Who talks" note="Click someone for their page">
-          <HBars rows={g.members.map((m) => ({ key: m.name, label: short(m.name), value: m.messages, onClick: openMember(m.name) }))} unit="messages" />
+        <Panel title="Who talks" note="Each face as big as their share. Click someone for their page">
+          <WhoTalks members={members} size={190} />
         </Panel>
         <Panel title="Its own words" note="Ones two or more of you use often, and far more here than in your other chats">
           {g.words.length ? (
@@ -2681,14 +2757,19 @@ function GroupView({ ctx, k }: { ctx: Ctx; k: string }) {
           {g.emoji.length > 0 && <div className="emoji-row">{g.emoji.map((e) => <span key={e.emoji} title={counted(e.count, 'time')}>{e.emoji}<em>{count(e.count)}</em></span>)}</div>}
         </Panel>
       </div>
+      <Panel title="Over the years" note="Month by month, from the first message to the latest">
+        <StoryWave months={Object.keys(g.months)} up={g.months} upLabel="messages" testId="group-story"
+          marks={[{ month: g.busiest.date.slice(0, 7), label: `Busiest: ${dayLabel(g.busiest.date)}`, glyph: 'sparkle' }]} />
+      </Panel>
       <div className="two-col">
-        <Panel title="Over the years">
-          <Columns data={months.map((m) => ({ key: m, label: monthLabel(m), value: g.months[m] ?? 0 }))} height={140} unit="messages" xTicks={yearTicks(months)} />
+        <Panel title="When you talk" note="Around the clock, your time">
+          <HourClock hours={g.hours} testId="group-clock" />
         </Panel>
-        <Panel title="When you talk" note="By hour of the day, your time">
-          <Columns data={g.hours.map((n, h) => ({ key: String(h), label: hourLabel(h), value: n }))} height={140} unit="messages"
-            xTicks={[0, 6, 12, 18].map((h) => ({ key: String(h), label: hourLabel(h) }))} />
-        </Panel>
+        {(g.liveliest?.length ?? 0) > 0 && (
+          <Panel title="Liveliest days" note="Click one to read that day">
+            <DayCards days={g.liveliest} onOpen={ctx.onConversation} testId="lively-day" />
+          </Panel>
+        )}
       </div>
     </div>
   );
@@ -2748,7 +2829,7 @@ export function Conversation({ rowid, onRecord, onDone, onExplore, onNone }: {
       {!t ? (err ? <p>{err}</p> : <div className="empty"><Spinner /></div>) : (
         <>
           <div className="convo-head">
-            {t.group ? <GroupAvatar names={[...new Set(t.messages.filter((m) => !m.me && m.author).map((m) => m.author!))].slice(0, 3)} size={52} /> : <Avatar name={t.name} size={52} />}
+            {t.group ? <GroupAvatar names={[...new Set(t.messages.filter((m) => !m.me && m.author).map((m) => m.author!))].slice(0, 3)} size={52} /> : <Avatar name={t.name} who={t.name} size={52} />}
             <h2 className="truncate">{t.name}</h2>
             <div className="convo-sub">{t.app} · {t.group ? 'group conversation' : 'one on one'}{t.one_sided ? ` · ${t.app} keeps only your side` : ''}</div>
           </div>
@@ -2833,14 +2914,14 @@ const lowerFirst = (s: string) => (s ? s[0].toLowerCase() + s.slice(1) : s);
 
 // ---------------------------------------------------------------- charts
 
-type Tip = { x: number; y: number; title: string; rows: [string, string][] } | null;
+export type Tip = { x: number; y: number; title: string; rows: [string, string][] } | null;
 
-function tipAt(e: { clientX: number; clientY: number }, ref: RefObject<HTMLElement | null>, title: string, rows: [string, string][]): Tip {
+export function tipAt(e: { clientX: number; clientY: number }, ref: RefObject<HTMLElement | null>, title: string, rows: [string, string][]): Tip {
   const r = ref.current?.getBoundingClientRect();
   return r ? { x: e.clientX - r.left, y: e.clientY - r.top, title, rows } : null;
 }
 
-function TipBox({ tip }: { tip: Tip }) {
+export function TipBox({ tip }: { tip: Tip }) {
   if (!tip) return null;
   return (
     <div className="viz-tip" style={{ left: tip.x, top: tip.y }} role="status">
@@ -2850,7 +2931,7 @@ function TipBox({ tip }: { tip: Tip }) {
   );
 }
 
-function useSize<T extends HTMLElement>(): [RefObject<T | null>, { w: number; h: number }] {
+export function useSize<T extends HTMLElement>(): [RefObject<T | null>, { w: number; h: number }] {
   const ref = useRef<T | null>(null);
   const [s, setS] = useState({ w: 0, h: 0 });
   useEffect(() => {
@@ -2861,7 +2942,7 @@ function useSize<T extends HTMLElement>(): [RefObject<T | null>, { w: number; h:
   }, []);
   return [ref, s];
 }
-function useWidth<T extends HTMLElement>(): [RefObject<T | null>, number] {
+export function useWidth<T extends HTMLElement>(): [RefObject<T | null>, number] {
   const [ref, s] = useSize<T>();
   return [ref, s.w];
 }
@@ -2918,7 +2999,7 @@ export function Columns({ data, height, unit, xTicks }: { data: { key: string; l
 
 // Five steps of one blue, picked by where a value falls among the non-zero ones (so one huge day doesn't wash out the
 // rest); zero is the empty fill.
-function binner(values: number[]): (v: number) => number {
+export function binner(values: number[]): (v: number) => number {
   const nz = values.filter((v) => v > 0).sort((a, b) => a - b);
   if (!nz.length) return () => 0;
   const cut = [0.2, 0.4, 0.6, 0.8].map((q) => nz[Math.min(nz.length - 1, Math.floor(q * nz.length))]);
@@ -2954,7 +3035,7 @@ function HeatGrid({ grid, unit }: { grid: number[][]; unit: string }) {
   );
 }
 
-function GridTable({ grid }: { grid: number[][] }) {
+export function GridTable({ grid }: { grid: number[][] }) {
   return (
     <div className="table-wrap">
       <table className="viz-table small">
@@ -2965,7 +3046,7 @@ function GridTable({ grid }: { grid: number[][] }) {
   );
 }
 
-function HeatLegend() {
+export function HeatLegend() {
   return <span className="heat-legend" aria-hidden>Less {[0, 1, 2, 3, 4, 5].map((b) => <i key={b} className={`heat heat-${b}`} />)} More</span>;
 }
 
@@ -3069,7 +3150,7 @@ const NEEDS: Partial<Record<HomeId, Need>> = {
   curiosity: { enough: (d: Curiosity) => d.searches >= 50, need: 'your searches', so: (d: Curiosity) => sofar(d.searches, 50, 'search', 'searches'),
     from: 'From Google, or your browsing history', add: ['google_takeout', 'browser_history'], shows: 'What you searched for each year, the questions you asked, and what you looked up before each trip.' },
   watching: { enough: (d: Watching) => d.videos >= 30, need: 'what you watched', so: (d: Watching) => sofar(d.videos, 30, 'video'),
-    from: 'From YouTube in your Google export, or Netflix in your iPhone backup', add: ['google_takeout', 'iphone_backup'],
+    from: 'From YouTube in your Google export or browsing history, or Netflix in your iPhone backup', add: ['google_takeout', 'browser_history', 'iphone_backup'],
     shows: 'Your most-watched channels and shows, what you watched again, and your late nights.' },
   'they-know': { enough: (d: TheyKnow) => d.advertisers + d.decided_count + d.told_count > 0, need: 'an export with your ad data',
     from: 'From Instagram, Facebook, X or LinkedIn', add: ['instagram', 'facebook', 'x', 'linkedin'],
@@ -3081,11 +3162,22 @@ const soFar = (id: HomeId, data: unknown) => (NEEDS[id]?.so as ((d: unknown) => 
 function LockedTile({ id, data }: { id: HomeId; data: unknown }) {
   const n = NEEDS[id]!;
   const so = soFar(id, data);
+  const art = ART[id];
   return (
-    <div className="tile-locked" data-testid={`locked-${id}`}>
-      <span className="lock-mark"><Glyph name="lock" size={15} strokeWidth={2.2} /></span>
-      <div className="tile-note"><b>Needs {so ? 'more of ' : ''}{n.need}</b>{so && <><br />{so}</>}<br />{n.from}</div>
-    </div>
+    <>
+      <div className="tile-locked-art" aria-hidden>
+        {n.add.length > 0 ? (
+          <span className="lock-logos">
+            {n.add.slice(0, 5).map((s, i, all) => <span key={s} className="lock-logo" style={{ '--r': `${(i - (all.length - 1) / 2) * 9}deg`, animationDelay: `${120 + i * 60}ms` } as CSSProperties}><SourceIcon id={s} size={46} /></span>)}
+            <span className="lock-badge"><Glyph name="lock" size={11} strokeWidth={2.4} /></span>
+          </span>
+        ) : <span className="lock-emblem"><Glyph name={art.glyph} size={26} strokeWidth={1.7} /><span className="lock-badge"><Glyph name="lock" size={10} strokeWidth={2.4} /></span></span>}
+      </div>
+      <div className="tile-locked" data-testid={`locked-${id}`}>
+        <span className="lock-mark"><Glyph name="lock" size={15} strokeWidth={2.2} /></span>
+        <div className="tile-note"><b>Needs {so ? 'more of ' : ''}{n.need}</b>{so && <><br />{so}</>}<br />{n.from}</div>
+      </div>
+    </>
   );
 }
 
@@ -3111,15 +3203,15 @@ function LockedView({ ctx, id }: { ctx: Ctx; id: HomeId }) {
 
 // ---------------------------------------------------------------- listening
 
-const hrs = (min: number) => `${(min / 60).toFixed(1)} h`;
-function quarterRange(a: string, b: string) {
+export const hrs = (min: number) => `${(min / 60).toFixed(1)} h`;
+export function quarterRange(a: string, b: string) {
   const name = (q: string, end: boolean) => {
     const [y, n] = q.split('-Q').map(Number);
     return new Date(y, (n - 1) * 3 + (end ? 2 : 0), 15).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
   };
   return a === b ? `${name(a, false).split(' ')[0]} to ${name(a, true)}` : `${name(a, false)} to ${name(b, true)}`;
 }
-const yearsDesc = (r: Record<string, unknown>) => Object.keys(r).sort().reverse();
+export const yearsDesc = (r: Record<string, unknown>) => Object.keys(r).sort().reverse();
 function RankRow({ i, title, sub, value, onClick }: { i: number; title: string; sub?: string; value: string; onClick?: () => void }) {
   return (
     <button className="person-row rank-row" onClick={onClick} style={{ animationDelay: `${Math.min(i, 14) * 25}ms` }} title={[title, sub].filter(Boolean).join(' · ')}>
@@ -3159,13 +3251,13 @@ function ListeningTile({ d }: { d: Listening }) {
     <>
       <TileNum value={d.artists} unit={d.artists === 1 ? 'artist' : 'artists'} id="home-artists" />
       <div className="tile-sub"><Num value={d.plays} id="home-plays" /> songs played{recent ? ` · most in ${recent}:` : ''}</div>
-      <div className="tile-people">
-        {top.slice(0, 5).map((a, i) => (
-          <div key={a.name} className="tp" style={{ animationDelay: `${120 + i * 60}ms` }}>
-            <span className="tp-rank">{i + 1}</span><span className="truncate">{short(a.name)}</span><span className="num">{count(a.plays)}</span>
-          </div>
-        ))}
-      </div>
+      <TileBubbles items={top.slice(0, 9)} value={(a) => a.plays} testId="tile-artists" render={(a, size, i) => (
+        <span className={`lm-bubble ${i === 0 ? 'top' : ''}`} style={artStyle(a.name)} title={`${a.name}: ${counted(a.plays, 'play')}`}>
+          {size >= 60 ? <span className="lm-bubble-name" style={{ fontSize: Math.max(10.5, Math.min(16, size / 7.2)) }}>{a.name}</span>
+            : size >= 24 ? <span className="lm-bubble-ini" style={{ fontSize: Math.max(9, size * 0.31) }}>{initials(a.name) || a.name.slice(0, 1)}</span> : null}
+          {size >= 92 && <span className="lm-bubble-n">{count(a.plays)}</span>}
+        </span>
+      )} />
     </>
   );
 }
@@ -3173,6 +3265,7 @@ function ListeningTile({ d }: { d: Listening }) {
 function ListeningView({ ctx }: { ctx: Ctx }) {
   const { data, error, k } = useArtifact<Listening>('listening');
   const [picked, setYear] = useKept('year', 'all');
+  const [artistsAs, setArtistsAs] = useKept<'bubbles' | 'list'>('artists-as', 'bubbles');
   if (!data) return <Building k={k} what="listening" error={error} />;
   const years = yearsDesc(data.years);
   const year = picked === 'all' || data.years[picked] ? picked : 'all';
@@ -3182,6 +3275,7 @@ function ListeningView({ ctx }: { ctx: Ctx }) {
   // A year's eras: the ones that ran through it.
   const eras = y ? data.eras.filter((e) => e.start <= `${year}-Q4` && e.end >= `${year}-Q1`) : data.eras;
   const repeat = y ? y.on_repeat ?? [] : data.on_repeat;
+  const tl = y ? y.timeline : data.timeline;
   const inY = y ? ` in ${year}` : '';
   return (
     <div className="stagger" data-testid="explore-listening">
@@ -3204,33 +3298,30 @@ function ListeningView({ ctx }: { ctx: Ctx }) {
           { label: 'New to you', value: y.new_artists, id: `ls-n-${year}`, sub: y.new_artists === 1 ? 'an artist you first played' : 'artists you first played' },
         ]} />
       )}
-      <div className="two-col">
-        <Panel title={`Top artists${inY}`} note="Click one for their latest play" testId="listening-artists">
-          <HBars rows={artists.slice(0, 10).map((a) => ({ key: a.name, label: a.name, value: a.plays, onClick: () => ctx.onRecord(a.rowid) }))} unit="plays" />
+      <Panel title={`Your artists${inY}`} note={artistsAs === 'bubbles' ? 'Each sized by how often you played them. Click one for their latest play' : 'Click one for their latest play'} testId="listening-artists"
+        right={<Segmented items={[{ id: 'bubbles', label: 'Bubbles', testId: 'listening-artists-bubbles' }, { id: 'list', label: 'List', testId: 'listening-artists-list' }]} value={artistsAs} onChange={setArtistsAs} />}>
+        {artistsAs === 'bubbles' ? <ArtistBubbles artists={artists} onRecord={ctx.onRecord} />
+          : <HBars rows={artists.map((a) => ({ key: a.name, label: a.name, value: a.plays, onClick: () => ctx.onRecord(a.rowid) }))} unit="plays" />}
+      </Panel>
+      {tracks.length > 0 && <Panel title={`Top songs${inY}`} note="Point at a song to put it on the turntable; click one for its latest play"><Turntable tracks={tracks} onRecord={ctx.onRecord} /></Panel>}
+      {tl && tl.keys.length > 1 && (
+        <Panel title={`Song of the ${UNIT_WORD[tl.unit]}${inY}`} note={`Move along the bars: each ${UNIT_WORD[tl.unit]}'s most-played song, in its artist's colors. Click the record to open it`} testId="listening-steps">
+          <SongOfTheStep tl={tl} onRecord={ctx.onRecord} />
         </Panel>
-        <Panel title={`Top songs${inY}`}>
-          {tracks.slice(0, 10).map((t, i) => <RankRow key={`${t.title}-${t.artist}`} i={i} title={t.title} sub={t.artist} value={count(t.plays)} onClick={() => ctx.onRecord(t.rowid)} />)}
-        </Panel>
-      </div>
-      {eras.length > (y ? 0 : 1) && (
-        <Panel title={`Your eras${inY}`} note="The artist you played most, season by season" testId="listening-eras">
-          {eras.slice().reverse().slice(0, y ? undefined : 12).map((e, i) => (
-            <button key={e.start} className="person-row" onClick={() => ctx.onRecord(e.rowid)} style={{ animationDelay: `${i * 25}ms` }} title={e.artist}>
-              <Avatar name={e.artist} size={32} />
-              <span className="person-main"><span className="truncate person-name">{e.artist}</span><span className="person-sub">{quarterRange(e.start, e.end)}</span></span>
-              <span className="row-num">{counted(e.plays, 'play')}</span>
-            </button>
-          ))}
+      )}
+      {tl && tl.keys.length > 2 && tl.artists.length > 1 && (
+        <Panel title={`Your artists over time${inY}`} note={eras.length ? 'Your top artists rising and fading. Under them, your eras: the artist you played most, season by season' : 'Your top artists rising and fading. Click one for their latest play'}>
+          <Phases tl={tl} eras={eras} onRecord={ctx.onRecord} />
         </Panel>
       )}
       {repeat.length > 0 && (
         <Panel title={`On repeat${inY}`} note="One song, again and again, in a day" testId="listening-repeat">
-          {repeat.slice(0, 6).map((r, i) => <RankRow key={`${r.title}-${r.date}`} i={i} title={r.title} sub={`${r.artist} · ${dayLabel(r.date)}`} value={`${r.plays}×`} onClick={() => ctx.onRecord(r.rowid)} />)}
+          <Cassettes items={repeat} onRecord={ctx.onRecord} />
         </Panel>
       )}
       <div className="two-col">
-        <Panel title="When you listen" note={`Songs by hour of the day${inY}`} testId="listening-hours"><HourColumns values={y?.by_hour ?? data.by_hour} unit="songs" /></Panel>
-        <Panel title={y ? `Every month of ${year}` : 'Every month'}><MonthColumns months={data.months} unit="songs" year={y ? year : undefined} /></Panel>
+        <Panel title="When you listen" note={`Songs by hour of the day${inY}. Point at an hour`} testId="listening-hours"><MediaClock hours={y?.by_hour ?? data.by_hour} unit="songs" testId="listening-clock" /></Panel>
+        <Panel title="By day of the week" note={`Songs played${inY}, on each day`}><LevelMeter values={y?.weekday ?? data.weekday} unit="songs" /></Panel>
       </div>
     </div>
   );
@@ -3252,82 +3343,9 @@ function MovementTile({ d }: { d: Movement }) {
   );
 }
 
+// The page itself is in explore_rhythms.tsx.
 function MovementView({ ctx }: { ctx: Ctx }) {
-  const { data, error, k } = useArtifact<Movement>('movement');
-  const [picked, setYear] = useKept('year', 'all');
-  if (!data) return <Building k={k} what="movement" error={error} />;
-  const years = yearsDesc(data.years);
-  const year = picked === 'all' || data.years[picked] ? picked : 'all';
-  const v = year === 'all' ? null : data.years[year];
-  const s = data.sleep && data.sleep.nights >= 14 ? data.sleep : null;
-  const sy = s ? yearsDesc(s.years) : [];
-  const sv = s && v ? s.years[year] : null;
-  const more = !v && data.trips && data.trips.home_avg ? Math.round((data.trips.avg / data.trips.home_avg - 1) * 100) : null;
-  const best = v ? v.best : data.best;
-  const streak = v ? v.streak : data.streak;
-  const inY = v ? ` in ${year}` : '';
-  return (
-    <div className="stagger" data-testid="explore-movement">
-      <section className="explore-hero tinted" style={tone('red')}>
-        <Eyebrow glyph="heart">Moving and Sleep</Eyebrow>
-        <div className="hero-split">
-          <div>
-            <div className="hero-num"><b><Num value={data.avg} id="mv-avg" /></b> <span>steps a day</span></div>
-            <div className="hero-sub">{count(data.km)} km over {counted(data.days, 'day')}{data.first ? `, since ${monthYear(`${data.first}T12:00:00`)}` : ''}</div>
-          </div>
-          <div className="hero-aside"><b><Num value={data.steps} id="mv-steps" /></b><span>steps in all</span></div>
-        </div>
-      </section>
-      <div className="explore-bar"><YearPicker years={years} value={year} onChange={setYear} all testId="movement-year" /></div>
-      <BigStats items={[
-        v && { label: `Steps a day in ${year}`, value: v.avg, id: `mv-avg-${year}`, sub: `over ${counted(v.days, 'day')}` },
-        best && { label: v ? `Biggest day in ${year}` : 'Your biggest day', value: best.steps, id: `mv-best-${year}`, sub: dayLabel(best.date), onClick: () => ctx.onRecord(best.rowid) },
-        { label: `Days over ${count(data.goal)}`, value: v ? v.goal_days ?? 0 : data.goal_days, id: `mv-goal-${year}`, sub: v ? `in ${year}` : undefined },
-        streak && streak.days > 1 && { label: `Longest streak${inY}`, value: streak.days, id: `mv-streak-${year}`, sub: `days over ${count(data.goal)}, ${rangeLabel(streak.start!, streak.end!)}` },
-        more !== null && { label: 'On trips', value: more > 0 ? `+${more}%` : `${more}%`, sub: `${count(data.trips!.avg)} steps a day, away from home` },
-      ]} />
-      <Panel title={v ? `Steps by month, ${year}` : 'Steps by month'} note="A day's steps, on average"><MonthColumns months={data.months} unit="steps" average year={v ? year : undefined} /></Panel>
-      <div className="two-col">
-        <Panel title={`Your biggest days${inY}`} testId="movement-days">
-          {(v ? v.top_days ?? [] : data.top_days).map((d, i) => <RankRow key={d.date} i={i} title={`${count(d.steps)} steps`} sub={[dayLabel(d.date), d.place, d.trip ? 'on a trip' : null].filter(Boolean).join(' · ')} value={`${d.km} km`} onClick={() => ctx.onRecord(d.rowid)} />)}
-        </Panel>
-        <Panel title="By weekday" note={`A day's steps, on average${inY}`}>
-          <Columns data={(v ? v.weekday ?? [] : data.weekday).map((n, i) => ({ key: String(i), label: WEEKDAYS[i], value: n }))} height={150} unit="steps on average" xTicks={WEEKDAYS.map((d, i) => ({ key: String(i), label: d.slice(0, 3) }))} />
-        </Panel>
-      </div>
-      <Panel title="Every year" note="Click a year to see it">
-        <div className="table-wrap">
-          <table className="viz-table" data-testid="movement-years">
-            <thead><tr><th>Year</th><th>Steps a day</th><th>Km</th><th>Flights climbed</th><th>Biggest day</th>{s && <th>Sleep</th>}</tr></thead>
-            <tbody>{years.map((y) => {
-              const yv = data.years[y];
-              return <tr key={y} className={y === year ? 'on' : ''} onClick={() => setYear(y === year ? 'all' : y)}><td>{y}</td><td>{count(yv.avg)}</td><td>{count(yv.km)}</td><td>{count(yv.flights)}</td><td>{count(yv.best.steps)}, {dayLabel(yv.best.date)}</td>{s && <td>{s.years[y] ? hrs(s.years[y].avg_min) : ''}</td>}</tr>;
-            })}</tbody>
-          </table>
-        </div>
-      </Panel>
-      {s && (!v || sv) ? (
-        <>
-          <BigStats items={[
-            { label: `A night's sleep${inY}`, value: hrs((sv ?? s).avg_min), sub: `over ${counted((sv ?? s).nights, 'night')}` },
-            (sv ?? (sy.length > 0 && s.years[sy[0]])) && { label: `Bedtime in ${sv ? year : sy[0]}`, value: hourLabel((sv ?? s.years[sy[0]]).bedtime), sub: `up at ${hourLabel((sv ?? s.years[sy[0]]).wake)}` },
-            (sv?.longest ?? s.longest) && { label: `Longest night${inY}`, value: hrs((sv?.longest ?? s.longest).minutes), sub: dayLabel((sv?.longest ?? s.longest).date), onClick: () => ctx.onRecord((sv?.longest ?? s.longest).rowid) },
-          ]} />
-          <div className="two-col">
-            {sy.length > 1 && <Panel title="When you go to sleep" note="The usual bedtime, by year"><BedtimeLine points={sy.slice().reverse().map((y) => ({ key: y, value: s.years[y].bedtime }))} /></Panel>}
-            <Panel title="Sleep by night" note={`Hours, on average, by the night it began${inY}`}>
-              <Columns data={(sv?.weekday ?? s.weekday).map((n, i) => ({ key: String(i), label: `${WEEKDAYS[i]} nights`, value: Math.round(n / 6) / 10 }))} height={150} unit="hours"
-                xTicks={WEEKDAYS.map((d, i) => ({ key: String(i), label: d.slice(0, 3) }))} />
-            </Panel>
-          </div>
-        </>
-      ) : s ? (
-        <div className="note-row"><Glyph name="clock" size={12} /> No nights of sleep in {year}.</div>
-      ) : (
-        <div className="note-row"><Glyph name="lock" size={12} /> Sleep shows here with a sleep tracker: an Apple Watch, or Sleep in the iPhone's Health app.</div>
-      )}
-    </div>
-  );
+  return <MovementPage ctx={ctx} />;
 }
 
 // ---------------------------------------------------------------- curiosity
@@ -3338,7 +3356,7 @@ function CuriosityTile({ d }: { d: Curiosity }) {
     <>
       <TileNum value={d.searches} unit={word(d.searches, 'search', 'searches')} id="home-searches" />
       {y && <div className="tile-sub">What {y} was about:</div>}
-      {y && <div className="tile-chips">{d.years[y].topics.slice(0, 4).map((t) => <span key={t.word} className="tile-chip">{t.word}</span>)}</div>}
+      {y && <WordCloud topics={d.years[y].topics.slice(0, 14)} />}
     </>
   );
 }
@@ -3347,15 +3365,14 @@ function CuriosityView({ ctx }: { ctx: Ctx }) {
   const { data, error, k } = useArtifact<Curiosity>('curiosity');
   const years = useMemo(() => (data ? yearsDesc(data.years) : []), [data]);
   const [year, setYear] = useKept<string | null>('year', null);
-  const [allQs, setAllQs] = useKept('all-questions', false);
+  const typing = useMemo(() => (data && years.length ? typingItems(data.years[year && data.years[year] ? year : years[0]]) : []), [data, year, years]);
   if (!data) return <Building k={k} what="curiosity" error={error} />;
   const y = year && data.years[year] ? year : years[0];
   const v = data.years[y];
   const trips = data.before_trips.filter((t) => t.start.startsWith(y));
-  const questions = v ? (allQs ? v.questions : v.questions.slice(0, 10)) : [];
   return (
     <div className="stagger" data-testid="explore-curiosity">
-      <section className="explore-hero tinted" style={tone('yellow')}>
+      <section className="explore-hero tinted cu-hero" style={tone('yellow')}>
         <Eyebrow glyph="search">Curiosity</Eyebrow>
         <div className="hero-split">
           <div>
@@ -3364,51 +3381,98 @@ function CuriosityView({ ctx }: { ctx: Ctx }) {
           </div>
           <div className="hero-aside"><b><Num value={data.questions} id="cu-questions" /></b><span>{word(data.questions, 'question')} you asked</span></div>
         </div>
+        {typing.length > 0 && <TypingSearch key={y} items={typing} onRecord={ctx.onRecord} />}
       </section>
       {y && <div className="explore-bar"><YearPicker years={years} value={y} onChange={setYear} testId="curiosity-year" /></div>}
       {v && (
-        <div className="two-col">
-          <Panel title={`What ${y} was about`} note="Words you searched far more that year than in others" testId="curiosity-topics">
-            <div className="topic-cloud">
-              {v.topics.map((t, i) => <button key={t.word} className="chip topic" style={{ animationDelay: `${i * 30}ms`, fontSize: `${12 + Math.min(6, t.count / Math.max(1, v.topics[0].count) * 6)}px` }} onClick={() => ctx.onRecord(t.rowid)} title={`${t.word}: ${counted(t.count, 'search', 'searches')}`}>{t.word}<span className="sub">{count(t.count)}</span></button>)}
-              {!v.topics.length && <div className="tile-note">Nothing stood out that year.</div>}
-            </div>
-            <div className="viz-foot">{counted(v.count, 'search', 'searches')} in {y}</div>
-          </Panel>
-          <Panel title={`Questions you asked in ${y}`} note={`Each once, the year you first asked it: ${count(v.questions.length)} in ${y}`} testId="curiosity-questions">
-            {questions.length ? questions.map((q, i) => <RankRow key={q.rowid} i={i} title={q.q} sub={dayLabel(q.ts.slice(0, 10))} value="" onClick={() => ctx.onRecord(q.rowid)} />)
-              : <div className="tile-note">No new questions that year.</div>}
-            {!allQs && v.questions.length > questions.length && <div className="more-row"><Button onClick={() => setAllQs(true)} testAction="curiosity-all-questions">Show All {count(v.questions.length)}</Button></div>}
-          </Panel>
-        </div>
-      )}
-      {trips.length > 0 && (
-        <Panel title={`Before you went, in ${y}`} note="What you looked up in the weeks before a trip" testId="curiosity-trips">
-          <div className="trip-searches">
-            {trips.map((t) => (
-              <div key={t.trip} className="trip-search">
-                <div className="trip-search-head"><b>{andList(t.places.slice(0, 2))}</b><span>{dayLabel(t.start)} · {counted(t.count, 'search', 'searches')}</span></div>
-                {t.searches.slice(-4).reverse().map((q) => <button key={q.rowid} className="link-row" onClick={() => ctx.onRecord(q.rowid)} title={q.q}><Glyph name="search" size={11} /> {q.q}</button>)}
-              </div>
-            ))}
-          </div>
+        <Panel title={`What ${y} was about`} note="Words you searched far more that year than in others. Pick one to see its months and searches." testId="curiosity-topics">
+          <TopicBubbles topics={v.topics} year={y} onRecord={ctx.onRecord} />
+          <div className="viz-foot">{counted(v.count, 'search', 'searches')} in {y}</div>
         </Panel>
       )}
       {v && (
         <div className="two-col">
-          <Panel title={`Searched again and again in ${y}`} testId="curiosity-again">
-            {(v.top ?? []).slice(0, 10).map((q, i) => <RankRow key={q.q} i={i} title={q.q} sub={`${monthYear(q.first)} to ${monthYear(q.last)}`} value={`${count(q.count)}×`} onClick={() => ctx.onRecord(q.rowid)} />)}
-            {!(v.top ?? []).length && <div className="tile-note">Nothing searched twice that year.</div>}
+          <Panel title={`Questions you asked in ${y}`} note={`Each once, the year you first asked it: ${count(v.questions.length)} in ${y}`} testId="curiosity-questions">
+            <QuestionBubbles key={y} questions={v.questions} year={y} onRecord={ctx.onRecord} />
           </Panel>
-          <Panel title="When you search" note={`By hour of the day, in ${y}`}><HourColumns values={v.by_hour ?? data.by_hour} unit="searches" /></Panel>
+          <Panel title={`Rabbit holes in ${y}`} note="Searches one after another on one thing, each within minutes of the last. New words in bold." testId="curiosity-holes">
+            <RabbitHoles key={y} holes={v.holes ?? []} year={y} onRecord={ctx.onRecord} />
+          </Panel>
         </div>
       )}
-      <Panel title={v ? `Every month of ${y}` : 'Every month'}><MonthColumns months={data.months} unit="searches" year={v ? y : undefined} /></Panel>
+      {trips.length > 0 && (
+        <Panel title={`Before you went, in ${y}`} note="What you looked up in the weeks before a trip. Point at a light to see the search." testId="curiosity-trips">
+          <TripRunways trips={trips} onRecord={ctx.onRecord} />
+        </Panel>
+      )}
+      {v && (
+        <div className="two-col">
+          <Panel title={`Searched again and again in ${y}`} note="From the first time to the last, darker the more often" testId="curiosity-again">
+            <AgainLanes key={y} top={v.top ?? []} year={y} onRecord={ctx.onRecord} />
+          </Panel>
+          <Panel title="When you search" note={`By hour of the day, in ${y}`}><SearchClock values={v.by_hour ?? data.by_hour} one="search" many="searches" /></Panel>
+        </div>
+      )}
+      <Panel title="Every month" note="Click a year to see it">
+        <MonthRiver months={data.months} year={y} unit="searches" onYear={setYear} />
+      </Panel>
     </div>
   );
 }
 
 // ---------------------------------------------------------------- watching
+
+// Words as a cloud: the most searched biggest and boldest, in the middle, the rest out to either side.
+function WordCloud({ topics }: { topics: { word: string; count: number }[] }) {
+  const max = Math.max(1, ...topics.map((t) => t.count));
+  const order: typeof topics = [];
+  topics.forEach((t, i) => (i % 2 ? order.push(t) : order.unshift(t)));
+  const px = (t: { count: number }) => 11 + 17 * Math.sqrt(t.count / max);
+  // Every word in the room: all of them shrunk together until, wrapped line by line (each word guessed at 0.6 of its size
+  // a letter), they fit. Worked out from the room's size, so it's the same however the tile came to be drawn.
+  const [ref, size] = useSize<HTMLDivElement>();
+  const fit = useMemo(() => {
+    if (!size.w || !size.h) return 1;
+    for (let f = 1; f > 0.5; f -= 0.05) {
+      let line = 0, tall = 0, total = 0;
+      for (const t of order) {
+        const fs = px(t) * f, w = t.word.length * fs * 0.6 + 9;
+        if (line && line + w > size.w) { total += tall; line = 0; tall = 0; }
+        line += w;
+        tall = Math.max(tall, fs * 1.12);
+      }
+      if (total + tall <= size.h - 4) return f;
+    }
+    return 0.5;
+  }, [topics, size.w, size.h]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div ref={ref} className="tile-cloud" data-testid="tile-cloud">
+      {order.map((t, i) => {
+        const k = Math.sqrt(t.count / max);
+        return <span key={t.word} className={`tile-word w${i % 4}`} style={{ fontSize: Math.round(px(t) * fit * 10) / 10, fontWeight: k > 0.7 ? 800 : k > 0.45 ? 700 : 600, animationDelay: `${150 + i * 40}ms` }}>{t.word}</span>;
+      })}
+    </div>
+  );
+}
+
+// Watching's top channels and shows as a fan of video cards sized to the room, the most watched in front with its name,
+// each with the logo of where it was watched.
+function TileScreens({ shows }: { shows: Watching['top_channels'] }) {
+  const [ref, size] = useSize<HTMLDivElement>();
+  const front = Math.max(0, Math.min(size.w * 0.54, size.h * 0.84 * 1.6)); // a card is 16:10
+  return (
+    <div ref={ref} className="tile-screens" data-testid="tile-screens" aria-hidden style={{ '--card-w': `${front}px` } as CSSProperties}>
+      {front > 0 && shows.map((c, i) => (
+        <span key={c.name} className={`tile-screen s${i}`} style={{ ...artStyle(c.name), animationDelay: `${140 + i * 70}ms` }}>
+          <span className="tile-screen-play"><Glyph name="play" size={i ? 9 : 12} /></span>
+          <span className="tile-screen-name">{c.name}</span>
+          <span className="tile-screen-bar" />
+          {c.service && <span className="tile-screen-from"><SourceIcon id={appIcon(c.service)} name={c.service} size={i ? 13 : 16} /></span>}
+        </span>
+      ))}
+    </div>
+  );
+}
 
 function WatchingTile({ d }: { d: Watching }) {
   const top = d.top_channels[0];
@@ -3416,7 +3480,9 @@ function WatchingTile({ d }: { d: Watching }) {
     <>
       <TileNum value={d.videos} unit={word(d.videos, 'video')} id="home-videos" />
       {top && <div className="tile-sub">Most watched: {short(top.name)}</div>}
-      <MiniCols values={d.by_hour} from="12 am" to="11 pm" />
+      {d.top_channels.length > 0 ? (
+        <TileScreens shows={d.top_channels.slice(0, 4)} />
+      ) : <MiniCols values={d.by_hour} from="12 am" to="11 pm" />}
     </>
   );
 }
@@ -3431,6 +3497,8 @@ function WatchingView({ ctx }: { ctx: Ctx }) {
   const channels = y ? y.top_channels : data.top_channels;
   const binges = y ? y.binges ?? [] : data.binges;
   const again = y ? y.rewatched ?? [] : data.rewatched;
+  const late = y ? y.after_midnight ?? 0 : data.after_midnight;
+  const nights = data.nights ?? {};
   const inY = y ? ` in ${year}` : '';
   return (
     <div className="stagger" data-testid="explore-watching">
@@ -3444,33 +3512,38 @@ function WatchingView({ ctx }: { ctx: Ctx }) {
           {data.channels > 0 && <div className="hero-aside"><b><Num value={data.channels} id="wa-channels" /></b><span>{data.channels === 1 ? 'channel or show' : 'channels and shows'}</span></div>}
         </div>
       </section>
+      {data.from.YouTube > 0 && data.youtube_history === false && (
+        <p className="section-note" data-testid="watching-browser-only">YouTube here is from your browsing history, which keeps only recent visits and not the channel. Your Google export has all your YouTube history, with channels.</p>
+      )}
       <div className="explore-bar"><YearPicker years={years} value={year} onChange={setYear} all testId="watching-year" /></div>
       <BigStats items={[
         y && { label: `Watched in ${year}`, value: y.count, id: `wa-y-${year}`, sub: word(y.count, 'video') },
-        { label: `After midnight${inY}`, value: Math.round((y ? y.after_midnight ?? 0 : data.after_midnight) * 100), format: pct, id: `wa-night-${year}`, sub: '12 to 5 am' },
+        { label: `After midnight${inY}`, value: Math.round(late * 100), format: pct, id: `wa-night-${year}`, sub: '12 to 5 am' },
         binges[0] && { label: `Your longest night${inY}`, value: binges[0].count, id: `wa-binge-${year}`, sub: `videos, ${dayLabel(binges[0].date)}`, onClick: () => ctx.onRecord(binges[0].rowid) },
       ]} />
+      {channels.length > 0 && (
+        <Panel title={`Most watched${inY}`} note="Channels and shows: click one for its latest" testId="watching-channels">
+          <PosterWall channels={channels} onRecord={ctx.onRecord} />
+        </Panel>
+      )}
+      {binges.some((b) => b.videos?.length) && (
+        <Panel title={`Your longest stretches${inY}`} note="The days you watched the most, video by video, across the sky at that hour. Click one to open it" testId="watching-nights">
+          <LongNights binges={binges} onRecord={ctx.onRecord} />
+        </Panel>
+      )}
       <div className="two-col">
-        {channels.length > 0 && (
-          <Panel title={`Most watched${inY}`} note="Channels and shows: click one for its latest" testId="watching-channels">
-            <HBars rows={channels.slice(0, 10).map((c) => ({ key: c.name, label: c.name, value: c.count, onClick: () => ctx.onRecord(c.rowid) }))} unit="videos" />
-          </Panel>
-        )}
+        <Panel title="When you watch" note={`Videos by hour of the day${inY}. Point at an hour`} testId="watching-hours"><MediaClock hours={y?.by_hour ?? data.by_hour} unit="videos" night={late} testId="watching-clock" /></Panel>
         {again.length > 0 && (
-          <Panel title={`Watched again${inY}`} testId="watching-again">
-            {again.slice(0, 8).map((r, i) => <RankRow key={r.title} i={i} title={r.title} sub={[r.channel, r.service].filter(Boolean).join(' · ')} value={`${r.count}×`} onClick={() => ctx.onRecord(r.rowid)} />)}
+          <Panel title={`Watched again${inY}`} note="The same video more than once: one card for each time" testId="watching-again">
+            <Rewatches items={again} onRecord={ctx.onRecord} />
           </Panel>
         )}
       </div>
-      <div className="two-col">
-        <Panel title="When you watch" note={`Videos by hour of the day${inY}`}><HourColumns values={y?.by_hour ?? data.by_hour} unit="videos" /></Panel>
-        {binges.length > 1 && (
-          <Panel title={`Long nights${inY}`} note="The evenings you watched the most" testId="watching-nights">
-            {binges.map((b, i) => <RankRow key={b.date} i={i} title={dayLabel(b.date)} sub={b.channel ?? undefined} value={counted(b.count, 'video')} onClick={() => ctx.onRecord(b.rowid)} />)}
-          </Panel>
-        )}
-      </div>
-      <Panel title={y ? `Every month of ${year}` : 'Every month'}><MonthColumns months={data.months} unit="videos" year={y ? year : undefined} /></Panel>
+      {Object.keys(nights).length > 0 ? (
+        <Panel title={y ? `Every evening of ${year}` : 'Every evening'} note="A dot for each evening you watched, bigger for more (past midnight counts for the evening before). Click one to open its first video">
+          <NightCalendar nights={nights} years={y ? [year] : years} onRecord={ctx.onRecord} />
+        </Panel>
+      ) : <Panel title={y ? `Every month of ${year}` : 'Every month'}><MonthColumns months={data.months} unit="videos" year={y ? year : undefined} /></Panel>}
     </div>
   );
 }
@@ -3478,12 +3551,12 @@ function WatchingView({ ctx }: { ctx: Ctx }) {
 // ---------------------------------------------------------------- words and dates
 
 // A name for a line of text: contact names can be a paragraph long.
-const short = (name: string) => (name.length > 26 ? `${name.slice(0, 24).trimEnd()}…` : name);
-const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const monthYear = (ts: string) => new Date(ts).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
-const dayLabel = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+export const short = (name: string) => (name.length > 26 ? `${name.slice(0, 24).trimEnd()}…` : name);
+export const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+export const monthYear = (ts: string) => new Date(ts).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+export const dayLabel = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 export const monthLabel = (m: string) => new Date(`${m}-15T12:00:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
-function rangeLabel(a: string, b: string) {
+export function rangeLabel(a: string, b: string) {
   if (a === b) return dayLabel(a);
   const da = new Date(`${a}T12:00:00`), db = new Date(`${b}T12:00:00`);
   if (da.getFullYear() === db.getFullYear()) return `${da.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} to ${db.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`;
@@ -3743,7 +3816,7 @@ export function ProfileCard({ groups, onRecord }: { groups: Decided[]; onRecord:
   const rest = groups.filter((g) => g.group === 'other');
   const total = groups.reduce((n, g) => n + g.items.length, 0);
   return (
-    <section className="tk-card" data-testid="tk-card">
+    <section className="tk-card" data-testid="tk-card" data-services={services.join(',')}>
       <header><ServiceIcons services={services} size={22} /><b className="truncate">{name}</b></header>
       {facts.length > 0 && <Facts facts={facts} onRecord={onRecord} />}
       {filed.length > 0 && <Few title="Files you under" items={filed} onRecord={onRecord} />}
@@ -3888,6 +3961,12 @@ function TheyKnowView({ ctx }: { ctx: Ctx }) {
           </>
         )}
       </section>
+      {data.services.length > 0 && (
+        <>
+          <h3 className="section-title">What each one keeps</h3>
+          <Dossiers services={data.services} />
+        </>
+      )}
       {families.size > 0 && (
         <>
           <h3 className="section-title">The you they see</h3>
@@ -3896,8 +3975,8 @@ function TheyKnowView({ ctx }: { ctx: Ctx }) {
       )}
       {data.told.length > 0 && <ToldLanes told={data.told} onRecord={ctx.onRecord} />}
       {data.ads.top.length > 0 && (
-        <Panel title="The ads you saw most" note={Object.entries(data.ads.by_service).map(([s, n]) => `${count(n)} on ${s}`).join(', ')}>
-          <HBars rows={data.ads.top.slice(0, 8).map((a) => ({ key: a.name, label: a.name, value: a.count, onClick: () => ctx.onRecord(a.rowid) }))} unit="ads" />
+        <Panel title="The ads you saw" testId="tk-ads" note={`${Object.entries(data.ads.by_service).map(([s, n]) => `${count(n)} on ${s}`).join(', ')}. The more of a company's ads, the bigger its square.`}>
+          <AdWall brands={data.ads.brands ?? data.ads.top} months={data.ads.months} onRecord={ctx.onRecord} />
         </Panel>
       )}
       {data.advertiser_list.length > 0 && <AdvertiserList list={data.advertiser_list} onRecord={ctx.onRecord} />}

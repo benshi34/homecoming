@@ -1,4 +1,4 @@
-// Text Yourself's "which you": a row of pictures of you, one for now and one for each December 15 back, that works as a
+// Query a Past You's "which you": a row of pictures of you, one for now and one for each December 15 back, that works as a
 // slider. Drag along it (the pictures swell under the pointer and settle on the nearest), click one, or use the arrow
 // keys. A picture is a photo your named face is in from the months up to that day (yourself.py portraits); with none,
 // the year stands in. Under the pointer the pictures light up and lift, and a large one of the picture it's on glides

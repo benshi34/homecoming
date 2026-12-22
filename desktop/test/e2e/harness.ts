@@ -56,14 +56,16 @@ export interface Running {
 }
 
 // Tests start in the main window unless they ask for the Setup Assistant (assistant: true), on a library set up in
-// the past: both of its parts gone through, so the accounts count as they did (moreDone).
-export async function launch(env: Record<string, string>, opts: { assistant?: boolean } = {}): Promise<Running> {
-  if (!opts.assistant && env.UMP_USER_DATA) {
+// the past: both of its parts gone through, so the accounts count as they did (moreDone). The pages' start pages have
+// been gone past too (intro.tsx), in a state file a test wrote as well, unless it asks to see them (intros: true).
+export const INTROS = ['yourself', 'ask'];
+export async function launch(env: Record<string, string>, opts: { assistant?: boolean; intros?: boolean } = {}): Promise<Running> {
+  if (env.UMP_USER_DATA) {
     const f = path.join(env.UMP_USER_DATA, 'state.json');
-    if (!fs.existsSync(f)) {
-      fs.mkdirSync(env.UMP_USER_DATA, { recursive: true });
-      fs.writeFileSync(f, JSON.stringify({ version: 1, onboarding: { done: true, moreDone: true } }));
-    }
+    fs.mkdirSync(env.UMP_USER_DATA, { recursive: true });
+    const st = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : { version: 1, ...(opts.assistant ? {} : { onboarding: { done: true, moreDone: true } }) };
+    if (!opts.intros && !st.settings?.introsSeen) st.settings = { ...st.settings, introsSeen: INTROS };
+    fs.writeFileSync(f, JSON.stringify(st));
   }
   const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('UMP_') && k !== 'CORPUS_DIR' && k !== 'ELECTRON_RUN_AS_NODE')) as Record<string, string>;
   const app = await electron.launch({
@@ -124,6 +126,21 @@ export async function confirmClaudeSheet(page: Page) {
   const sheet = page.locator('[data-testid=ask-retention]');
   await sheet.locator('input[type=checkbox]').check();
   await sheet.locator('button[data-action=confirm-retention]').click();
+}
+
+// The controls a real click can't reach: inside a window-drag area (a toolbar) with nothing between them and it marked
+// no-drag, a click there moves the window instead. The test's own clicks don't go through the drag area, so they work
+// anyway: ask this to catch it. Each is named by its text, label or test id.
+export function undraggable(page: Page): Promise<string[]> {
+  return page.evaluate(() => [...document.querySelectorAll('.drag button, .drag input, .drag select, .drag a, .drag [role=slider]')]
+    .filter((el) => (el as HTMLElement).offsetParent !== null)
+    .filter((el) => {
+      for (let e: Element | null = el; e && !e.classList.contains('drag'); e = e.parentElement) {
+        if (getComputedStyle(e).getPropertyValue('-webkit-app-region') === 'no-drag') return false;
+      }
+      return getComputedStyle(el).getPropertyValue('-webkit-app-region') !== 'no-drag';
+    })
+    .map((el) => (el as HTMLElement).innerText.trim() || el.getAttribute('aria-label') || el.getAttribute('data-testid') || el.getAttribute('data-action') || el.tagName));
 }
 
 export async function shot(page: Page, name: string) {

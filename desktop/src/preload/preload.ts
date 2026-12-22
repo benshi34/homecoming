@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('api', {
   exploreStatus: () => ipcRenderer.invoke('explore-status'),
   exploreFirst: (key: string) => ipcRenderer.invoke('explore-first', key),
   libraryExport: (op: string, parts?: string[]) => ipcRenderer.invoke('library-export', { op, parts }),
+  shareImage: (op: unknown) => ipcRenderer.invoke('share-image', op),
   whatsNew: (op: 'get' | 'seen') => ipcRenderer.invoke('whats-new', op),
   update: (op: 'check' | 'start' | 'clear') => ipcRenderer.invoke('update', op),
   // How far an Explore artifact has got while it's built (main explore.ts).
@@ -46,7 +47,7 @@ contextBridge.exposeInMainWorld('api', {
     });
     return () => hs.forEach(([ch, h]) => ipcRenderer.removeListener(ch, h));
   },
-  // Text Yourself: a reply as it's made ("yourself-event") and when it's done ("yourself-done").
+  // Query a Past You: a reply as it's made ("yourself-event") and when it's done ("yourself-done").
   onYourself: (cb: (channel: string, payload: unknown) => void) => {
     const hs = ['yourself-event', 'yourself-done'].map((ch) => {
       const h = (_e: unknown, p: unknown) => cb(ch, p);

@@ -1,7 +1,7 @@
 // The main window, laid out like Mail or Notes: a vibrant sidebar of sections (with counts), the sources in
 // the chosen section, and the selected source on the right. Overview holds the progress timeline.
 
-import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { ago, count } from '../shared/format.ts';
 import { offersMore, partOf, type Phase, progress, readyIn, wayTag } from '../shared/progress.ts';
 import { requestPlan } from '../shared/request_all.ts';
@@ -11,6 +11,7 @@ import { AiPage, AskAiGate } from './ai.tsx';
 import { api } from './api.ts';
 import { Glyph, SourceIcon } from './icons.tsx';
 import { AskPage } from './ask.tsx';
+import { ASK_INTRO, AskIntroDemo, introSeen, IntroPage, markIntroSeen, YOURSELF_INTRO, YourselfDemo } from './intro.tsx';
 import { YourselfPage } from './yourself.tsx';
 import { ExplorePage, exploreHome, exploreOpen, Num } from './explore.tsx';
 import { Hub, type HubFilter } from './hub.tsx';
@@ -35,6 +36,7 @@ export function MainWindow({ snap, onAssistant, onMore, onExport, onWhatsNew, on
   adding: boolean; setAdding: (v: boolean) => void; focus?: { id: string; n: number } | null;
 }) {
   const [selected, setSelected] = useState<Partial<Record<Nav, string>>>({});
+  const [, setIntroPast] = useState(0); // a start page gone past (intro.tsx): drawn again, at once, even with no settings kept
   const all = snap.sources;
   const groups = useMemo(() => listFor(nav, all), [nav, all]);
   const rows = groups.flatMap((g) => g.rows);
@@ -146,13 +148,13 @@ export function MainWindow({ snap, onAssistant, onMore, onExport, onWhatsNew, on
   };
 
   return (
-    <div className={`window ${nav === 'overview' || nav === 'found' || nav === 'hub' || nav === 'explore' || nav === 'ai' || nav === 'yoursetup' || nav === 'general' || ((nav === 'ask' || nav === 'yourself') && snap.settings.aiOn !== true) ? 'wide' : ''}`}>
+    <div className={`window ${nav === 'overview' || nav === 'found' || nav === 'hub' || nav === 'explore' || nav === 'ai' || nav === 'yoursetup' || nav === 'general' || nav === 'yourself' || (nav === 'ask' && snap.settings.aiOn !== true) ? 'wide' : ''}`}>
       <nav className="sidebar drag" data-testid="sidebar">
         <div className="no-drag">
           <SideItem id="overview" label="Overview" glyph="gauge" nav={nav} onClick={() => go('overview')} />
           <SideItem id="ask" label="Ask" glyph="bubble" nav={nav} onClick={() => go('ask')} />
           {/* The other way to use an AI on your library: it answers as you, in one of your chats. */}
-          <SideItem id="yourself" label="Text Yourself" glyph="bubbles" nav={nav} onClick={() => go('yourself')} />
+          <SideItem id="yourself" label="Query a Past You" glyph="bubbles" nav={nav} onClick={() => go('yourself')} />
           {/* On Explore already: back to its home page, as a tab bar does. */}
           <SideItem id="explore" label="Explore" glyph="compass" nav={nav} onClick={() => (nav === 'explore' ? exploreHome() : go('explore'))} />
           <div className="sidebar-section">Sources</div>
@@ -181,6 +183,16 @@ export function MainWindow({ snap, onAssistant, onMore, onExport, onWhatsNew, on
           <Toolbar title="Overview" onAssistant={signpost} snap={snap} />
           <div className="scroll"><Overview snap={snap} onJump={jump} onAssistant={onAssistant} onMore={onMore} /></div>
         </div>
+      ) : (nav === 'ask' || nav === 'yourself') && snap.settings.aiOn !== true && !introSeen(snap, nav) ? (
+        // The first time, what the page is for comes before agreeing to AI (with AI on, the page shows it itself).
+        <div className="column" key={`intro-${nav}`}>
+          <Toolbar title={nav === 'ask' ? 'Ask' : 'Query a Past You'} onAssistant={signpost} snap={snap} />
+          <IntroPage {...(nav === 'ask' ? ASK_INTRO : YOURSELF_INTRO)} demo={nav === 'ask' ? <AskIntroDemo /> : <YourselfDemo />}
+            onContinue={() => animate(() => {
+              markIntroSeen(snap, nav);
+              setIntroPast((n) => n + 1);
+            }, 'forward')} />
+        </div>
       ) : nav === 'ask' && snap.settings.aiOn !== true ? (
         <div className="column grouped">
           <Toolbar title="Ask" onAssistant={signpost} snap={snap} />
@@ -190,8 +202,8 @@ export function MainWindow({ snap, onAssistant, onMore, onExport, onWhatsNew, on
         <AskPage snap={snap} toolbar={<ToolbarButtons onAssistant={signpost} />} onExplore={() => go('explore')} />
       ) : nav === 'yourself' && snap.settings.aiOn !== true ? (
         <div className="column grouped">
-          <Toolbar title="Text Yourself" onAssistant={signpost} snap={snap} />
-          <div className="scroll"><AskAiGate snap={snap} onSettings={() => go('ai')} why="Text Yourself uses an AI agent to answer as you, from your chats and your library." /></div>
+          <Toolbar title="Query a Past You" onAssistant={signpost} snap={snap} />
+          <div className="scroll"><AskAiGate snap={snap} onSettings={() => go('ai')} why="Query a Past You uses an AI agent to answer as you, from your chats and your library." /></div>
         </div>
       ) : nav === 'yourself' ? (
         <YourselfPage snap={snap} toolbar={<ToolbarButtons onAssistant={signpost} />} onPhotos={() => jump('photos')} onSetup={() => go('yoursetup')} onAi={() => go('ai')} />
@@ -224,7 +236,8 @@ export function MainWindow({ snap, onAssistant, onMore, onExport, onWhatsNew, on
             <div className="toolbar drag">
               <div>
                 <h1>{nav === 'setup' ? 'Setup Checks' : NAV.find((n) => n.id === nav)!.label}</h1>
-                <div className="sub" data-testid="list-summary">{listSummary(nav, groups)}</div>
+                {/* Wrapping only between its parts, so "8 optional" stays together. */}
+                <div className="sub" data-testid="list-summary">{listSummary(nav, groups).split(' · ').map((part, i) => <Fragment key={i}>{i > 0 && ' · '}<span className="sub-part">{part}</span></Fragment>)}</div>
               </div>
             </div>
             <div className="scroll" style={vt('list')}>

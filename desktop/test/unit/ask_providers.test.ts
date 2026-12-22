@@ -366,7 +366,7 @@ test('making sense of a download: text in, text out, with the agent and sign-in 
     e.message === 'Codex\'s sign-in has expired. Sign In opens ChatGPT\'s sign-in in your browser, to sign in again.' && /401/.test(e.detail ?? ''));
 });
 
-test('Text Yourself\'s rounds: to Claude Code a text block apiece, the same text; to Codex the text whole', async () => {
+test('Query a Past You\'s rounds: to Claude Code a text block apiece, the same text; to Codex the text whole', async () => {
   const parts = ['THEM:\nare you free friday\nNow: 2026-11-18 12:00\n\nADA LOVELACE:', '\nFIND: Tasca\n\nTHEM:\n~ ts=2026-03-01 | text=Tasca at 7:30\nNow: 2026-11-18 12:01\n\nADA LOVELACE:'];
   const text = parts.join('');
   settings.provider = 'claude-code';
@@ -390,7 +390,7 @@ test('Text Yourself\'s rounds: to Claude Code a text block apiece, the same text
   assert.equal(codexLog().prompt, text);
 });
 
-test('Text Yourself names its own AI (your model, Codex): it runs there, with its instructions, whichever AI does the rest', async () => {
+test('Query a Past You names its own AI (your model, Codex): it runs there, with its instructions, whichever AI does the rest', async () => {
   settings.provider = 'claude-code';
   for (const f of ['claude.json', 'codex.json']) fs.rmSync(path.join(root, f), { force: true });
   plan('codex-plan.json', { answer: 'see you then', notes: false, steps: [] });

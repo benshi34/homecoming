@@ -44,7 +44,7 @@ interface Run {
   // Text in, text out as someone else: these instructions in place of the agent's own, and nothing it can run (Text
   // Yourself: the model answers as you, so "you are a coding agent" can't be what it's told first).
   system?: string;
-  // The question in parts that join to it (Text Yourself: cut where each round of lookups began). Claude Code sends them as
+  // The question in parts that join to it (Query a Past You: cut where each round of lookups began). Claude Code sends them as
   // one block apiece, so the API's prompt cache has the earlier rounds; the text is the same. Every other agent, whole.
   parts?: string[];
 }
@@ -393,7 +393,7 @@ export class Ask {
   // download. Errors come back in plain words (Error.message), with the agent's own under detail.
   // opts.system: instructions of its own, in place of the agent's (see Run.system). opts.signal: stops it. opts.parts:
   // the prompt in parts (see Run.parts).
-  // provider: another than the one picked (Text Yourself's, your model), signed in as set up for it.
+  // provider: another than the one picked (Query a Past You's: your model), signed in as set up for it.
   async complete(prompt: string, timeoutMs = 300_000, opts: { system?: string; signal?: AbortSignal; parts?: string[]; provider?: AskProvider } = {}): Promise<string> {
     const picked = this.host.settings();
     const s = opts.provider ? { ...picked, provider: opts.provider } : picked;

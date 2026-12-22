@@ -24,10 +24,10 @@ test('setup suggests the signed-in provider, keeps alternatives available, and s
     assert.equal((await snap(p)).ask.settings.provider, 'claude-code', 'preview only');
     assert.notEqual((await snap(p)).settings.aiOn, true, 'discovery is not consent');
     await shot(p, 'onboarding-ai-suggested');
-    await p.locator('[data-action=ai-advanced]').click();
+    await p.locator('[data-testid=ai-more]').click();
     assert.equal(await p.locator('[data-testid^=ai-provider-]').count(), 5);
     await p.locator('[data-testid=ai-provider-claude-code]').click();
-    await p.locator('[data-action=ai-advanced]').click();
+    await p.locator('[data-testid=ai-more]').click();
     await until(p, 'explicit provider saved', (s) => !!s.ask.settings.providerChosen);
     await run.close();
     run = await launch(env, { assistant: true });
@@ -35,9 +35,9 @@ test('setup suggests the signed-in provider, keeps alternatives available, and s
     await p.locator('[data-testid=ai-provider-claude-code]').waitFor();
     await p.evaluate(() => (window as any).api.ask({ op: 'check' }));
     assert.equal(await p.locator('[data-testid=ai-provider-claude-code]').count(), 1, 'relaunch and refresh preserve an explicit choice');
-    await p.locator('[data-action=ai-advanced]').click();
+    await p.locator('[data-testid=ai-more]').click();
     await p.locator('[data-testid=ai-provider-codex]').click();
-    await p.locator('[data-action=ai-advanced]').click();
+    await p.locator('[data-testid=ai-more]').click();
     await p.locator('[data-action=assistant-continue]').click();
     await p.locator('[data-testid=assistant][data-step=done]').waitFor();
     const s = await snap(p);

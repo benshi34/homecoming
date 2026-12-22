@@ -21,10 +21,11 @@ import type { Snapshot } from '../shared/types.ts';
 import { api, type AskRecord } from './api.ts';
 import { EmbedBlock, EmbedOpenContext } from './embeds.tsx';
 import { Cite, CitedSheet, CiteContext, EventDetails } from './cited.tsx';
-import { type ExploreAt, isCalendarEvent, kindName, recordTitle } from '../shared/explore.ts';
+import { type ExploreAt, type ExploreMedia, isCalendarEvent, isError, placeOf, recordKind, recordTitle } from '../shared/explore.ts';
 import { ConversationSheet, type ExploreLink, exploreOpenAt, exploreShow } from './explore.tsx';
 import { Glyph } from './icons.tsx';
-import { Banner, Button, GroupRow, Sheet, Spinner, useReadOnly } from './ui.tsx';
+import { ASK_INTRO, AskIntroDemo, introSeen, IntroPage, markIntroSeen } from './intro.tsx';
+import { animate, Banner, Button, GroupRow, Sheet, Spinner, useReadOnly } from './ui.tsx';
 
 const EXAMPLES = [
   'Who have I texted the most this year?',
@@ -60,6 +61,22 @@ export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar:
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [deleting, setDeleting] = useState<string | null>(null);
+  // What Ask is for, with a demo (intro.tsx): in place of a new conversation, the first time; again from its See How Ask Works.
+  const [intro, setIntro] = useState(() => !introSeen(snap, 'ask'));
+  const introShown = intro && !sel;
+  // The back button: the start page from any conversation, and Continue brings you back to the one you were in.
+  const [before, setBefore] = useState<string | null>(null);
+  const toIntro = () => animate(() => {
+    setBefore(sel);
+    if (sel) open(null);
+    setIntro(true);
+  }, 'back');
+  const pastIntro = () => animate(() => {
+    markIntroSeen(snap, 'ask');
+    setIntro(false);
+    if (before) open(before);
+    setBefore(null);
+  }, 'forward');
   const selRef = useRef(sel);
   selRef.current = sel;
   const s = snap.ask.settings;
@@ -157,7 +174,8 @@ export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar:
 
   return (
     <>
-      <div className="column" data-testid="ask-list">
+      {/* The start page has the whole page: the conversations come with Continue. */}
+      {!introShown && <div className="column" data-testid="ask-list">
         <div className="toolbar drag">
           <div>
             <h1>Ask</h1>
@@ -181,30 +199,33 @@ export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar:
             ))}
           </div>
         </div>
-      </div>
-      <div className="column" data-testid="ask">
-        <div className="toolbar drag lined">
-          <button className={`provider-btn no-drag ${need ? 'needs' : ''}`} onClick={() => setSheet('provider')} data-testid="ask-provider"
+      </div>}
+      <div className={`column ${introShown ? 'ask-alone' : ''}`} data-testid="ask">
+        <div className={`toolbar drag ${introShown ? '' : 'lined'}`}>
+          {!introShown && <button className="icon-btn no-drag ask-intro-back" onClick={toIntro} title="Back to the Introduction" aria-label="Back to the Introduction" data-testid="ask-intro-back"><Glyph name="chevronLeft" size={16} strokeWidth={2.2} /></button>}
+          {introShown ? <h1>Ask</h1> : <button className={`provider-btn no-drag ${need ? 'needs' : ''}`} onClick={() => setSheet('provider')} data-testid="ask-provider"
             title={need ? needText(need) : 'Your assistant'}>
             <Glyph name={PROVIDER[s.provider].cloud ? 'globe' : 'laptop'} size={14} />
             {PROVIDER[s.provider].name}
             <span className="sub">{[PROVIDER[s.provider].short, ...(s.provider === 'codex' && !s.models.codex ? [] : [modelLabel(s.models[s.provider] || PROVIDER[s.provider].models[0])])].join(' · ')}</span>
             {need && <span className="provider-warn" data-testid="ask-provider-needs"><Glyph name="warning" size={13} /></span>}
             <Glyph name="chevronDown" size={10} strokeWidth={2.4} />
-          </button>
+          </button>}
           <div className="spacer" />
           {sel && <button className="icon-btn no-drag" onClick={() => setDeleting(sel)} title="Delete Conversation" aria-label="Delete Conversation" data-testid="ask-delete"><Glyph name="trash" size={16} /></button>}
           {toolbar}
         </div>
-        <CiteContext.Provider value={setCited}>
-          <EmbedOpenContext.Provider value={showInExplore ?? null}>
-            <Chat conv={conv} running={running} onRecord={setRecord} onConversation={setConversation} onExample={(q) => void send(q)} onRetry={retry}
-              onSettings={() => setSheet('provider')} />
-          </EmbedOpenContext.Provider>
-        </CiteContext.Provider>
+        {introShown ? <IntroPage {...ASK_INTRO} demo={<AskIntroDemo />} onContinue={pastIntro} /> : (
+          <CiteContext.Provider value={setCited}>
+            <EmbedOpenContext.Provider value={showInExplore ?? null}>
+              <Chat conv={conv} running={running} onRecord={setRecord} onConversation={setConversation} onExample={(q) => void send(q)} onRetry={retry}
+                onSettings={() => setSheet('provider')} onIntro={toIntro} />
+            </EmbedOpenContext.Provider>
+          </CiteContext.Provider>
+        )}
         {error && <div className="ask-error"><Banner kind="error">{error}</Banner></div>}
-        <Composer text={draft} setText={setDraft} running={running} onSend={(q) => send(q)} onStop={() => sel && void api.ask({ op: 'stop', id: sel })} snap={snap}
-          need={need} onRetention={() => setSheet({ retention: s.provider })} onChoose={() => setSheet('provider')} />
+        {!introShown && <Composer text={draft} setText={setDraft} running={running} onSend={(q) => send(q)} onStop={() => sel && void api.ask({ op: 'stop', id: sel })} snap={snap}
+          need={need} onRetention={() => setSheet({ retention: s.provider })} onChoose={() => setSheet('provider')} />}
       </div>
       {sheet === 'provider' && <ProviderSheet snap={snap} onClose={() => setSheet(null)} onRetention={(p) => setSheet({ retention: p, back: 'provider' })} />}
       {sheet && typeof sheet === 'object' && RETENTION[sheet.retention] && (
@@ -229,9 +250,10 @@ export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar:
 
 // ---------------------------------------------------------------- the conversation
 
-function Chat({ conv, running, onRecord, onConversation, onExample, onRetry, onSettings }: {
+// onIntro: Ask's start page again (intro.tsx), from a new conversation.
+function Chat({ conv, running, onRecord, onConversation, onExample, onRetry, onSettings, onIntro }: {
   conv: AskConversation | null; running: boolean; onRecord: (n: number) => void; onConversation: (n: number) => void; onExample: (q: string) => void;
-  onRetry?: () => void; onSettings: () => void;
+  onRetry?: () => void; onSettings: () => void; onIntro: () => void;
 }) {
   const end = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -258,6 +280,7 @@ function Chat({ conv, running, onRecord, onConversation, onExample, onRetry, onS
           <div className="ask-examples">
             {EXAMPLES.map((q) => <button key={q} className="example no-drag" onClick={() => onExample(q)}>{q}</button>)}
           </div>
+          <button className="link ask-intro-again no-drag" onClick={onIntro} data-action="ask-intro-again"><Glyph name="play" size={9} />See How Ask Works</button>
         </div>
       </div>
     );
@@ -276,8 +299,9 @@ function Chat({ conv, running, onRecord, onConversation, onExample, onRetry, onS
 }
 
 // onRetry: the last question failed or was stopped, and can be asked again. onSettings: opens who does the work.
-export function Turn({ turn, live, onRecord, onConversation, onRetry, onSettings }: {
-  turn: AskTurn; live: boolean; onRecord: (n: number) => void; onConversation?: (n: number) => void; onRetry?: () => void; onSettings?: () => void;
+// meta: false leaves out the line under the answer (who answered, how long): the demos (welcome.tsx) have no one answering.
+export function Turn({ turn, live, onRecord, onConversation, onRetry, onSettings, meta = true }: {
+  turn: AskTurn; live: boolean; onRecord: (n: number) => void; onConversation?: (n: number) => void; onRetry?: () => void; onSettings?: () => void; meta?: boolean;
 }) {
   const failed = !!turn.error;
   // A failed turn has no answer: what the agent said on its way out was the error, shown below in plain words.
@@ -300,7 +324,7 @@ export function Turn({ turn, live, onRecord, onConversation, onRetry, onSettings
         {turn.stopped && !failed && (
           <div className="notice">Stopped.{onRetry && <> <button className="link" onClick={onRetry} data-action="ask-retry">Try Again</button></>}</div>
         )}
-        {!live && (
+        {!live && meta && (
           <div className="turn-meta">
             {PROVIDER[turn.provider] ? `${PROVIDER[turn.provider].name} (${PROVIDER[turn.provider].short})` : turn.provider}{turn.model && turn.model !== 'default' ? ` · ${modelLabel(turn.model)}` : ''}
             {secs !== null ? ` · ${lasted(secs)}` : ''}
@@ -471,7 +495,7 @@ function Composer({ text, setText, running, onSend, onStop, snap, need, onRetent
 
 // Under the composer (and in the agent sheet): whether the provider's data settings are checked, or that nothing
 // leaves this Mac.
-// provider: another than the one picked (Text Yourself's: your model).
+// provider: another than the one picked (Query a Past You's: your model).
 export function PrivacyLine({ snap, onOpen, testId, provider }: { snap: Snapshot; onOpen: () => void; testId?: string; provider?: AskProvider }) {
   const s = snap.ask.settings;
   const p = provider ?? s.provider;
@@ -662,9 +686,12 @@ export function AgentChoices({ snap, testPrefix, compact, onChoose }: {
           </Fragment>
         );
       })}
-      {compact && <div className="actions"><Button kind="plain" onClick={() => setAdvanced(!advanced)} testAction="ai-advanced">
-        {advanced ? 'Hide advanced settings' : 'Advanced settings…'}
-      </Button></div>}
+      {compact && (
+        // The other AIs, and the model the one picked runs: a row like the rest, that opens in place and folds back.
+        <GroupRow title={advanced ? 'Fewer choices' : 'More choices'} chevron={false} onClick={() => setAdvanced(!advanced)} testId="ai-more"
+          subtitle={advanced ? `Back to just ${PROVIDER[s.provider].name} · ${PROVIDER[s.provider].auth}` : 'Claude Code, an API key or a model on this Mac, and which model it uses'}
+          trailing={<Glyph name={advanced ? 'chevronDown' : 'chevronRight'} size={12} strokeWidth={2.2} className="grow-chevron" />} />
+      )}
     </>
   );
 }
@@ -948,18 +975,42 @@ function sourceLabel(source: string): string {
   return `${words[0]?.toUpperCase() ?? ''}${words.slice(1)}${source.startsWith('phone_') ? ' (iPhone)' : ''}`;
 }
 
-// A record by itself, in plain words: what it is, where it's from, when, who; a photo (or a message's picture) shows
-// the picture, and a calendar event is laid out as Calendar lays one out (cited.tsx).
+// A record by itself, in plain words: what it is, where it's from, when, who; a calendar event is laid out as Calendar
+// lays one out (cited.tsx). A photo or video is shown as Photos shows one: the picture big, where and when under it,
+// and the rest behind (i) (MediaView); a message's picture shows above its words. A video plays when its file is on
+// this Mac (main's hc-media: protocol; with "Optimize Mac Storage" most are only in iCloud, and show their picture), a
+// Live Photo moves while the pointer is on its LIVE mark, and one in Photos opens there.
+// Put over the whole window, not inside the sheet it's opened from (whose animation would hold it to that sheet's size).
 export function RecordSheet({ rowid, onClose }: { rowid: number; onClose: () => void }) {
-  return <Sheet onClose={onClose} testId="ask-record" width={560}><RecordDetails rowid={rowid} onDone={onClose} /></Sheet>;
+  return createPortal(<Sheet onClose={onClose} testId="ask-record" width={560}><RecordDetails rowid={rowid} onDone={onClose} /></Sheet>, document.body);
 }
 
 // A sheet's content: the record, and Done.
 export function RecordDetails({ rowid, onDone }: { rowid: number; onDone: () => void }) {
   const [r, setR] = useState<AskRecord | null | undefined>(undefined);
   const [pic, setPic] = useState<string | null | undefined>(undefined); // undefined: on its way; null: no picture
+  const [info, setInfo] = useState(false); // a photo's or video's details, shown with (i)
   useEffect(() => void api.ask({ op: 'record', rowid }).then(setR), [rowid]);
   const picture = !!r && (r.kind === 'photo' || r.kind === 'video' || r.files.some((f) => /\.(heic|heif|jpe?g|png|gif|webp|tiff?)$/i.test(f)));
+  const movie = !!r && r.files.some((f) => /\.(mov|mp4|m4v)$/i.test(f));
+  const [media, setMedia] = useState<ExploreMedia | null>(null);
+  const [photosSaid, setPhotosSaid] = useState<string | null>(null); // why Photos couldn't show it
+  useEffect(() => {
+    setMedia(null);
+    setPhotosSaid(null);
+    setInfo(false);
+    if (!picture && !movie) return;
+    let live = true;
+    void api.explore<ExploreMedia>('media', [String(rowid)]).then((m) => live && setMedia(m && !isError(m) ? m : null));
+    return () => {
+      live = false;
+    };
+  }, [rowid, picture, movie]);
+  const playable = !!media?.video && !!media.file;
+  const openInPhotos = () => {
+    setPhotosSaid(null);
+    void api.explore<{ ok: true } | { error: string }>('open-in-photos', [String(rowid)]).then((x) => setPhotosSaid(isError(x) ? x.error : null));
+  };
   useEffect(() => {
     if (!picture) return;
     let live = true;
@@ -972,9 +1023,30 @@ export function RecordDetails({ rowid, onDone }: { rowid: number; onDone: () => 
   const wholeDay = !!r && (r.kind === 'health_day' || r.meta?.all_day === true);
   const when = (ts?: string | null) => (!ts ? null : wholeDay ? new Date(`${ts.slice(0, 10)}T12:00:00`).toLocaleDateString(undefined, { dateStyle: 'medium' })
     : new Date(ts).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }));
-  const what = r ? kindName(r.kind, r.source) : '';
+  const what = r ? recordKind(r) : '';
   const group = !!r && (r.meta?.group === true || String(r.participants ?? '').split(',').length > 2);
   const withWhom = !!r && !group && ['message', 'call', 'reaction'].includes(r.kind);
+  const away = media?.video && !playable
+    ? <p className="record-note" data-testid="record-video-away">{media.photos_id ? 'This video is in iCloud, not on this Mac. Photos can play it.' : 'This video isn\'t on this Mac.'}</p> : null;
+  // The picture, or the video to play: big for a photo or video, above the words for a message's.
+  const shown = playable
+    ? <div className="record-photo record-video" data-testid="record-video"><video src={`hc-media://video/${rowid}`} poster={pic || undefined} controls preload="metadata" /></div>
+    : media?.live && media.file ? <LivePhoto rowid={rowid} pic={pic} />
+      : picture && pic !== null && <div className="record-photo" data-testid="record-photo">{pic ? <img src={pic} alt="" draggable={false} /> : <Spinner />}</div>;
+  const details = r && (
+    <>
+      <div className="group-box" style={{ marginTop: 8 }}>
+        <div className="kv"><span>What</span><span>{what}</span></div>
+        <div className="kv"><span>From</span><span>{sourceLabel(r.source)}</span></div>
+        {r.ts && <div className="kv"><span>When</span><span>{when(r.ts)}{r.ts_end && !wholeDay ? ` to ${when(r.ts_end)}` : ''}</span></div>}
+        {(r.author || Number(r.is_me) === 1) && <div className="kv"><span>By</span><span className="selectable">{Number(r.is_me) === 1 ? 'You' : r.author}</span></div>}
+        {r.thread_name && <div className="kv"><span>{withWhom ? 'With' : 'In'}</span><span className="selectable">{r.thread_name}</span></div>}
+        {r.url && <div className="kv"><span>Address</span><span className="selectable" style={{ overflowWrap: 'anywhere' }}>{r.url}</span></div>}
+      </div>
+      {r.text && <pre className="record-text selectable">{r.text}</pre>}
+      {r.files.length > 0 && <div className="group-footer">Files: {r.files.map((f) => f.split('/').pop()).join(', ')}</div>}
+    </>
+  );
   return (
     <>
       {r === undefined ? <div className="empty"><Spinner /></div> : r === null ? <p>This record isn't in your data any more.</p> : isCalendarEvent(r) ? (
@@ -982,24 +1054,74 @@ export function RecordDetails({ rowid, onDone }: { rowid: number; onDone: () => 
           <h2 className="event-title">{r.title || 'Event'}</h2>
           <EventDetails r={r} from={sourceLabel(r.source)} />
         </>
+      ) : r.kind === 'photo' || r.kind === 'video' ? (
+        <MediaView r={r} shown={shown} away={away} info={info} onInfo={() => setInfo(!info)} details={details} />
       ) : (
         <>
-          {picture && pic !== null && <div className="record-photo" data-testid="record-photo">{pic ? <img src={pic} alt="" draggable={false} /> : <Spinner />}</div>}
+          {shown}
+          {away}
           <h2>{recordTitle(r) ?? (r.thread_name ? `${what} ${withWhom ? 'with' : 'in'} ${r.thread_name}` : `${what} from ${sourceLabel(r.source)}`)}</h2>
-          <div className="group-box" style={{ marginTop: 8 }}>
-            <div className="kv"><span>What</span><span>{what}</span></div>
-            <div className="kv"><span>From</span><span>{sourceLabel(r.source)}</span></div>
-            {r.ts && <div className="kv"><span>When</span><span>{when(r.ts)}{r.ts_end && !wholeDay ? ` to ${when(r.ts_end)}` : ''}</span></div>}
-            {(r.author || Number(r.is_me) === 1) && <div className="kv"><span>By</span><span className="selectable">{Number(r.is_me) === 1 ? 'You' : r.author}</span></div>}
-            {r.thread_name && <div className="kv"><span>{withWhom ? 'With' : 'In'}</span><span className="selectable">{r.thread_name}</span></div>}
-            {r.url && <div className="kv"><span>Address</span><span className="selectable" style={{ overflowWrap: 'anywhere' }}>{r.url}</span></div>}
-          </div>
-          {r.text && <pre className="record-text selectable">{r.text}</pre>}
-          {r.files.length > 0 && <div className="group-footer">Files: {r.files.map((f) => f.split('/').pop()).join(', ')}</div>}
+          {details}
         </>
       )}
-      <div className="sheet-actions"><Button kind="primary" onClick={onDone}>Done</Button></div>
+      {photosSaid && <p className="record-note error" data-testid="photos-said">Photos couldn't show it: {photosSaid}</p>}
+      <div className="sheet-actions">
+        {media?.photos_id && <Button onClick={openInPhotos} testAction="open-in-photos" title={`Show this ${media.video ? 'video' : 'photo'} in Photos`}><Glyph name="photo" size={13} />Open in Photos</Button>}
+        <Button kind="primary" onClick={onDone}>Done</Button>
+      </div>
     </>
+  );
+}
+
+// A photo or video as Photos shows one: the picture, then where it was taken and when (and who it's from, when it
+// was shared with you), the way Photos titles one; what else there is (where it's from, its file) behind (i).
+function MediaView({ r, shown, away, info, onInfo, details }: { r: AskRecord; shown: ReactNode; away: ReactNode; info: boolean; onInfo: () => void; details: ReactNode }) {
+  const place = placeOf(r);
+  const at = r.ts ? new Date(r.ts) : null;
+  const day = at?.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  const time = at?.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const from = Number(r.is_me) === 1 || !r.author ? null : `From ${r.author}`;
+  const title = place ? (place.spot ? `${place.spot}, ${place.city}` : place.city) : day ?? recordKind(r);
+  const sub = [place ? day : null, time, from].filter(Boolean).join(' · ');
+  return (
+    <div className="media-view" data-testid="record-media">
+      {shown}
+      {away}
+      <div className="media-caption">
+        <div className="media-words">
+          <h2 data-testid="record-media-title">{title}</h2>
+          {sub && <div className="media-sub">{sub}</div>}
+        </div>
+        <button className={`icon-btn media-info ${info ? 'on' : ''}`} onClick={onInfo} aria-pressed={info} title={info ? 'Hide Info' : 'Info'} aria-label="Info" data-action="record-info">
+          <Glyph name="info" size={17} />
+        </button>
+      </div>
+      {info && <div className="media-details" data-testid="record-info">{details}</div>}
+    </div>
+  );
+}
+
+// A Live Photo: its still, and its moving part (on this Mac) playing over it, muted, while the pointer is on the LIVE
+// mark, as Photos plays one; a click on the photo plays it once.
+function LivePhoto({ rowid, pic }: { rowid: number; pic: string | null | undefined }) {
+  const v = useRef<HTMLVideoElement>(null);
+  const [moving, setMoving] = useState(false);
+  const play = () => {
+    const el = v.current;
+    if (!el) return;
+    el.currentTime = 0;
+    void el.play().then(() => setMoving(true), () => undefined);
+  };
+  const stop = () => {
+    v.current?.pause();
+    setMoving(false);
+  };
+  return (
+    <div className={`record-photo live-photo ${moving ? 'moving' : ''}`} onClick={play} data-testid="record-live">
+      {pic ? <img src={pic} alt="" draggable={false} /> : <Spinner />}
+      <video ref={v} src={`hc-media://video/${rowid}`} muted playsInline preload="auto" onEnded={stop} aria-hidden />
+      <span className="live-badge" onMouseEnter={play} onMouseLeave={stop} data-testid="record-live-badge"><Glyph name="live" size={13} strokeWidth={1.6} />LIVE</span>
+    </div>
   );
 }
 

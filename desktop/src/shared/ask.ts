@@ -26,7 +26,7 @@ export const PROVIDERS: ProviderInfo[] = [
   { id: 'local', harness: 'codex', name: 'Codex harness', auth: 'A model on this Mac', short: 'local model', cloud: false, models: ['default'] },
 ];
 export const PROVIDER = Object.fromEntries(PROVIDERS.map((p) => [p.id, p])) as Record<AskProvider, ProviderInfo>;
-// Your model, the model of you that replies in Text Yourself: for now always Codex with your ChatGPT account, whichever
+// Your model, the model of you that replies in Query a Past You: for now always Codex with your ChatGPT account, whichever
 // AI does the rest of the work (your assistant, picked in AI Settings).
 export const YOUR_MODEL: AskProvider = 'codex';
 // "Codex (your ChatGPT account)", "Claude Code (an Anthropic API key)": the AI picked, in a sentence.

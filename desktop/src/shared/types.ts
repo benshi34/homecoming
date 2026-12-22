@@ -184,6 +184,9 @@ export interface Settings {
   cloudFiles?: boolean; // read documents kept only in iCloud or a cloud drive: brought down, read, given back (off unless turned on)
   iphoneDevice?: string; // the device whose backup is read (a backup's udid); unset: the one read before, else the newest iPhone's
   updateChecks?: boolean; // look for a newer Homecoming once a day (main/updates.ts): on unless turned off
+
+  explorePins?: string[]; // the tiles pinned to the top of Explore's home, first pinned first
+  introsSeen?: string[]; // the start pages gone past with Continue (renderer/intro.tsx): 'yourself', 'ask'
 }
 
 export interface AppState {

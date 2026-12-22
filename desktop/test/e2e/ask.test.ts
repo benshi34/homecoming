@@ -162,7 +162,10 @@ test('an answer can show the conversation and the photo it means, and the conver
   await p.locator('[data-testid=conversation] button', { hasText: 'Done' }).click();
   await photos.locator('button').first().click();
   await p.locator('[data-testid=ask-record] h2').waitFor();
-  assert.match(await p.locator('[data-testid=ask-record]').innerText(), /Place: Lisbon, Portugal/);
+  // Shown as Photos shows it: where and when under the picture, the rest with (i).
+  assert.equal(await p.locator('[data-testid=record-media-title]').innerText(), 'Lisbon');
+  await p.click('[data-testid=ask-record] button[data-action=record-info]');
+  assert.match(await p.locator('[data-testid=record-info]').innerText(), /Place: Lisbon, Portugal/);
   await p.locator('[data-testid=ask-record] button', { hasText: 'Done' }).click();
 });
 

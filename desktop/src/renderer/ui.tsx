@@ -12,7 +12,7 @@ let transitioning = false;
 // pages) morph from where they were to where they are. direction picks the assistant's slide.
 // direction: a page slide ('forward', 'back'), 'move' for things moving within a page (the page itself stays put), or
 // 'zoom' for an element growing into the page it opens (Explore's tiles; styles.css names the pair).
-export function animate(change: () => void, direction?: 'forward' | 'back' | 'move' | 'zoom') {
+export function animate(change: () => void, direction?: 'forward' | 'back' | 'move' | 'zoom' | 'reorder') {
   const doc = document as Document & { startViewTransition?: (cb: () => void) => { finished: Promise<void> } };
   if (!doc.startViewTransition || reducedMotion() || transitioning || document.visibilityState !== 'visible') {
     change();

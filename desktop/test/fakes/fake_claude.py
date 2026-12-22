@@ -9,7 +9,7 @@ leaves them out otherwise) or {"sleep": seconds}. With no --mcp-config (text in,
 error result); {"crash": true} dies with a traceback; {"old": true} is a Claude Code from before --thinking-display.
 $FAKE_CLAUDE_LOG gets the arguments, the prompt, and which sign-in variables it was given (never their values).
 "when": [{"has": text, "answer": text}] answers by what it was given: the first whose text is in its instructions
-(--system-prompt) or its prompt, else "answer" (Text Yourself asks several times for one reply). $FAKE_CALLS gets a
+(--system-prompt) or its prompt, else "answer" (Query a Past You asks several times for one reply). $FAKE_CALLS gets a
 line for every call: who, its instructions, its prompt, the prompt's blocks (with --input-format stream-json) and its
 arguments."""
 
@@ -52,7 +52,7 @@ if args[:2] == ["auth", "status"]:
                      else {"loggedIn": False, "authMethod": "none"}))
     sys.exit(0 if signed_in else 1)
 prompt = sys.stdin.read()
-# With --input-format stream-json (Text Yourself's rounds, a text block apiece), a user message on a line: the prompt is
+# With --input-format stream-json (Query a Past You's rounds, a text block apiece), a user message on a line: the prompt is
 # its blocks' text, joined, as the API reads it.
 blocks = None
 if "--input-format" in args and args[args.index("--input-format") + 1] == "stream-json":

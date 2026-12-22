@@ -1,4 +1,4 @@
-// Text Yourself, driven like a person would: AI on first, pick someone, type as them, and read the reply written as
+// Query a Past You, driven like a person would: AI on first, pick someone, type as them, and read the reply written as
 // you, with what it looked up. Then another you (December 15 of a past year): the thread and the lookups stop there,
 // and the page says so. Claude Code and Codex are stand-ins (test/fakes) that answer by what they're given, so one
 // reply's several model calls (looking up, drafting, rewording) each get their own answer; the lookups run the real
@@ -10,8 +10,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { after, before, test } from 'node:test';
-import { selfGap, selvesNote, type YConversation } from '../../src/shared/yourself.ts';
-import { claudeChecked, DESKTOP, launch, REPO, type Running, type Sandbox, sandbox, sandboxEnv, shot, snap as snapOf } from './harness.ts';
+import { selfGap, selvesNote, versionLabel, versionsOf, type YConversation } from '../../src/shared/yourself.ts';
+import { claudeChecked, DESKTOP, launch, REPO, type Running, type Sandbox, sandbox, sandboxEnv, shot, snap as snapOf, undraggable } from './harness.ts';
 
 let sb: Sandbox;
 let run: Running;
@@ -20,6 +20,14 @@ const SHOTS = process.env.UMP_SHOTS;
 const look = async (name: string) => {
   await shot(run.page, name);
   if (SHOTS) await run.page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
+};
+// Who the menu at the top of a chat lists to text as, then put away again.
+const menuPeople = async () => {
+  await run.page.getByTestId('yourself-who').click();
+  const people = await run.page.locator('[data-testid=yourself-menu] [data-testid=yourself-person]').allInnerTexts();
+  await run.page.keyboard.press('Escape');
+  await run.page.getByTestId('yourself-menu').waitFor({ state: 'detached' });
+  return people;
 };
 const plan = (who: 'claude' | 'codex', p: unknown) => fs.writeFileSync(path.join(sb.root, `${who}-plan.json`), JSON.stringify(p));
 const calls = () => (fs.existsSync(path.join(sb.root, 'calls.jsonl')) ? fs.readFileSync(path.join(sb.root, 'calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { who: string; system: string; prompt: string; blocks?: string[] | null; args: string[] }) : []);
@@ -55,6 +63,11 @@ function png(size: number, [r, g, b]: number[]): Buffer {
   head.set([8, 2, 0, 0, 0], 8);
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
+
+// The past yous, newest first, by the app's own rule: the library has texts from 2024 to 2026, so from December 15, 2026
+// on, 2026 is a past you too.
+const PAST = versionsOf([2024, 2025, 2026], new Date()).filter((v) => v !== 'now');
+const UNLIT = () => PAST.map(() => 0).concat(0); // every you, now too
 
 before(async () => {
   sb = sandbox({ identity: true });
@@ -103,7 +116,7 @@ after(async () => {
   sb?.cleanup();
 });
 
-test('Text Yourself waits for AI to be on, as Ask does, then lists who you text', async () => {
+test('Query a Past You waits for AI to be on, as Ask does, then lists who you text', async () => {
   const p = run.page;
   await p.locator('[data-testid=nav-yourself]').click();
   await p.locator('[data-testid=ai-agreement]').waitFor();
@@ -130,45 +143,70 @@ test('Text Yourself waits for AI to be on, as Ask does, then lists who you text'
     new MutationObserver(note).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['data-picture'] });
   });
   await p.locator('button[data-action=ai-on]').click();
-  await p.locator('[data-testid=yourself-hello]').waitFor();
-  // The welcome: what it's for, then what the list and the faces pick.
-  assert.match(await p.getByTestId('yourself-hello').innerText(),
-    /Text a model of you, made from your messages and library\.\s+On the left, pick who you text as: someone you text, or another you\.\s+At the top, pick which you replies: you now, or you on a past day\.$/);
-  // The list is who you can text as: each with the photo on their card (Grace), else their initials, as Contacts draws
-  // someone with no photo (Alan).
-  await p.locator('[data-testid=yourself-count]', { hasText: 'Text as' }).waitFor();
+  await p.locator('[data-testid=yourself-start]').waitFor();
+  // The start page, in few words: what it's for, what to do, which you you're querying (on the chat's own slider), then
+  // who you'll be. No list beside it: the page is one column.
+  assert.equal(await p.getByTestId('yourself-hello').innerText(), 'Text a model of you, made from your messages and library.');
+  assert.equal(await p.locator('[data-testid=yourself-list]').count(), 0);
+  // Querying a past you to start with (it's listed first): you type, and that you replies.
+  assert.deepEqual(await p.locator('.segmented button').allInnerTexts(), ['Query a Past You', 'Simulate a Conversation']);
+  assert.equal(await p.getByTestId('yourself-mode-text').getAttribute('aria-selected'), 'true', 'querying, to start with');
+  assert.equal(await p.getByTestId('yourself-mode-note').innerText(), 'You type, and that you replies.');
+  assert.deepEqual(await p.locator('.y-step-h').allInnerTexts(), ['Who are you querying?', 'Who will you be?']);
+  // Which you: the slider the chat has, the oldest at the left and you now at the right; you now to start.
+  const starts = p.locator('[data-testid=yourself-start] [data-testid=yourself-you]');
+  await starts.nth(PAST.length).waitFor();
+  assert.deepEqual(await starts.evaluateAll((els) => els.map((e) => e.getAttribute('aria-label'))), [...PAST].reverse().map(versionLabel).concat('You now'));
+  assert.equal(await p.locator('[data-testid=yourself-start] [data-testid=yourself-version]').getAttribute('data-version'), 'now');
+  assert.equal(await p.locator('[data-testid=yourself-start] [data-testid=yourself-you-label]').innerText(), 'You now');
+  // Who you'll be: a few faces of people you text most, by name only (where and how much in the tooltip); the photo on
+  // their card (Grace), else their initials, as Contacts draws someone with no photo (Alan). Two people: nothing more to
+  // show, so no Show More.
   await p.locator('[data-testid=yourself-person]').nth(1).waitFor();
-  assert.deepEqual(await p.locator('[data-testid=yourself-person]').allInnerTexts(), ['Grace Hopper\niMessage · 4 messages', 'Alan Turing\niMessage · 1 message']);
+  assert.deepEqual(await p.locator('[data-testid=yourself-person]').allInnerTexts(), ['Grace Hopper', 'Alan Turing']);
+  assert.deepEqual(await p.locator('[data-testid=yourself-person]').evaluateAll((els) => els.map((e) => e.getAttribute('title'))), ['iMessage · 4 messages', 'iMessage · 1 message']);
   await p.locator('[data-testid=yourself-person]', { hasText: 'Grace Hopper' }).locator('img.y-contact').waitFor();
   assert.deepEqual(await p.locator('[data-testid=yourself-person] .y-mono').evaluateAll((els) => els.map((e) => e.getAttribute('data-mono'))), ['AT']);
   assert.match(await p.locator('[data-testid=yourself-person] img.y-contact').getAttribute('src') ?? '', /^data:image\/jpeg;base64,/);
-  // The (i) beside it says what that means, in a popover: Escape, or a click away, puts it away.
-  const info = p.getByTestId('yourself-text-as-info');
-  const pop = p.getByTestId('yourself-text-as-pop');
-  await info.click();
-  assert.match(await pop.innerText(), /^Pick who to text as: someone you text, or another you\..*\n+The you picked at the top replies, knowing your life only up to that day\.$/s);
-  assert.equal(await info.getAttribute('aria-expanded'), 'true');
-  await look('yourself-text-as');
-  await p.keyboard.press('Escape');
-  await pop.waitFor({ state: 'detached' });
-  await info.click();
-  await pop.waitFor();
-  await p.getByTestId('yourself-hello').click();
-  await pop.waitFor({ state: 'detached' });
-  // The faces at the top are who replies, said by a word before them as Messages has To:.
-  assert.equal(await p.getByTestId('yourself-replying').innerText(), 'Replying');
+  assert.equal(await p.locator('button[data-action=yourself-more], button[data-action=yourself-all], button[data-action=yourself-less]').count(), 0);
+  // Above them, first, the other yous: you can be one of them too. Drawn as on the slider: the oldest at the left, each
+  // a small face and its year, named in full in the tooltip. Then the people, under "Or someone you text".
+  assert.equal(await p.getByTestId('yourself-selves-head').innerText(), 'Another you');
+  assert.equal(await p.getByTestId('yourself-people-head').innerText(), 'Or someone you text');
+  assert.ok(await p.locator('[data-testid=yourself-start] [data-testid=yourself-self]').first().evaluate((you) =>
+    !!(you.compareDocumentPosition(document.querySelector('[data-testid=yourself-start] [data-testid=yourself-person]')!) & Node.DOCUMENT_POSITION_FOLLOWING)), 'the yous before the people');
+  assert.deepEqual(await p.locator('[data-testid=yourself-self]').allInnerTexts(), [...PAST].reverse());
+  assert.deepEqual(await p.locator('[data-testid=yourself-self]').evaluateAll((els) => els.map((e) => e.getAttribute('title'))), [...PAST].reverse().map(versionLabel));
+  // Who you'll be to start with: another you, not someone you text, the oldest, with you now on the slider. Start is
+  // ready, and the line beside it says who.
+  const oldest = PAST.at(-1)!;
+  assert.deepEqual(await p.locator('[data-testid=yourself-self][aria-pressed=true]').allInnerTexts(), [oldest]);
+  assert.equal(await p.locator('[data-testid=yourself-person][aria-pressed=true]').count(), 0);
+  assert.equal(await p.getByTestId('yourself-summary').getAttribute('aria-label'), `You’ll be you from ${oldest}, texting you now.`);
+  // At the bottom, the pick as the chat's toolbar will show it: that you, an arrow, the you on the slider.
+  assert.deepEqual(await p.locator('.y-start-pair .y-start-pair-name, .y-start-pair .y-who-you').allInnerTexts(), [versionLabel(oldest), 'You now']);
+  assert.ok(await p.locator('button[data-action=yourself-begin]').isEnabled());
+  await look('yourself-start-few');
+  // The slider moved onto that you: it can't text itself, so the other side becomes you now; and back.
+  await starts.nth(0).click();
+  assert.deepEqual(await p.locator('[data-testid=yourself-self][aria-pressed=true]').allInnerTexts(), ['Now']);
+  await p.locator('[data-testid=yourself-start] [data-testid=yourself-you][data-version=now]').click();
+  assert.deepEqual(await p.locator('[data-testid=yourself-self][aria-pressed=true]').allInnerTexts(), [oldest]);
+  // Simulating instead: AI writes both sides, the same pick on the other side. Then back to querying.
+  await p.getByTestId('yourself-mode-simulate').click();
+  assert.equal(await p.getByTestId('yourself-mode-note').innerText(), 'AI writes both sides.');
+  assert.deepEqual(await p.locator('.y-step-h').allInnerTexts(), ['Who are you querying?', 'Who’s on the other side?']);
+  assert.equal(await p.getByTestId('yourself-summary').getAttribute('aria-label'), `AI writes both sides: you from ${oldest} and you now.`);
+  await p.getByTestId('yourself-mode-text').click();
+  assert.equal(await p.getByTestId('yourself-summary').getAttribute('aria-label'), `You’ll be you from ${oldest}, texting you now.`);
   // The lookup file is made while you pick someone, beside the conversations and not in the library.
   await p.locator('[data-testid=yourself-preparing]').waitFor({ state: 'detached' });
   assert.ok(fs.existsSync(path.join(sb.userData, 'yourself/known.db')));
   assert.ok(!fs.existsSync(path.join(sb.corpus, 'known.db')));
-  // Which you: now, and December 15 of each year since the first texts, named by the day in full.
-  // Which you: a slider, the oldest at the left and you now at the right, each named in full when it's the one picked.
-  const yous = p.locator('[data-testid=yourself-you]');
-  assert.deepEqual(await yous.evaluateAll((els) => els.map((e) => e.getAttribute('aria-label'))), ['You on December 15, 2024', 'You on December 15, 2025', 'You now']);
-  assert.deepEqual(await yous.allInnerTexts(), ['2024', '2025', 'Now']);
-  assert.equal(await p.locator('[data-testid=yourself-version]').getAttribute('data-version'), 'now');
-  assert.equal(await p.locator('[data-testid=yourself-you-label]').innerText(), 'You now');
-  await look('yourself-hello');
+  await look('yourself-start');
+  await p.emulateMedia({ colorScheme: 'dark' });
+  await look('yourself-start-dark');
+  await p.emulateMedia({ colorScheme: 'light' });
   // While the pictures were being found and made, each you showed a light passing over its place, not the year; then
   // its photo, or with none (2025) the year. The list of people and the lookup file's line were drawn as they loaded.
   await p.locator('[data-testid=yourself-you][data-version=now][data-picture=photo]').waitFor();
@@ -181,12 +219,28 @@ test('Text Yourself waits for AI to be on, as Ask does, then lists who you text'
   assert.deepEqual(seen['2024'], ['loading+wait', 'photo']);
   assert.deepEqual(seen['2025'], ['loading+wait', 'none+year']);
   assert.ok(shown.includes('yourself-people-loading') && shown.includes('yourself-preparing'), shown.join(', '));
+  // Simulating is AI's: Start takes AI's gradient and sparkle (querying a you keeps the plain one, with its arrow).
+  const begin = p.locator('button[data-action=yourself-begin]');
+  assert.ok(!(await begin.getAttribute('class'))!.includes('btn-ai'));
+  await p.getByTestId('yourself-mode-simulate').click();
+  await p.locator('[data-testid=yourself-person]', { hasText: 'Grace Hopper' }).click();
+  assert.ok((await begin.getAttribute('class'))!.includes('btn-ai'));
+  assert.equal(await p.getByTestId('yourself-step').count(), 2, 'the two choices, a box each');
+  await look('yourself-start-simulate');
+  await p.emulateMedia({ colorScheme: 'dark' });
+  await look('yourself-start-simulate-dark');
+  await p.emulateMedia({ colorScheme: 'light' });
+  await p.getByTestId('yourself-mode-text').click();
 });
 
 test('you type as them; the reply is written as you, from lookups in your library, and reworded against your real texts', async () => {
   const p = run.page;
   plan('codex', ANSWERS);
+  // Grace, then Start: the chat with her, you now replying.
   await p.locator('[data-testid=yourself-person]', { hasText: 'Grace Hopper' }).click();
+  assert.equal(await p.getByTestId('yourself-summary').getAttribute('aria-label'), 'You’ll be Grace Hopper, texting you now.');
+  await p.locator('button[data-action=yourself-begin]').click();
+  await p.locator('[data-testid=yourself-start]').waitFor({ state: 'detached' });
   // The real thread first: theirs on the right as the one typing, yours on the left.
   await p.locator('[data-testid=yourself-real]').nth(3).waitFor();
   assert.deepEqual(await p.locator('[data-testid=yourself-real]').allInnerTexts(),
@@ -200,6 +254,14 @@ test('you type as them; the reply is written as you, from lookups in your librar
   assert.equal(await p.locator('[data-testid=yourself-pair] img.y-contact').count(), 1);
   assert.equal(await p.getByTestId('yourself-pair-you').innerText(), 'You now');
   assert.equal(await p.locator('[data-testid=yourself-auto] img.y-contact').count(), 1);
+  // Under it, the faces of who replies, said by a word before them as Messages has To:; the oldest at the left and you
+  // now at the right, each named in full when it's the one picked.
+  assert.equal(await p.getByTestId('yourself-replying').innerText(), 'Replying');
+  const yous = p.locator('[data-testid=yourself-you]');
+  assert.deepEqual(await yous.evaluateAll((els) => els.map((e) => e.getAttribute('aria-label'))), [...PAST].reverse().map(versionLabel).concat('You now'));
+  assert.deepEqual(await yous.allInnerTexts(), [...PAST].reverse().concat('Now'));
+  assert.equal(await p.locator('[data-testid=yourself-version]').getAttribute('data-version'), 'now');
+  assert.equal(await p.locator('[data-testid=yourself-you-label]').innerText(), 'You now');
   // Nothing typed yet: ideas for what to text as Grace, three at a time on one short line. Over one, a bubble with all of
   // it and where it came from.
   const ideas = p.locator('[data-testid=yourself-ideas]');
@@ -310,12 +372,36 @@ test('you type as them; the reply is written as you, from lookups in your librar
     await p.locator('[data-testid=nav-yourself]').click();
     await p.locator('[data-testid=yourself]').waitFor();
     assert.deepEqual(await p.locator('[data-testid=yourself-reply]').allInnerTexts(), ['7:30 friday!', 'booked a table'], 'the chat at once');
-    assert.equal(await p.locator('[data-testid=yourself-person]').count(), 2, 'the people at once');
+    assert.equal(await p.locator('[data-testid=yourself-start]').count(), 0, 'the chat, not the start page');
     assert.equal(await p.locator('[data-testid=yourself-name]').innerText(), 'Grace Hopper');
     await p.waitForTimeout(600); // the quiet look again comes and goes
     assert.deepEqual(await p.evaluate(() => [...(window as unknown as { shown: Set<string> }).shown]), [], 'nothing drawn as loading');
     assert.deepEqual(await p.locator('[data-testid=yourself-reply]').allInnerTexts(), ['7:30 friday!', 'booked a table']);
   }
+  // Every control in the chat's toolbar takes a real click (Change… once didn't: the toolbar moved the window).
+  assert.deepEqual(await undraggable(p), [], 'toolbar controls a click reaches');
+  // Change… goes back to the start page with the chat's choices picked; Back to Chat, to the chat as it was.
+  await p.locator('button[data-action=yourself-change]').click();
+  await p.getByTestId('yourself-start').waitFor();
+  assert.equal(await p.locator('[data-testid=yourself-person][aria-pressed=true]').innerText(), 'Grace Hopper');
+  assert.equal(await p.locator('[data-testid=yourself-start] [data-testid=yourself-version]').getAttribute('data-version'), 'now');
+  assert.equal(await p.getByTestId('yourself-summary').getAttribute('aria-label'), 'You’ll be Grace Hopper, texting you now.');
+  assert.equal(await p.getByTestId('yourself-pair').count(), 0);
+  await look('yourself-change');
+  await p.locator('button[data-action=yourself-back]').click();
+  await p.locator('[data-testid=yourself-reply]').nth(1).waitFor();
+  assert.deepEqual(await p.locator('[data-testid=yourself-reply]').allInnerTexts(), ['7:30 friday!', 'booked a table']);
+  // Or switch right in the chat: the name at the top opens everyone to text as. Alan, then Grace again, as she was.
+  assert.deepEqual(await menuPeople(), ['Grace Hopper\niMessage · 4 messages', 'Alan Turing\niMessage · 1 message']);
+  await p.getByTestId('yourself-who').click();
+  await look('yourself-menu');
+  await p.locator('[data-testid=yourself-menu] [data-testid=yourself-person]', { hasText: 'Alan Turing' }).click();
+  await p.getByTestId('yourself-menu').waitFor({ state: 'detached' });
+  assert.equal(await p.getByTestId('yourself-name').innerText(), 'Alan Turing');
+  await p.getByTestId('yourself-who').click();
+  await p.locator('[data-testid=yourself-menu] [data-testid=yourself-person]', { hasText: 'Grace Hopper' }).click();
+  await p.locator('[data-testid=yourself-reply]').nth(1).waitFor();
+  assert.deepEqual(await p.locator('[data-testid=yourself-reply]').allInnerTexts(), ['7:30 friday!', 'booked a table']);
 });
 
 test('you on December 15 of a past year: the thread and the library stop there, and the page says so', async () => {
@@ -338,7 +424,7 @@ test('you on December 15 of a past year: the thread and the library stop there, 
   assert.equal(await why.first().innerText(), 'You last texted in June 2024');
   assert.match(await why.nth(1).innerText(), /for this you|this you's clock/);
   // Alan hadn't written yet: still listed, last, and said so.
-  assert.deepEqual(await p.locator('[data-testid=yourself-person]').allInnerTexts(), ['Grace Hopper\niMessage · 2 messages', 'Alan Turing\niMessage · no messages yet then']);
+  assert.deepEqual(await menuPeople(), ['Grace Hopper\niMessage · 2 messages', 'Alan Turing\niMessage · no messages yet then']);
   await p.locator('[data-testid=yourself-input]').fill('what time was that dinner again');
   await p.locator('[data-testid=yourself-send]').click();
   await p.locator('[data-testid=yourself-reply]').waitFor();
@@ -503,7 +589,7 @@ test('under the pointer a you lights up and is shown large; moving along shows t
   // The pointer gone: nothing lit, no card.
   await away();
   assert.equal((await peekCard()).visible, false);
-  assert.deepEqual(Object.values(await lit()), [0, 0, 0]);
+  assert.deepEqual(Object.values(await lit()), UNLIT());
 
   // The chooser open: no card over it, wherever the pointer goes along the row; closed, it's back.
   await you('now').click();
@@ -511,7 +597,7 @@ test('under the pointer a you lights up and is shown large; moving along shows t
   assert.equal((await peekCard()).visible, false);
   await over('2024');
   assert.equal((await peekCard()).visible, false);
-  assert.deepEqual(Object.values(await lit()), [0, 0, 0]);
+  assert.deepEqual(Object.values(await lit()), UNLIT());
   await look('yourself-hover-chooser');
   await p.locator('[data-testid=yourself-you-label]').click();
   await p.locator('[data-testid=yourself-photos]').waitFor({ state: 'detached' });
@@ -576,7 +662,7 @@ test('a reply that fails says why, with Try Again; Start Over clears what was ty
   assert.match(calls().at(-1)!.prompt, /ADA LOVELACE:\n7:30 friday!\nbooked a table\n\nTHEM:\n\[[^\]]+\] Grace Hopper: are you free saturday/);
 
   await p.locator('[data-testid=yourself-reset]').click();
-  assert.match(await p.locator('[data-testid=yourself-reset-confirm]').innerText(), /kept in Text Yourself's archive on this Mac/);
+  assert.match(await p.locator('[data-testid=yourself-reset-confirm]').innerText(), /leaves this chat and is archived on this Mac/);
   await p.locator('[data-testid=yourself-reset-confirm] button[data-action=confirm]').click();
   await p.locator('[data-testid=yourself-typed]').first().waitFor({ state: 'detached' });
   assert.equal(await p.locator('[data-testid=yourself-real]').count(), 4);
@@ -699,12 +785,13 @@ test('a simulated partner runs one exchange by default or the chosen count, usin
 
 test('another you texts the you on the slider: each side written as that you, from its own day, steered by the topic', async () => {
   const p = run.page;
-  // The other yous, above the people: each with how far it is from the you on the slider (now).
+  // In the menu at the top, the other yous above the people: each with how far it is from the you on the slider (now).
   const selves = p.getByTestId('yourself-self');
+  await p.getByTestId('yourself-who').click();
   await p.getByTestId('yourself-selves-head').waitFor();
-  assert.deepEqual(await selves.allInnerTexts(), [`You on December 15, 2025\n${selfGap('now', '2025', new Date())}`, `You on December 15, 2024\n${selfGap('now', '2024', new Date())}`]);
+  assert.deepEqual(await selves.allInnerTexts(), PAST.map((v) => `${versionLabel(v)}\n${selfGap('now', v, new Date())}`));
   await look('yourself-selves-list');
-  await selves.nth(1).click();
+  await selves.filter({ hasText: 'December 15, 2024' }).click();
   assert.equal(await p.getByTestId('yourself-name').innerText(), 'You on December 15, 2024');
   assert.equal(await p.getByTestId('yourself-pair').getAttribute('aria-label'), 'You on December 15, 2024 texting you now');
   assert.equal(await p.getByTestId('yourself-pair-you').innerText(), 'You now');
@@ -785,12 +872,18 @@ test('another you texts the you on the slider: each side written as that you, fr
   assert.equal(conv.turns[0].theirs?.lookups[0].arg, 'lake');
   assert.ok(conv.turns.every((t) => its(t.otherAt)), 'each turn on the other you\'s clock, kept to its day');
 
-  // The slider moved to that same you: it can't text itself, so no one is picked; the other yous are now the rest.
+  // The slider moved to that same you: it can't text itself, so the start page, with that you replying and another you
+  // picked (you now); the other yous are now the rest.
   await p.locator('[data-testid=yourself-you][data-version="2024"]').click();
-  await p.locator('[data-testid=yourself-hello]').waitFor();
-  assert.deepEqual((await selves.allInnerTexts()).map((t) => t.split('\n')[0]), ['You now', 'You on December 15, 2025']);
-  await p.locator('[data-testid=yourself-you][data-version=now]').click();
+  await p.locator('[data-testid=yourself-start]').waitFor();
+  assert.equal(await p.locator('[data-testid=yourself-start] [data-testid=yourself-version]').getAttribute('data-version'), '2024');
+  assert.deepEqual(await p.locator('[data-testid=yourself-self][aria-pressed=true], [data-testid=yourself-person][aria-pressed=true]').allInnerTexts(), ['Now']);
+  await p.getByTestId('yourself-selves-head').waitFor();
+  assert.deepEqual(await selves.allInnerTexts(), [...PAST.filter((v) => v !== '2024').reverse(), 'Now']);
+  await p.locator('[data-testid=yourself-start] [data-testid=yourself-you][data-version=now]').click();
+  await p.getByTestId('yourself-mode-text').click();
   await p.locator('[data-testid=yourself-person]', { hasText: 'Grace Hopper' }).click();
+  await p.locator('button[data-action=yourself-begin]').click();
   await p.getByTestId('yourself-input').waitFor();
   assert.deepEqual(run.errors, []);
 });
@@ -896,9 +989,9 @@ test('turning AI off stops a reply being written, and the page waits for AI agai
   const b = (await p.locator('[data-testid=yourself-you][data-version="2024"] .y-face').boundingBox())!;
   await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 4 });
   assert.equal((await peekCard()).visible, false);
-  assert.deepEqual(Object.values(await lit()), [0, 0, 0]);
+  assert.deepEqual(Object.values(await lit()), UNLIT());
   await p.evaluate(() => (window as unknown as { api: { settings(x: object): Promise<unknown> } }).api.settings({ aiOn: false }));
-  await p.locator('[data-testid=ask-ai-off]', { hasText: 'Text Yourself uses an AI agent to answer as you' }).waitFor();
+  await p.locator('[data-testid=ask-ai-off]', { hasText: 'Query a Past You uses an AI agent to answer as you' }).waitFor();
   // Stopped, and saved as stopped, a moment after its process is.
   const now = () => saved().find((x) => x.version === 'now')!.turns.at(-1)!;
   for (let i = 0; i < 40 && !now().stopped; i++) await p.waitForTimeout(250);
