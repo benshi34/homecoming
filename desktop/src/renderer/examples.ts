@@ -6,7 +6,7 @@
 import type {
   Curiosity, EmbedData, FirstItem, FirstKind, GroupChat, GroupChats, JourneyPlace, Journeys, Leg, Listening, Made, MadeKind, Movement, OnThisDay, People, Person, PersonDetail,
   Places, Rhythm, Rhythms, Stream, StreamEvent, Trip, Watching, YearStory, AdHow, Advertiser, Decided, TheyKnow, Told, PassportStamp, HomeBase,
-  CoreMemories, CoreMoment, CoreTalk, Feeling,
+  CoreMemories, CoreMoment, CoreTalk, CoreText, Feeling,
 } from '../shared/explore.ts';
 import { count } from '../shared/format.ts';
 import type { ExampleSet } from './explore.tsx';
@@ -493,18 +493,26 @@ const STREAM: Stream = {
 // The trips above and a few days: news of the new job and the nerves before it, the goodbye party before the move,
 // the first text with Maya, Mom's birthday; and two conversations, an argument with Maya before the move and the first
 // "I love you". Every word invented.
-type CoreText = [string, string];
-const said_ = (texts: CoreText[]) => texts.map(([from, text]) => ({ from, text, rowid: row() }));
+type CoreLine = [string, string];
+// Each with the person before (yours in their conversation), a few minutes apart from 7 pm.
+const said_ = (texts: CoreLine[], day: string): CoreText[] => {
+  let chat = 'you';
+  return texts.map(([from, text], i) => {
+    const me = from === 'You';
+    if (!me) chat = keyOf(from);
+    return { from, text, rowid: row(), me, key: me ? null : keyOf(from), at: `${day}T19:${String(5 + i * 7).padStart(2, '0')}`, chat };
+  });
+};
 const who_ = (names: string[]) => names.map((name, i) => ({ name, key: keyOf(name), photos: Math.max(0, 40 - i * 12), messages: int(6, 40) }));
 function coreMoment(m: Partial<CoreMoment> & Pick<CoreMoment, 'kind' | 'start' | 'title' | 'line' | 'feeling' | 'feeling_why' | 'glow'>, where: string[], n: number,
-  people: string[], texts: CoreText[]): CoreMoment {
+  people: string[], texts: CoreLine[]): CoreMoment {
   const sample = n ? taken(where, photos(Math.min(12, n))) : [];
   return {
     id: m.start, end: m.start, days: 1, score: 10 + m.glow * 20, cover: sample[0] ?? null, sample, photos: n, favorites: Math.round(n / 25), messages: int(30, 200),
-    place: null, country: null, people: who_(people), why: [], texts: said_(texts), scenes: [], photos_title: null, trip: null, ...m,
+    place: null, country: null, people: who_(people), why: [], texts: said_(texts, m.start), scenes: [], photos_title: null, trip: null, ...m,
   };
 }
-const coreTrip = (t: Trip, title: string, feeling: Feeling, why: string, glow: number, texts: CoreText[], scenes: string[]): CoreMoment => coreMoment({
+const coreTrip = (t: Trip, title: string, feeling: Feeling, why: string, glow: number, texts: CoreLine[], scenes: string[]): CoreMoment => coreMoment({
   kind: 'trip', start: t.start, end: t.end, days: t.days, title, line: `${t.days} days in ${andWords(t.places)}`, feeling, feeling_why: why, glow, trip: t.id,
   place: t.places[0], country: t.countries[0], scenes, photos: t.photos, why: [`${t.days} days away, ${count(t.farthest_km)} km from home`, `${count(t.photos)} photos, ${Math.round(t.photos / 20)} of them favorites`],
 }, t.places, t.photos, t.people.map((p) => p.name), texts);
@@ -522,7 +530,7 @@ function coreTalk(start: string, title: string, feeling: Feeling, why: string, g
     id: `${start}~${keyOf(name).slice(0, 6)}`, kind: 'talk', start, end: start, days: 1, title, line: `${texts} texts with ${first}`, feeling, feeling_why: why,
     score: 10 + glow * 20, glow, cover: null, sample: [], photos: 0, favorites: 0, messages: texts, place: null, country: null,
     people: [{ name, key: keyOf(name), photos: 0, messages: texts }], why: reasons, texts: [], scenes: [], photos_title: null, trip: null,
-    talk: { sub, with: name, key: keyOf(name), from: when(lines[0][2]), to: when(lines[lines.length - 1][2]), texts, usual: 40, rowid: row(),
+    talk: { sub, with: name, key: keyOf(name), from: when(lines[0][2]), to: when(lines[lines.length - 1][2]), texts, more: texts - lines.length, usual: 40, rowid: row(),
       lines: lines.map(([me, text, min]) => ({ from: me ? 'You' : first, me, text, rowid: row(), at: when(min) })) },
   };
 }

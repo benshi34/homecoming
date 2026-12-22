@@ -4,17 +4,19 @@
 // page after. Everything AI does carries the AI mark.
 
 import { type ReactNode, useEffect, useState } from 'react';
-import { type AskProvider, companyOf, PROVIDER, RETENTION, retentionOk, YOUR_MODEL } from '../shared/ask.ts';
+import { agentNeed, aiName, type AskProvider, companyOf, PROVIDER, RETENTION, retentionOk, yourAgent } from '../shared/ask.ts';
 import { AT_ONCE, agentsAtOnce } from '../shared/at_once.ts';
 import type { Snapshot } from '../shared/types.ts';
 import { api } from './api.ts';
-import { AgentChoices, AgentPicker, ChoiceStatus, RetentionSheet } from './ask.tsx';
+import { AgentChoices, AgentPicker, ChoiceStatus, ProviderDetail, RetentionSheet } from './ask.tsx';
 import { Glyph, GlyphTile } from './icons.tsx';
 import { notifyWords } from './notifications.tsx';
 import { useScrolledPast } from './parts.tsx';
 import { AiMark, Button, Group, GroupRow, InfoButton, Toggle } from './ui.tsx';
 import { Picker } from './you_and_mac.tsx';
 import { CLAUDE_BROWSER_NAMES } from '../shared/setup.ts';
+import { TRAINED_NAME } from '../shared/training.ts';
+import { RunsOnPicker, TrainRows, usingModel, useTraining } from './train.tsx';
 
 // Turning AI on (agreed to then, the first time) or not.
 export const decideAi = (snap: Snapshot, on: boolean) =>
@@ -46,8 +48,8 @@ export function AiAgreement({ snap, onDecided, actions = true }: { snap: Snapsho
 
 // only: just the choice of agent (the Setup Assistant and Ask, before AI is turned on). page: the AI Settings page, which
 // also has Do It for Me's own settings (the Setup Assistant's AI step leaves them for later).
-export function AiSettings({ snap, only, page, onGeneral, compact, onProviderChange }: {
-  snap: Snapshot; only?: 'agents'; page?: boolean; onGeneral?: () => void; compact?: boolean; onProviderChange?: (p: AskProvider) => void;
+export function AiSettings({ snap, only, page, onGeneral, onTrain, compact, onProviderChange }: {
+  snap: Snapshot; only?: 'agents'; page?: boolean; onGeneral?: () => void; onTrain?: () => void; compact?: boolean; onProviderChange?: (p: AskProvider) => void;
 }) {
   const s = snap.settings;
   const a = snap.ask.settings;
@@ -117,7 +119,7 @@ export function AiSettings({ snap, only, page, onGeneral, compact, onProviderCha
       {page && !only ? (
         <div className={`ai-cards ${on ? '' : 'off'}`}>
           <AssistantCard snap={snap} onRetention={retention} />
-          <YourModelCard snap={snap} onRetention={retention} />
+          <YourModelCard snap={snap} onRetention={retention} onTrain={onTrain ?? (() => undefined)} />
         </div>
       ) : <>
       <Group title={compact ? 'Your AI' : 'Your assistant'} footer={compact
@@ -171,8 +173,13 @@ function AssistantCard({ snap, onRetention }: { snap: Snapshot; onRetention: (p:
   );
 }
 
-function YourModelCard({ snap, onRetention }: { snap: Snapshot; onRetention: (p: AskProvider) => void }) {
-  const x = PROVIDER[YOUR_MODEL];
+function YourModelCard({ snap, onRetention, onTrain }: { snap: Snapshot; onRetention: (p: AskProvider) => void; onTrain: () => void }) {
+  const own = { ...snap, ask: yourAgent(snap.ask) }; // as it's set up for your model, not the assistant
+  const p = own.ask.settings.provider;
+  const ai = aiName(p);
+  const [picked, setPicked] = useState<AskProvider | null>(null);
+  const t = useTraining(snap);
+  const mine = usingModel(t);
   return (
     <section className="ai-card" data-testid="ai-your-model">
       <div className="ai-card-head">
@@ -181,7 +188,10 @@ function YourModelCard({ snap, onRetention }: { snap: Snapshot; onRetention: (p:
           <h3>Your model
             <InfoButton label="About your model" testId="ai-your-model-info" popTestId="ai-your-model-pop" within=".ai-card-head">
               <p>It looks things up in your library, only up to the day of the you you're texting, and writes each reply in your words, from how you text.</p>
-              <p>Nothing is trained on you: it's {x.name}, given your library each time.</p>
+              <p>{mine ? `It's ${TRAINED_NAME}, trained on your messages, and given your library each time.`
+                : t.own ? `It's ${ai}, given your library each time, until your own is trained and you pick it.`
+                  : t.models.length ? `It's ${ai}, given your library each time, not the one trained on your messages.`
+                    : `Nothing is trained on you: it's ${ai}, given your library each time.`}</p>
             </InfoButton>
           </h3>
           <p>A model of you</p>
@@ -190,13 +200,17 @@ function YourModelCard({ snap, onRetention }: { snap: Snapshot; onRetention: (p:
       <p className="ai-card-lead">Predicts what you'd say, as you on any day.</p>
       <div className="ai-card-field">
         <span className="ai-card-label">Runs on</span>
-        <div className="ai-fixed" title={`For now, your model always runs on ${x.name} with your ChatGPT account.`} data-testid="ai-your-model-runs-on">
-          {x.name} · {x.short}<Glyph name="lock" size={12} />
+        <RunsOnPicker snap={own} t={t} onPicked={setPicked} />
+        <div className="ai-card-status" data-testid="ai-your-model-status">
+          {mine ? `${TRAINED_NAME}, at Tinker` : t.own && !agentNeed(own.ask)
+            ? `Query a Past You uses ${ai} until ${t.models.length ? 'you pick yours' : 'yours is trained'}` : <ChoiceStatus snap={own} p={p} />}
         </div>
-        <div className="ai-card-status" data-testid="ai-your-model-status"><ChoiceStatus snap={snap} p={YOUR_MODEL} /></div>
+        {!t.own && <ProviderDetail snap={own} focusKey={picked === p} whose="you" />}
       </div>
+      {t.own && <TrainRows snap={snap} t={t} onOpen={onTrain} />}
       <UsedBy names={['Query a Past You']} />
-      <DataLine snap={snap} provider={YOUR_MODEL} onOpen={onRetention} testId="ai-your-model-retention" />
+      {mine ? <div className="ai-card-data" data-testid="ai-your-model-retention"><Glyph name="info" size={12} />Your chats with it go to Thinking Machines</div>
+        : <DataLine snap={snap} provider={p} onOpen={onRetention} testId="ai-your-model-retention" />}
     </section>
   );
 }
@@ -327,7 +341,7 @@ export function AskAiGate({ snap, onSettings, why = 'Ask uses an AI agent to loo
 }
 
 // The sidebar's AI Settings page.
-export function AiPage({ snap, toolbar, onGeneral }: { snap: Snapshot; toolbar?: ReactNode; onGeneral?: () => void }) {
+export function AiPage({ snap, toolbar, onGeneral, onTrain }: { snap: Snapshot; toolbar?: ReactNode; onGeneral?: () => void; onTrain?: () => void }) {
   const [past, onPast] = useScrolledPast();
   return (
     <div className="column grouped" data-testid="ai-page">
@@ -336,7 +350,7 @@ export function AiPage({ snap, toolbar, onGeneral }: { snap: Snapshot; toolbar?:
         <div className="ai-page">
           <div className="ai-hero"><AiMark size={40} /><h2>AI Settings</h2>
             <p>One AI works for you. The other is a model of you.</p></div>
-          <AiSettings snap={snap} page onGeneral={onGeneral} />
+          <AiSettings snap={snap} page onGeneral={onGeneral} onTrain={onTrain} />
         </div>
       </div>
     </div>

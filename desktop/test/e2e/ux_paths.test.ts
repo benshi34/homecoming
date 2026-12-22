@@ -219,7 +219,7 @@ test('In Progress: a source that waits on Full Disk Access has the way to turn i
     await set.locator('[data-testid=all-set]').waitFor();
   }
   assert.equal(await checks.locator('.large-title h2').innerText(), 'Setup Checks');
-  assert.match(await p.locator('[data-testid=setup] .bar-title').getAttribute('class') ?? '', /faded/);
+  await p.locator('[data-testid=setup] .bar-title.faded').waitFor({ state: 'attached' }); // (folding it away scrolls back up, a frame later)
   assert.deepEqual(run!.errors, []);
 });
 

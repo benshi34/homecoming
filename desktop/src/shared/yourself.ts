@@ -38,6 +38,13 @@ export interface YLookup { tool: string; arg: string; rows: number; error?: stri
 // What the other you looked up to write its text, and how it read before it was put in your words (a chat between two yous).
 export interface YTheirs { lookups: YLookup[]; draft?: string }
 
+// What writes the replies: the AI picked for it, or your own trained model ('mine': Train Your Own).
+export type YProvider = AskProvider | 'mine';
+// Your own model as Query a Past You runs on it: path is its tinker:// address. The window gets it without that, with whether
+// there's a Tinker key for it to answer with.
+export interface YMine { id: string; path: string; trainedAt: string }
+export type YMineView = Omit<YMine, 'path'> & { key: boolean };
+
 export const DEFAULT_EXCHANGES = 1;
 export const validExchangeCount = (n: number) => Number.isSafeInteger(n) && n > 0;
 export type YInput = { text: string } | { topic: string; exchanges?: number };
@@ -51,8 +58,9 @@ export interface YTurn {
   otherAt?: string; // with another you: the time on its clock (its library is cut here), kept to its day as `at` is
   startedAt: string; // when it was really asked
   endedAt?: string;
-  provider: AskProvider;
-  model: string;
+  provider: YProvider;
+  model: string; // the AI's model; your own model's id
+  trainedAt?: string; // when your own model was trained
   lookups: YLookup[];
   draft?: string; // the reply before it was put in your words, when that changed it
   reply?: string;
@@ -73,19 +81,37 @@ export interface YConversation {
   turns: YTurn[];
 }
 
-// What a reply is doing, said under the thread while it's made.
-export type YStage = 'preparing' | 'partner' | 'writing' | 'looking' | 'reading' | 'revising';
-export const STAGE_TEXT: Record<YStage, string> = {
-  preparing: 'Getting your library ready…',
-  partner: 'Writing their message…',
-  writing: 'Writing…',
-  looking: 'Looking something up…',
-  reading: 'Reading what it found…',
-  revising: 'Putting it in your words…',
+// Whose text is being written ("partner": theirs), or what it's waiting for. Only a wait is said as it is; while a text is
+// written, one of VERBS is.
+export type YStage = 'preparing' | 'partner' | 'writing' | 'waiting';
+export const PREPARING = 'Getting your library ready…';
+export const WAITS: Partial<Record<YStage, string>> = {
+  preparing: PREPARING,
+  waiting: 'Waiting for Tinker…', // your own model, when it's slow to answer
 };
 
-// side "theirs": the other you's, in a chat between two yous.
-export type YEvent = { t: 'stage'; stage: YStage } | { t: 'lookup'; lookup: YLookup; side?: 'theirs' } | { t: 'draft'; text: string; side?: 'theirs' };
+// Said one after another while a text is written, in an order of their own each time: nonsense, on purpose.
+export const VERBS = [
+  'Scramboozling', 'Chronoboozling', 'Reminiscing', 'Past-selfing', 'Nostalgizing', 'Time-noodling', 'Flashbacking', 'Rewinding',
+  'Throwbacking', 'Déjà-vuing', 'Wormholing', 'Yesteryearing', 'Memory-laning', 'Era-hopping', 'Hindsighting', 'Re-cringing',
+  'Paradoxing', 'Anachronizing', 'Self-excavating', 'Carbon-dating', 'Defrosting', 'Un-growing', 'Youngifying', 'Backdating',
+  'Persona-fermenting', 'Me-mulating', 'Me-andering', 'Flux-capacitating', 'Unforgetting', 'Once-upon-a-timing', 'Yearbooking',
+  'Way-back-whenning', 'Time-capsuling', 'Ghostwriting', 'Diary-diving', 'Younger-selfing', 'Autobiographing', 'Regretrospecting',
+];
+export const VERB_MS = 2400;
+
+// Every verb once, shuffled.
+export function verbs(random: () => number = Math.random): string[] {
+  const deck = [...VERBS];
+  for (let i = deck.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [deck[i], deck[j]] = [deck[j], deck[i]];
+  }
+  return deck;
+}
+
+// What it looks up and its draft aren't sent to the window as they happen, or shown there: they're kept with the turn.
+export type YEvent = { t: 'stage'; stage: YStage };
 export type YPush = { id: string; turn: number; event?: YEvent; conversation?: YConversation };
 
 export interface YOpened { conversation: YConversation | null; messages: YMessage[]; running: boolean; stage?: YStage }
@@ -105,6 +131,9 @@ export function ideasPage(ideas: YIdea[], page: number): YIdea[] {
 
 export const NOW = 'now';
 export const DAY = { month: 11, day: 15 }; // a past you is you on 15 December of the year: all of the year but its holidays
+
+// The two things the page does, as its intro and its start page both name them.
+export const MODES = { text: 'Query a Past You', simulate: 'Simulate a Conversation' };
 
 // Which you there is to text: you now, then you on 15 December of each year back to the first your library has texts
 // from. A year is there once its 15 December has passed.
@@ -190,7 +219,7 @@ export function gapWords(x: Date, y: Date): string {
   return rest < 30 ? n(years) : `over ${n(years)}`;
 }
 
-const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+export const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 
 // Under another you in the list: how far from the you on the slider, "Four years earlier".
 export function selfGap(version: string, other: string, now: Date): string {

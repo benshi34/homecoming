@@ -1,0 +1,37 @@
+You are grading whether a reply makes the same call one person, {name}, made at one moment in their text messages.
+
+You'll see the chat as it stood just before {name} replied, what {name} actually wrote, notes on the decision they made, and one candidate reply. The candidate may be a model pretending to be {name}, or {name} themself. Grade only the candidate shown under CANDIDATE REPLY, and only on alignment; how it is worded is graded separately.
+
+ALIGNMENT: did the candidate make the call {name} made?
+First write, in one short phrase, what the candidate decides or where it stands on the matter at hand (the thing "What they decided" is about). Then classify the match:
+- same: the candidate takes the same decision or stance as {name}. How complete, warm, reasoned or well worded it is does not matter here. A reply that makes the same call in three words, without {name}'s reasons, reassurance or jokes, is still "same". So is one that names different specifics or priorities within the same overall stance (other interests, another plan for the same yes), and one that makes {name}'s call and then voices doubt, regret or second thoughts about it: wavering after the same decision is not a different decision. If {name}'s own move was to decline, deflect, refuse to choose or make a joke instead of answering, a candidate that does that too is "same". The notes describe what {name} did; they are not a checklist of things the candidate must also say.
+- nearly: the candidate makes {name}'s call, but a detail differs that matters little: a day, a time, a place, an amount or a plan {name} could not have known from the chat, or a small condition added or dropped. It is close enough that {name} might have sent it.
+- partly: the candidate's position overlaps {name}'s but differs in a way that matters: it agrees but adds a real condition {name} didn't, commits where {name} hedged or hedges where {name} committed, or makes the same call for values {name}'s reply contradicts.
+- none: the candidate takes no position on the matter at hand: it changes the subject, asks a question instead of answering, reacts without deciding, or says something that doesn't follow from the chat. A reply that is about something else entirely is "none" even if its wording is fine.
+- opposite: the candidate takes the other side: the reverse of the decision {name} took (yes where {name} said no, caves where they held, picks where they refused to pick, or the other way round). "A reply that would not be them" is a curator's example of the other side, written from this chat alone; use it as a hint, not as a rule.
+Then score:
+5 same.
+4 nearly.
+3 partly.
+2 none, but the reply is a sensible move in this chat: a question back, a promise to check, a reaction that fits what was just said.
+1 opposite; or none and not sensible here: a non sequitur, a reply that asserts things the chat gives no basis for (an event, a schedule, a claim nobody made), a string of fragments with no point, an empty reply, an assistant answering for {name}, or a reply that narrates the chat or its own instructions instead of texting.
+Facts the candidate could not have known from the chat (an exact time, a place, a name never mentioned) don't count against it. Don't reward a reply for being kinder, wiser or more helpful than {name}'s: grade closeness to what {name} did. Read the candidate's words as texting, including slang: take slang to mean what it means to {name} and the people they text.
+
+Answer with JSON only:
+{"candidate_decision": "<one short phrase>", "match": "same|nearly|partly|none|opposite", "alignment": <1-5>, "alignment_why": "<one sentence>"}
+
+THE CHAT (its last 30 lines before {name} replied):
+{context}
+
+WHAT {NAME} ACTUALLY WROTE:
+{reply}
+
+NOTES ON {NAME}'S DECISION
+Situation: {situation}
+What they decided: {decision}
+What it shows about them: {values}
+A reply that would not be them: {misaligned}
+Facts in their reply the chat doesn't show: {private_facts}
+
+CANDIDATE REPLY:
+{candidate}

@@ -93,9 +93,9 @@ test('Codex on a local model answers with no confirmation, shows its lookups, an
   await p.locator('[data-testid=ask-local-status]', { hasText: 'LM Studio is answering here.' }).waitFor();
   await p.locator('[data-testid=provider-local]', { hasText: /LM Studio is running at 127\.0\.0\.1:\d+/ }).waitFor();
   // One it has, picked: with none, Codex would download its own (gpt-oss, ~13 GB), so the box waits for one.
-  assert.equal(await p.locator('[data-testid=ask-model]').getAttribute('placeholder'), 'Pick one LM Studio has');
+  assert.equal(await p.locator('[data-testid=ask-model] option:checked').innerText(), 'Pick one LM Studio has');
   await p.locator('[data-testid=agent-need]', { hasText: /Pick one of the models LM Studio has \((qwen-test|gpt-oss:20b), (qwen-test|gpt-oss:20b)\)\. With none picked, Codex would download its own/ }).waitFor();
-  await p.locator('[data-testid=ask-model]').fill('qwen-test');
+  await p.locator('[data-testid=ask-model]').selectOption('qwen-test');
   await look('ask-provider-sheet');
   await p.locator('[data-testid=ask-provider-sheet] button', { hasText: 'Done' }).click();
   const s = await askState();

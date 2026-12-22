@@ -17,3 +17,7 @@ corpus.nosync/
 # The packaged app and what's downloaded to build it (desktop/scripts/package_mac.mjs)
 desktop/release/
 desktop/build/cache/
+
+# The packages for a model of your own, run from source (desktop/scripts/training_packages.mjs)
+/tinker-packages/
+/tinker-packages.part/

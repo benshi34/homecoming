@@ -1,12 +1,14 @@
 """Query a Past You between two yous: you on one day texting you on another, each written by the model as that you.
 
 Each side is the same reply as a chat with someone else (yourself.py: the SQL lookups of harness/sqlview.py, then a
-rewrite into your words), with three things changed:
+rewrite into your words), with four things changed:
 
 - the instructions open on who the other one is instead of "one of your text conversations": a you from a later day,
   who has lived what this one hasn't, or from an earlier one, who knows only what you tell them;
 - each side has its own clock and its own library, cut at its own day, so the earlier you can't look up what the later
   one mentions; the other's texts reach each side stamped on its own clock;
+- they ask each other about their lives, so the instructions say to look before answering (CHECK), and what a side looked
+  up for its earlier texts is in front of it for the later ones (with_lookups);
 - with no real chat between them to go by, the rewrite goes by a sample of how you texted everyone (harness/style_bank.py),
   all from before that side's day.
 
@@ -66,6 +68,10 @@ RULES = """- It can't really happen, but write as if it does: as yourself, texti
 FIRST = "- You're texting them first."
 TOPIC_FIRST = FIRST + " What you wanted to talk to them about: {topic}\n"
 TOPIC_NOW = "- What you want to talk to them about now: {topic}\n"
+# Without it a you often answered a question about its life from nothing, and stood by it when asked if it was sure.
+CHECK = ("Before you say anything about your life (what you did, felt or are, who you were with), look it up, unless this chat "
+         "already shows it. Look past the newest results. If someone asks whether you're sure, check again. If your library "
+         "doesn't settle it, say so the way you'd text it. Don't make something up.\n")
 
 
 def system(name, me, other, zone, k, topic=None, first=False, present=None):
@@ -80,7 +86,7 @@ def system(name, me, other, zone, k, topic=None, first=False, present=None):
     me, other = me.astimezone(zone), other.astimezone(zone)
     opening = (EARLIER if me < other else LATER).format(name=name, day=day(me), other_day=day(other), gap=gap(me, other))
     aim = (TOPIC_FIRST if first else TOPIC_NOW).format(topic=topic) if topic else FIRST + "\n" if first else ""
-    return opening + RULES + aim + tools[len(chat):]
+    return opening + RULES + aim + tools[len(chat):] + CHECK
 
 
 def clocks(job, t=None):
@@ -101,7 +107,8 @@ def messages(job, side, system_text, zone, name):
 
     `side` "me" is the you on the slider, who answers: a turn's texts come to it, the turn's reply is its own. "other"
     is the you it answers: its texts are its own and the replies come to it; the turn being written is its text, so the
-    chat stops before it. Each turn is at one time on each side's clock (clocks())."""
+    chat stops before it. Each turn is at one time on each side's clock (clocks()). A text of its own that it looked things
+    up for has them under "looked" (with_lookups())."""
     mine = 0 if side == "me" else 1
     zones = SimpleNamespace(zone=lambda t: zone)
     sender = label(name, clocks(job)[1 - mine].astimezone(zone))
@@ -128,18 +135,41 @@ def messages(job, side, system_text, zone, name):
                 came(m["text"], t)
             if not last and t.get("reply"):
                 user(t)
-                msgs.append(dict(role="assistant", content=t["reply"]))
+                msgs.append(dict(role="assistant", content=t["reply"], looked=t.get("lookups")))
         else:
             if last:
                 break
             if t["texts"]:
                 user(t)
-                msgs.append(dict(role="assistant", content="\n".join(m["text"] for m in t["texts"])))
+                msgs.append(dict(role="assistant", content="\n".join(m["text"] for m in t["texts"]), looked=(t.get("theirs") or {}).get("lookups")))
             for x in (t.get("reply") or "").split("\n"):  # its texts, one a line, as the window shows them
                 if x.strip():
                     came(x.strip(), t)
     user(job)
     return msgs
+
+
+LOOKED = 30_000  # characters of earlier lookups a side is shown again, the latest first
+
+
+def with_lookups(msgs):
+    """(the chat, the chat with what this side looked up for its earlier texts, each before the text it was for). The
+    second is what a text is written from, so what it found is still there when it's asked about it; the first is what the
+    rewrite reads. As the loop writes them (codex_loop.run): the lookups as this side's turn, then the results and "Now:"."""
+    plain = [{k: v for k, v in m.items() if k != "looked"} for m in msgs]
+    left, full = LOOKED, []
+    for i in range(len(msgs) - 1, -1, -1):
+        full.append(plain[i])
+        looked = msgs[i].get("looked")
+        if not looked or not i:
+            continue
+        asked = "\n".join(f"{x['tool']}: {x['arg']}" for x in looked)
+        found = "\n".join(x["result"] for x in looked)
+        left -= len(asked) + len(found)
+        if left < 0:
+            return plain, plain[:i] + full[::-1]
+        full += [dict(role="user", content=found + "\n" + plain[i - 1]["content"].split("\n")[-1]), dict(role="assistant", content=asked)]
+    return plain, full[::-1]
 
 
 # ---------------------------------------------------------------- putting it in your words

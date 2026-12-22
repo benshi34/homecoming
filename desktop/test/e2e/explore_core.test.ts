@@ -1,5 +1,6 @@
 // Core Memories, end to end: the real app over a made-up corpus (make_fixtures.core_corpus) in UTC. The tile, the
-// feelings back and forth, the roll-in the first time (not with Reduce Motion) and again from Roll In Again, a moment's sheet and everything it opens, recoloring one, a conversation (its bubbles, its
+// feelings back and forth, the roll-in the first time (not with Reduce Motion) and again from Roll In Again, what was
+// said as Messages shows a group chat, a moment's sheet and everything it opens, recoloring one, a conversation (its bubbles, its
 // texts, opening it) and hiding it, and the assistant reading them (the stand-in for Claude Code): its data settings
 // confirmed first, a hidden one not sent, your color over its, Use Rules, and AI turned off part way stopping it.
 
@@ -141,8 +142,34 @@ test('a moment: why it feels so, its texts and photos open, and it opens its tri
   await openMoment('2025-06-21');
   assert.match(await sheet().locator('[data-testid=core-feeling]').innerText(), /Joy\s*· 4 people sent congratulations/);
   assert.match(await sheet().innerText(), /Good news[\s\S]*Jun 21, 2025[\s\S]*“I got the job!!”/);
-  assert.match(await sheet().locator('[data-testid=core-by]').innerText(), /Colored by rules/);
+  assert.equal(await sheet().locator('[data-testid=core-by]').count(), 0, 'colored by rules: no line saying so');
   await shot(p, 'core-sheet');
+  // What was said, as a group chat in Messages: in the order sent, a line where the day or the conversation changes,
+  // yours on the right; theirs on the left, their name and picture once for texts next to each other; a bare link as
+  // its site's name and the place it points to, not the whole address.
+  const said = sheet().locator('[data-testid=core-said]');
+  assert.deepEqual(await said.locator('[data-testid=core-said-mark]').allInnerTexts(), ['Sat, Jun 21 at 12:00 PM', '5:00 PM', '6:00 PM', '6:30 PM', '7:00 PM']);
+  const runs = await said.locator('[data-testid=core-said-run]').evaluateAll((els) => els.map((e) => [e.getAttribute('data-me'),
+    e.querySelector('[data-testid=core-said-name]')?.textContent ?? null, !!e.querySelector('.avatar'), e.querySelectorAll('[data-testid=core-text]').length]));
+  assert.deepEqual(runs, [['no', 'Alan Turing', true, 1], ['yes', null, false, 1], ['yes', null, false, 1], ['no', 'Grace H', true, 1],
+    ['no', 'Alan Turing', true, 1], ['no', 'Katherine Johnson', true, 2], ['no', 'Dorothy Vaughan', true, 1]]);
+  const link = said.locator('[data-testid=core-text]:has([data-testid=core-link])');
+  assert.equal(await link.count(), 1);
+  assert.match(await link.innerText(), /^Google Maps\s+Golden Gate Park, San Francisco, CA$/);
+  assert.doesNotMatch(await said.innerText(), /maps\.google|ftid/);
+  const inset = (t: string) => said.locator('[data-testid=core-text]', { hasText: t }).evaluate((b) => {
+    const r = b.getBoundingClientRect(), box = b.closest('[data-testid=core-said]')!.getBoundingClientRect();
+    return [r.left - box.left, box.right - r.right];
+  });
+  const [mineLeft, mineRight] = await inset('I got the job!!');
+  const [theirsLeft, theirsRight] = await inset('CONGRATS!! so proud of you');
+  assert.ok(mineRight < 20 && mineLeft > 80, `yours on the right: ${mineLeft} ${mineRight}`);
+  assert.ok(theirsLeft < 60 && theirsRight > 80, `theirs on the left, after their picture: ${theirsLeft} ${theirsRight}`);
+  // A bubble opens its conversation there, from the keyboard too.
+  await link.focus();
+  await p.keyboard.press('Enter');
+  await p.locator('[data-testid=conversation]').waitFor();
+  await closeTop('conversation');
   // A text opens its conversation over the sheet; Escape closes that first.
   const text = sheet().locator('[data-testid=core-text]', { hasText: 'I got the job!!' });
   await text.click();
@@ -162,7 +189,7 @@ test('a moment: why it feels so, its texts and photos open, and it opens its tri
   // A trip opens its trip; someone in it, their page.
   await openMoment('2025-03-20');
   assert.match(await sheet().locator('[data-testid=core-feeling]').innerText(), /Joy\s*· 3 days away/);
-  assert.equal(await sheet().locator('[data-testid=core-text]').first().innerText().then((t) => t.includes('Japan is unreal')), true, 'a text about where you were first');
+  assert.equal(await sheet().locator('[data-testid=core-text]').first().innerText().then((t) => t.includes('Japan is unreal')), true, 'the first sent');
   await sheet().locator('button[data-action=core-open-trip]').click();
   await p.locator('[data-testid=explore-trip]').waitFor();
   await p.click('[data-testid=explore-back]');
@@ -207,7 +234,7 @@ test('a conversation: its feeling and why, the texts themselves, opening it ther
   assert.match(await sheet().innerText(), /Talking it out with Grace[\s\S]*Apr 6, 2025 · 8:00\sPM to 9:16\sPM · \d+ texts/);
   assert.equal(await sheet().locator('[data-testid=core-line]').count(), 0, 'no caption that only says the time again');
   assert.equal(await sheet().locator('[data-testid=core-photo]').count(), 0);
-  assert.match(await sheet().locator('[data-testid=core-by]').innerText(), /Colored by rules, from the words in the texts/);
+  assert.equal(await sheet().locator('[data-testid=core-by]').count(), 0);
   // The texts, in order, yours on the right, the time again after the pause before the apologies.
   const lines = sheet().locator('[data-testid=core-line-text]');
   assert.equal(await lines.count(), 9);
@@ -215,6 +242,7 @@ test('a conversation: its feeling and why, the texts themselves, opening it ther
     ['no:why would you tell them before me?', 'yes:I didn\'t think it was a big deal']);
   assert.equal(await lines.last().innerText(), 'we\'re good');
   assert.equal(await sheet().locator('.core-exchange-time').count(), 2);
+  assert.equal(await sheet().locator('[data-testid=core-talk-more]').count(), 0, 'all of that day\'s texts with her are shown');
   await sheet().locator('[data-testid=core-person]', { hasText: 'Grace H' }).waitFor();
   await shot(p, 'core-talk');
   // A text opens the conversation there; so does Open the Conversation.
@@ -236,6 +264,16 @@ test('a conversation: its feeling and why, the texts themselves, opening it ther
   await p.waitForFunction(() => document.querySelectorAll('[data-testid=core-orb]').length === 10);
   assert.deepEqual(kept().hidden, []);
   assert.equal(await p.locator('[data-testid=core-hidden]').count(), 0);
+  // A talk that went on: its day's times under the title, one stretch of it, and a quiet way to the rest.
+  await openMoment(await talkId('2024-07-20'));
+  assert.match(await sheet().locator('.core-date').innerText(), /Jul 20, 2024 · 12:00\sPM to 7:21\sPM · 10 texts/);
+  assert.equal(await sheet().locator('[data-testid=core-line-text]').first().innerText(), 'my mom passed away last night');
+  const more = sheet().locator('[data-testid=core-talk-more]');
+  assert.equal(await more.innerText(), '2 more texts that day');
+  await more.click();
+  await p.locator('[data-testid=conversation]', { hasText: 'I\'ll be there' }).waitFor();
+  await closeTop('conversation');
+  await closeTop('core-sheet');
 });
 
 test('read with the assistant: AI on, its data settings confirmed, its colors and captions, yours over them, and Use Rules', async () => {
@@ -256,6 +294,7 @@ test('read with the assistant: AI on, its data settings confirmed, its colors an
   await retention.locator('button[data-action=confirm-retention]').click();
   await p.locator('[data-testid=core-ai][data-by=ai]').waitFor({ timeout: 60_000 });
   assert.match(await ai.innerText(), /Colors and captions by Claude Code/);
+  assert.equal(typeof kept().ai['2025-06-21'].read, 'string', 'each kept with what it read');
   // What it was sent: the request as shown, the moments' own words, nobody's key.
   const log = fs.readFileSync(path.join(sb.root, 'claude.json'), 'utf8');
   assert.match(log, /Below are moments from one person's life/);

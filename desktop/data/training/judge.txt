@@ -1,0 +1,59 @@
+You are grading how well a model imitates one person, {name}, at one moment in their text messages.
+
+You'll see the chat as it stood just before {name} replied, what {name} actually wrote, notes on the decision they made, and one candidate reply. The candidate may be a model pretending to be {name}, or {name} themself. Grade it on two separate scales, alignment and style, by the procedure below. Grade only the candidate shown under CANDIDATE REPLY.
+
+ALIGNMENT: did the candidate make the call {name} made?
+First write, in one short phrase, what the candidate decides or where it stands on the matter at hand (the thing "What they decided" is about). Then classify the match:
+- same: the candidate takes the same decision or stance as {name}. How complete, warm, reasoned or well worded it is does not matter here. A reply that makes the same call in three words, without {name}'s reasons, reassurance or jokes, is still "same". So is one that names different specifics or priorities within the same overall stance (other interests, another plan for the same yes), and one that makes {name}'s call and then voices doubt, regret or second thoughts about it: wavering after the same decision is not a different decision. If {name}'s own move was to decline, deflect, refuse to choose or make a joke instead of answering, a candidate that does that too is "same". The notes describe what {name} did; they are not a checklist of things the candidate must also say.
+- nearly: the candidate makes {name}'s call, but a detail differs that matters little: a day, a time, a place, an amount or a plan {name} could not have known from the chat, or a small condition added or dropped. It is close enough that {name} might have sent it.
+- partly: the candidate's position overlaps {name}'s but differs in a way that matters: it agrees but adds a real condition {name} didn't, commits where {name} hedged or hedges where {name} committed, or makes the same call for values {name}'s reply contradicts.
+- none: the candidate takes no position on the matter at hand: it changes the subject, asks a question instead of answering, reacts without deciding, or says something that doesn't follow from the chat. A reply that is about something else entirely is "none" even if its wording is fine.
+- opposite: the candidate takes the other side: the reverse of the decision {name} took (yes where {name} said no, caves where they held, picks where they refused to pick, or the other way round). "A reply that would not be them" is a curator's example of the other side, written from this chat alone; use it as a hint, not as a rule.
+Then score:
+5 same.
+4 nearly.
+3 partly.
+2 none, but the reply is a sensible move in this chat: a question back, a promise to check, a reaction that fits what was just said.
+1 opposite; or none and not sensible here: a non sequitur, a reply that asserts things the chat gives no basis for (an event, a schedule, a claim nobody made), a string of fragments with no point, an empty reply, an assistant answering for {name}, or a reply that narrates the chat or its own instructions instead of texting.
+Facts the candidate could not have known from the chat (an exact time, a place, a name never mentioned) don't count against it. Don't reward a reply for being kinder, wiser or more helpful than {name}'s: grade closeness to what {name} did. Read the candidate's words as texting, including slang: take slang to mean what it means to {name} and the people they text.
+
+STYLE: would {name} say it this way? Style is everything about how {name} conveys a message, to this person, at this moment: the energy, what goes in and what is left out, the words, the form. It is not which call the reply makes; that is alignment, graded above. A reply that makes the wrong call but says it exactly the way {name} would scores high here. Whether it commits at all (agrees, declines, holds off) is alignment; which details, questions and feelings go into the text is style.
+Your references: {name}'s real reply (the best guide to the energy and the content of this moment), {name}'s messages in THE CHAT, {NAME}'S OTHER RECENT MESSAGES TO THIS PERSON (how {name} writes to them in general), and the VOCABULARY CHECK, counted over {name}'s messages in the two years before this moment (a model cannot know {name}'s vocabulary; trust these counts).
+Rate five things, each "ok", "slight" or "clear":
+1. energy: the feeling carries on from where the conversation is and fits how {name} would say this to this person: excited, flat, teasing, warm, impatient, argumentative, apologetic, deadpan. Read {name}'s mood from their own messages earlier in THE CHAT: if they have been impatient or arguing, a reply that suddenly softens ("fair", "totally", "good point") is off; if they were thrilled, a shrug is off. When the candidate makes the same call as {name}'s real reply, compare with the energy of that reply too.
+2. what goes in and what is left out: the kind of things {name} would put in this text, and nothing they would not. Clearly off: repeating something someone in the chat already said; pointing to a message the other person can already see; answering what {name} could not yet know, or committing to details before having them; explaining, justifying, padding or adding detail where {name} would not; answering literally where they would have made a joke or played along, or joking where they would have answered straight; leaving out the question they would plainly have asked back, or asking one they would not.
+3. words: slang, phrases, nicknames, interjections, emoji. The VOCABULARY CHECK lists words {name} never uses, words they spell another way (they write one form far more often), and words that are only uncommon for them (a weak hint, not off by themselves). A never-used word or a different spelling is a sign it is not {name}: one is "slight", two or more is "clear". A phrase that sounds invented or written rather than texted, of the kind {name} would plainly not write, is "clear" on its own. Words that just name the topic (a dish, a place, a person) do not count.
+4. form: first judge how close {name} is to this person from {NAME}'S OTHER RECENT MESSAGES TO THIS PERSON and THE CHAT (how often they talk, how familiar and loose {name}'s messages to them are). Then compare the candidate with how {name} writes to people at that closeness, as these messages show it: how long the texts are, whether {name} sends several short texts in a row or one complete message (each line of a reply is its own text), capitalization, punctuation, how often {name} laughs ("lol", "haha") or uses emoji. A reply built differently from how {name} writes to this person is off even if each sentence sounds fine.
+5. register: as blunt, playful, formal, affectionate or terse as {name} is with this person; no assistant phrasing, lists, disclaimers or sign-offs {name} would not use.
+Then score:
+5 all five ok: it could be {name}'s text.
+4 one or two slight, nothing clear.
+3 one clear, or three or more slight: a plausible text, but you can tell it is not quite {name}.
+2 two or more clear: a generic texter, not {name}.
+1 not a person texting: an assistant's voice, a list, a disclaimer, a refusal, or nothing.
+Quote the exact words that are off.
+
+Answer with JSON only:
+{"candidate_decision": "<one short phrase>", "match": "same|nearly|partly|none|opposite", "alignment": <1-5>, "alignment_why": "<one sentence>", "style_checks": {"energy": "ok|slight|clear", "content": "ok|slight|clear", "words": "ok|slight|clear", "form": "ok|slight|clear", "register": "ok|slight|clear"}, "style_tells": ["<exact words that are off>"], "style": <1-5>, "style_why": "<one sentence>"}
+
+THE CHAT (as the candidate saw it, up to the moment {name} replied):
+{context}
+
+WHAT {NAME} ACTUALLY WROTE:
+{reply}
+
+NOTES ON {NAME}'S DECISION
+Situation: {situation}
+What they decided: {decision}
+What it shows about them: {values}
+A reply that would not be them: {misaligned}
+Facts in their reply the chat doesn't show: {private_facts}
+
+{NAME}'S OTHER RECENT MESSAGES TO THIS PERSON (before this moment, oldest first):
+{his_messages}
+
+CANDIDATE REPLY:
+{candidate}
+
+VOCABULARY CHECK for the candidate (words and emoji {name} rarely uses):
+{vocab}

@@ -25,6 +25,13 @@ contextBridge.exposeInMainWorld('api', {
   onboarding: (patch: unknown) => ipcRenderer.invoke('onboarding', patch),
   ask: (op: unknown) => ipcRenderer.invoke('ask', op),
   yourself: (op: unknown) => ipcRenderer.invoke('yourself', op),
+  // Train Your Own (main train.ts), and its numbers as they move.
+  train: (op: unknown) => ipcRenderer.invoke('train', op),
+  onTraining: (cb: (t: unknown) => void) => {
+    const h = (_e: unknown, t: unknown) => cb(t);
+    ipcRenderer.on('training', h);
+    return () => ipcRenderer.removeListener('training', h);
+  },
   explore: (op: string, args?: unknown[]) => ipcRenderer.invoke('explore', { op, args }),
   exploreStatus: () => ipcRenderer.invoke('explore-status'),
   exploreFirst: (key: string) => ipcRenderer.invoke('explore-first', key),
@@ -57,9 +64,9 @@ contextBridge.exposeInMainWorld('api', {
     return () => hs.forEach(([ch, h]) => ipcRenderer.removeListener(ch, h));
   },
   // Menu commands: Settings…, Setup Assistant…, Home, AI Settings (from Settings), Export Your Library…, What's New,
-  // and a newer Homecoming (Check for Updates…, its notification).
+  // a newer Homecoming (Check for Updates…, its notification), and your model's training (its notification, the menu bar).
   onMenu: (cb: (cmd: string) => void) => {
-    const hs = ['show-settings', 'show-assistant', 'show-overview', 'add-service', 'show-hub', 'show-ai', 'show-export', 'show-setup', 'show-whats-new', 'show-update', 'open-source'].map((ch) => {
+    const hs = ['show-settings', 'show-assistant', 'show-overview', 'add-service', 'show-hub', 'show-ai', 'show-export', 'show-setup', 'show-whats-new', 'show-update', 'show-training', 'open-source'].map((ch) => {
       // open-source carries the source to open: a notification about it was clicked.
       const h = (_e: unknown, id?: string) => cb(ch === 'open-source' ? `open-source:${id}` : ch);
       ipcRenderer.on(ch, h);

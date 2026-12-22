@@ -5,7 +5,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { type CoreFeelings, type CoreMoment, type Feeling, isFeeling } from '../shared/explore.ts';
+import { type CoreAi, type CoreFeelings, type CoreMoment, coreRead, type Feeling, isFeeling } from '../shared/explore.ts';
 
 // The request, as shown before it was built; the moments follow it, one to a line.
 export const CORE_PROMPT = 'Below are moments from one person\'s life, found in their own library on their Mac. Most are a day or a trip: its date, where it was, '
@@ -68,9 +68,9 @@ export function parseCoreReply(text: string, ids: Set<string>): Record<string, {
 }
 
 // Reads every moment, a batch at a time, keeping each batch's answers as they come (so turning AI off part way keeps
-// what was read). complete: one request, text in, text out.
+// what was read), each with what it read (coreRead). complete: one request, text in, text out.
 export async function readMoments(moments: CoreMoment[], complete: (prompt: string) => Promise<string>,
-  keep: (got: Record<string, { feeling: Feeling; line: string }>) => void): Promise<number> {
+  keep: (got: Record<string, CoreAi>) => void): Promise<number> {
   let n = 0;
   for (let i = 0; i < moments.length; i += CORE_BATCH) {
     const part = moments.slice(i, i + CORE_BATCH);
@@ -79,7 +79,7 @@ export async function readMoments(moments: CoreMoment[], complete: (prompt: stri
     let got = parseCoreReply(await complete(prompt), ids);
     if (!got) got = parseCoreReply(await complete(`${prompt}\n\n${CORE_AGAIN}`), ids);
     if (!got) throw new Error('The assistant didn’t answer in a form this can read. Try again.');
-    keep(got);
+    keep(Object.fromEntries(Object.entries(got).map(([id, v]) => [id, { ...v, read: coreRead(part.find((m) => m.id === id)!) }])));
     n += Object.keys(got).length;
   }
   return n;
@@ -97,7 +97,8 @@ export class CoreFeelingsFile {
     if (!file) return;
     try {
       const d = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<CoreFeelings>;
-      const ai = Object.fromEntries(Object.entries(d.ai ?? {}).filter(([, v]) => isFeeling(v?.feeling)).map(([k, v]) => [k, { feeling: v.feeling, line: cleanLine(String(v.line ?? '')) }]));
+      const ai = Object.fromEntries(Object.entries(d.ai ?? {}).filter(([, v]) => isFeeling(v?.feeling))
+        .map(([k, v]) => [k, { feeling: v.feeling, line: cleanLine(String(v.line ?? '')), ...(typeof v.read === 'string' ? { read: v.read } : {}) }]));
       const mine = Object.fromEntries(Object.entries(d.mine ?? {}).filter(([, v]) => isFeeling(v)));
       const hidden = Array.isArray(d.hidden) ? [...new Set(d.hidden.filter((x): x is string => typeof x === 'string'))] : [];
       this.state = { ai, mine, by: typeof d.by === 'string' ? d.by : null, at: typeof d.at === 'string' ? d.at : null, hidden };
@@ -111,7 +112,7 @@ export class CoreFeelingsFile {
   }
 
   // What the assistant read: added to what it read before. Starting a new read (fresh): only the moments there are now.
-  addAi(by: string, got: Record<string, { feeling: Feeling; line: string }>, keepOnly?: Set<string>) {
+  addAi(by: string, got: Record<string, CoreAi>, keepOnly?: Set<string>) {
     const ai = keepOnly ? Object.fromEntries(Object.entries(this.state.ai).filter(([k]) => keepOnly.has(k))) : this.state.ai;
     this.state = { ...this.state, ai: { ...ai, ...got }, by, at: new Date().toISOString() };
     this.save();

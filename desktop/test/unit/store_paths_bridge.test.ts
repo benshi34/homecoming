@@ -52,6 +52,17 @@ describe('store', () => {
     assert.equal(fileKey('/a/b.zip', 10), '/a/b.zip|10');
   });
 
+  test('models picked before there was a menu: the last Sol moves to the default once, and your model keeps the rest as its own', () => {
+    const ask = (a: object) => normalize({ ask: a }).ask;
+    const moved = ask({ provider: 'codex', models: { codex: 'gpt-6.1-sol', 'claude-code': 'claude-opus-5-5' } });
+    assert.deepEqual([moved.models, moved.yourModels], [{ 'claude-code': 'claude-opus-5-5' }, undefined]);
+    const other = ask({ provider: 'codex', models: { codex: 'gpt-6-luna' } });
+    assert.deepEqual([other.models, other.yourModels], [{ codex: 'gpt-6-luna' }, { codex: 'gpt-6-luna' }]);
+    // Picked from the menu since: kept, and each its own.
+    const since = ask({ ...moved, models: { codex: 'gpt-6.1-sol' } });
+    assert.deepEqual([since.models, since.yourModels], [{ codex: 'gpt-6.1-sol' }, undefined]);
+  });
+
   test('when Full Disk Access was seen on is kept, so losing it after an update can be told', () => {
     assert.equal(normalize({ fdaOnAt: '2026-10-01T10:00:00Z' }).fdaOnAt, '2026-10-01T10:00:00Z');
     assert.equal(normalize({ fdaOnAt: 7 }).fdaOnAt, undefined);

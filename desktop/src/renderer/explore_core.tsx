@@ -8,7 +8,8 @@
 import { type CSSProperties, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { PROVIDER, retentionOk } from '../shared/ask.ts';
 import { count } from '../shared/format.ts';
-import { type CoreFeelings, type CoreKind, type CoreMemories, type CoreMoment, type Feeling, FEELINGS, isError, type Places } from '../shared/explore.ts';
+import { aiFor, type CoreFeelings, type CoreKind, type CoreMemories, type CoreMoment, type CoreText, type Feeling, FEELINGS, isError, type Places } from '../shared/explore.ts';
+import { bubbleOf, isPhone, phoneName, type SaidRun, saidBlocks } from '../shared/said.ts';
 import { api } from './api.ts';
 import { RetentionSheet } from './ask.tsx';
 import { Avatar, Building, type Ctx, counted, Eyebrow, Num, rangeLabel, Segmented, shortRange, useArtifact, useIsExample, useKept, useSize, useThumbs, word } from './explore.tsx';
@@ -19,13 +20,13 @@ import { Banner, Button, reducedMotion, Sheet, Spinner } from './ui.tsx';
 export const FEELING_NAME: Record<Feeling, string> = { joy: 'Joy', love: 'Love', calm: 'Calm', nerves: 'Nerves', sadness: 'Sadness', anger: 'Anger' };
 const KIND_GLYPH: Record<CoreKind, string> = { trip: 'airplane', day: 'photo', news: 'bubble', birthday: 'sparkle', first: 'heart', talk: 'bubble' };
 
-// A moment as shown: its feeling (yours, else the assistant's, else the rules'), who gave it, and its caption. The ones
-// you hid aren't.
+// A moment as shown: its feeling (yours, else the assistant's while it's for what the moment says now, else the
+// rules'), who gave it, and its caption. The ones you hid aren't.
 export type Shown = CoreMoment & { shown: Feeling; by: 'you' | 'ai' | 'rules'; caption: string };
 export function shownMoments(moments: CoreMoment[], f: CoreFeelings | null): Shown[] {
   const hidden = new Set(f?.hidden ?? []);
   return moments.filter((m) => !hidden.has(m.id)).map((m) => {
-    const mine = f?.mine[m.id], ai = f?.ai[m.id];
+    const mine = f?.mine[m.id], ai = aiFor(m, f);
     return { ...m, shown: mine ?? ai?.feeling ?? m.feeling, by: mine ? 'you' : ai ? 'ai' : 'rules', caption: ai?.line || m.line };
   });
 }
@@ -418,7 +419,7 @@ function CoreSheet({ m, ctx, f, onClose, recolor, onHide }: {
   const places = useArtifact<Places>('places');
   const trip = m.trip ? places.data?.trips.find((x) => x.id === m.trip) ?? null : null;
   const [picking, setPicking] = useState(false);
-  const given = f?.ai[m.id]?.feeling ?? m.feeling; // what it was before you recolored it
+  const given = aiFor(m, f)?.feeling ?? m.feeling; // what it was before you recolored it
   const why = m.by === 'you' ? 'You colored it' : m.by === 'ai' ? `How ${f?.by ?? 'your assistant'} read it` : m.feeling_why;
   const go = (v: Parameters<Ctx['open']>[0]) => {
     onClose();
@@ -470,20 +471,7 @@ function CoreSheet({ m, ctx, f, onClose, recolor, onHide }: {
           </div>
         )}
         {m.talk && <Exchange talk={m.talk} onOpen={ctx.onConversation} />}
-        {m.texts.length > 0 && (
-          <div className="core-section">
-            <h3>What was said</h3>
-            <ul className="core-texts">
-              {m.texts.map((x) => (
-                <li key={x.rowid}>
-                  <button data-testid="core-text" onClick={() => ctx.onConversation(x.rowid)} title="Open the conversation">
-                    <b>{x.from}</b><span>{x.text}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+        {m.texts.length > 0 && <Said texts={m.texts} onOpen={ctx.onConversation} />}
         <div className="core-actions">
           {m.talk && <Button onClick={() => ctx.onConversation(m.talk!.rowid)} testAction="core-open-talk">Open the Conversation</Button>}
           {trip && <Button onClick={() => go({ id: 'trip', trip })} testAction="core-open-trip">Open the Trip</Button>}
@@ -501,11 +489,13 @@ function CoreSheet({ m, ctx, f, onClose, recolor, onHide }: {
             ))}
           </div>
         )}
-        <div className="core-by" data-testid="core-by">
-          {m.by === 'you' ? <>Colored by you. <button className="link" data-testid="core-undo" onClick={() => recolor(m.id, null)}>Use {FEELING_NAME[given].toLowerCase()} again</button></>
-            : m.by === 'ai' ? `Colored and captioned by ${f?.by ?? 'your assistant'}. Kept on this Mac.`
-              : m.talk ? 'Colored by rules, from the words in the texts.' : 'Colored by rules, from what the photos show and the words in the texts.'}
-        </div>
+        {/* Who colored it, when it wasn't the rules: you (with a way back), or the assistant. */}
+        {m.by !== 'rules' && (
+          <div className="core-by" data-testid="core-by">
+            {m.by === 'you' ? <>Colored by you. <button className="link" data-testid="core-undo" onClick={() => recolor(m.id, null)}>Use {FEELING_NAME[given].toLowerCase()} again</button></>
+              : `Colored and captioned by ${f?.by ?? 'your assistant'}. Kept on this Mac.`}
+          </div>
+        )}
       </div>
     </Sheet>
   );
@@ -514,8 +504,63 @@ function CoreSheet({ m, ctx, f, onClose, recolor, onHide }: {
 // A time there, "YYYY-MM-DDTHH:MM", as a clock shows it: "9:40 PM".
 const clockOf = (at: string) => new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 
-// A conversation's texts, as Messages shows them: yours on the right; the time again after a pause. Each opens the
-// conversation there.
+// What was said those days, as Messages shows a group chat (shared/said.ts lays it out): yours in blue on the right;
+// everyone else's gray on the left, their name above and their picture beside, once for texts next to each other. They
+// come from different conversations and days, so a small line says the day and time where either changes. Each opens
+// its conversation there.
+function Said({ texts, onOpen }: { texts: CoreText[]; onOpen: (rowid: number) => void }) {
+  const blocks = useMemo(() => saidBlocks(texts), [texts]);
+  return (
+    <div className="core-section">
+      <h3>What was said</h3>
+      <div className="core-exchange core-said" data-testid="core-said">
+        {blocks.map((b, i) => ('mark' in b
+          ? b.mark.at && <div key={i} className="core-exchange-time" data-testid="core-said-mark">{b.mark.day ? dayClockOf(b.mark.at) : clockOf(b.mark.at)}</div>
+          : <Run key={i} run={b.run} onOpen={onOpen} />))}
+      </div>
+    </div>
+  );
+}
+
+function Run({ run, onOpen }: { run: SaidRun; onOpen: (rowid: number) => void }) {
+  const name = phoneName(run.from);
+  return (
+    <div className={`core-said-run ${run.me ? 'me' : 'them'}`} data-testid="core-said-run" data-me={run.me ? 'yes' : 'no'}>
+      {!run.me && <Avatar name={name} who={run.key ?? (isPhone(run.from) ? null : run.from)} size={26} />}
+      <div className="core-said-col">
+        {!run.me && <div className="msg-author" data-testid="core-said-name">{name}</div>}
+        {run.texts.map((x) => (
+          <button key={x.rowid} className={`bubble ${x.me ? 'me' : 'them'}${bubbleClass(x.text)}`} data-testid="core-text" data-me={x.me ? 'yes' : 'no'}
+            onClick={() => onOpen(x.rowid)} title={x.at ? `${dayClockOf(x.at)}. Open the conversation here` : 'Open the conversation here'}><BubbleText text={x.text} /></button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// A bubble's words (shared/said.ts bubbleOf); a bare link as its site's name (and the place, for a map) rather than
+// the whole address; a photo or file sent alone, as Messages names one it can't show.
+function BubbleText({ text }: { text: string }) {
+  const b = bubbleOf(text);
+  if ('text' in b) return <>{b.text}</>;
+  if ('attachment' in b) return <><Glyph name={b.attachment === 'Photo' ? 'photo' : b.attachment === 'Video' ? 'video' : 'doc'} size={13} />{b.attachment}</>;
+  return (
+    <>
+      <Glyph name={b.link.map ? 'pin' : 'globe'} size={15} />
+      <span className="core-link-text" data-testid="core-link"><b className="truncate">{b.link.site}</b>{b.link.detail && <span className="truncate">{b.link.detail}</span>}</span>
+    </>
+  );
+}
+const bubbleClass = (text: string) => {
+  const b = bubbleOf(text);
+  return 'link' in b ? ' core-link' : 'attachment' in b ? ' attachment' : '';
+};
+
+// "Sat, Mar 22 at 9:40 PM", as Messages marks a new day.
+const dayClockOf = (at: string) => `${new Date(at).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })} at ${clockOf(at)}`;
+
+// A conversation's texts, one unbroken stretch of it, as Messages shows them: yours on the right; the time again after
+// a pause. Each opens the conversation there, as does a quiet line under it when there were more texts that day.
 function Exchange({ talk, onOpen }: { talk: NonNullable<CoreMoment['talk']>; onOpen: (rowid: number) => void }) {
   return (
     <div className="core-section">
@@ -526,12 +571,16 @@ function Exchange({ talk, onOpen }: { talk: NonNullable<CoreMoment['talk']>; onO
           return (
             <div key={x.rowid} className="core-exchange-row">
               {gap && <div className="core-exchange-time">{clockOf(x.at)}</div>}
-              <button className={`bubble ${x.me ? 'me' : 'them'}`} data-testid="core-line-text" data-me={x.me ? 'yes' : 'no'} onClick={() => onOpen(x.rowid)}
-                title="Open the conversation here">{x.text}</button>
+              <button className={`bubble ${x.me ? 'me' : 'them'}${bubbleClass(x.text)}`} data-testid="core-line-text" data-me={x.me ? 'yes' : 'no'}
+                onClick={() => onOpen(x.rowid)} title="Open the conversation here"><BubbleText text={x.text} /></button>
             </div>
           );
         })}
       </div>
+      {talk.more > 0 && (
+        <button className="link core-exchange-more" data-testid="core-talk-more" onClick={() => onOpen(talk.lines[talk.lines.length - 1].rowid)}
+          title="Open the conversation">{counted(talk.more, 'more text')} that day</button>
+      )}
     </div>
   );
 }

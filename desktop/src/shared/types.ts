@@ -3,7 +3,9 @@
 import type { AskSettings, LocalStatus, SignIn } from './ask.ts';
 import type { Inbox } from './inbox.ts';
 import type { AgentReady, BrowserFound, PhoneInfo } from './setup.ts';
+import type { TrainingState } from './training.ts';
 import type { Release } from './version.ts';
+import type { YMineView } from './yourself.ts';
 
 export type Access = 'ok' | 'blocked' | 'absent';
 
@@ -384,9 +386,11 @@ export interface Snapshot {
   setup: SetupView;
   log: { time: string; line: string }[];
   ask: AskView;
+  training: TrainingState; // Train Your Own: the run going, and the models trained (main train.ts)
   libraryExport: LibraryExportView | null; // Export Your Library: the one going, or the last one's result until it's put away
   build?: BuildInfo;
   update?: UpdateView;
+  mine?: YMineView | null; // your own trained model, when Query a Past You runs on it
   // What's new since the version that last ran, shown once after an update (shared/version.ts); null once it's seen.
   whatsNew?: Release[] | null;
 }
@@ -433,8 +437,9 @@ export interface SetupView {
 export interface AskView {
   settings: AskSettings;
   installed: { 'claude-code': boolean; codex: boolean };
-  keys: { anthropic: boolean; openai: boolean };
+  keys: { anthropic: boolean; openai: boolean; tinker?: boolean };
   local?: LocalStatus; // whether the local model's server answers (checked on this Mac only)
+  gpt?: string[]; // the models Codex lists on this Mac, the default first
   signIn?: Partial<Record<'claude-code' | 'codex', SignIn>>; // whether Claude Code and Codex are signed in, as they say
   // Signing in now (main.ts agentSignIn), in the browser: and the page to open, when the agent printed one.
   // A sign-in under way. url: the page that comes back to this Mac by itself. code: a page that ends with a code to paste

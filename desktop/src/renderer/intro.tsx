@@ -5,7 +5,7 @@
 
 import { type ReactNode, useEffect, useState } from 'react';
 import type { Snapshot } from '../shared/types.ts';
-import { NOW, versionLabel, versionShort } from '../shared/yourself.ts';
+import { MODES, NOW, versionLabel, versionShort } from '../shared/yourself.ts';
 import { api } from './api.ts';
 import { Glyph, GlyphTile } from './icons.tsx';
 import { vt } from './parts.tsx';
@@ -61,8 +61,8 @@ export const YOURSELF_INTRO: Omit<Parameters<typeof IntroPage>[0], 'demo' | 'onC
   title: 'Query a Past You',
   line: 'Text a model of you from any year, made from your messages and library.',
   features: [
-    { glyph: 'bubbles', color: 'purple', title: 'Let two yous talk', text: 'Pick two yous, and AI writes both sides of their chat.' },
-    { glyph: 'person', color: 'blue', title: 'Ask a past you', text: 'Type to the you from a year back, and that you replies.' },
+    { glyph: 'person', color: 'blue', title: MODES.text, text: 'Type to the you from a year back, and that you replies.' },
+    { glyph: 'bubbles', color: 'purple', title: MODES.simulate, text: 'Pick two yous, and AI writes both sides of their chat.' },
     { glyph: 'clock', color: 'orange', title: 'Each you knows its own time', text: 'A past you knows only what had happened by its day.' },
   ],
 };
@@ -89,7 +89,7 @@ function scene(title: string, ai: boolean, build: (f: (patch: Partial<Frame>, wa
 }
 
 // A you from seven years back texts you now, AI writing both sides.
-const TALK = scene('Two Yous Talk', true, (f, now) => {
+const TALK = scene(MODES.simulate, true, (f, now) => {
   f({ as: YOUS[0], replying: NOW }, 0);
   const theirs = (texts: string[]) => {
     f({ typing: 'theirs' }, 500);
@@ -108,7 +108,7 @@ const TALK = scene('Two Yous Talk', true, (f, now) => {
 // You now ask the same thing of three past yous, the slider moving to each one's own chat.
 const QUESTION = 'What were you most worried about this month?';
 const REPLIES = [['Finals, honestly', 'And whether anyone would come to my birthday 😅'], ['Finding a new apartment before our lease ran out'], ['Whether I picked the right job', 'I did, right?']];
-const ASK = scene('Ask a Past You', false, (f, now) => {
+const ASK = scene(MODES.text, false, (f, now) => {
   REPLIES.forEach((reply, j) => {
     f({ as: NOW, replying: YOUS[j + 1], thread: j, texts: [], typing: null, draft: '' }, j ? 1800 : 0);
     if (!j) for (let n = 1; n <= QUESTION.length; n++) f({ draft: QUESTION.slice(0, n) }, n === 1 ? 700 : 38);
@@ -119,7 +119,7 @@ const ASK = scene('Ask a Past You', false, (f, now) => {
   f({}, 3000);
 });
 
-const SCENES = [TALK, ASK];
+const SCENES = [ASK, TALK]; // in the start page's order
 
 // The demo's two scenes, one after the other and round again. Picking one plays it and stays there. With Reduce Motion
 // each is shown finished, and nothing moves.

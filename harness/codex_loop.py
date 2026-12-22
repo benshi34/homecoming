@@ -83,8 +83,8 @@ def transcript(msgs, name):
     return '\n\n'.join(turns) + f'\n\n{name.upper()}:'
 
 
-def run(a, msgs, lib, call, observe=None, *, action_rationales=None, rationale_mode='standard', hint=None):
-    """call(system, transcript) -> (text, tokens). Return the reply, eval trace and exchange without the system turn."""
+def run(a, msgs, lib, call, observe=None, *, action_rationales=None, rationale_mode='standard', hint=None, by_turn=False):
+    """call(system, transcript) -> (text, tokens); with by_turn, call(system, turns), the messages themselves (a model trained on them). Return the reply, eval trace and exchange without the system turn."""
     system = msgs[0]['content']
     now_line = msgs[-1]['content'].split('\n')[-1]
     sql = hasattr(lib, 'sql')
@@ -107,7 +107,7 @@ def run(a, msgs, lib, call, observe=None, *, action_rationales=None, rationale_m
         if observe: observe('prompt', messages=[dict(role='system', content=prompt)] + msgs[1:], rendered=user)
         reason = None
         try:
-            text, _ = call(prompt, user)
+            text, _ = call(prompt, msgs[1:] if by_turn else user)
             if action_rationales is None:
                 text = (text or '').strip()
                 calls = [(t, x.strip()) for t, x in grammar.findall(text) if x.strip()][:3] if lib is not None else []

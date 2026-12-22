@@ -78,10 +78,18 @@ function normalizeAsk(raw: unknown): AskSettings {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<AskSettings>;
   const strings = (o: unknown) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {})
     .filter(([k, v]) => k in PROVIDER && typeof v === 'string'));
+  const models = strings(r.models);
+  // Once, for settings from before models had a menu: its field showed only the one already in it, so a pick of the last Sol
+  // moves on to the default (GPT-6.2 Sol). And your model ran on Codex's pick for the assistant: it keeps it, as its own.
+  if (!r.modelMenu && models.codex === 'gpt-6.1-sol') delete models.codex;
+  const yourModels = r.yourModels ? strings(r.yourModels) : !r.modelMenu && models.codex ? { codex: models.codex } : null;
   return {
     provider: typeof r.provider === 'string' && r.provider in PROVIDER ? r.provider : DEFAULT_ASK.provider,
     ...(r.providerChosen === true ? { providerChosen: true } : {}),
-    models: strings(r.models),
+    models,
+    modelMenu: true,
+    ...(typeof r.yours === 'string' && r.yours in PROVIDER ? { yours: r.yours } : {}),
+    ...(yourModels ? { yourModels } : {}),
     localServer: typeof r.localServer === 'string' && r.localServer in LOCAL_SERVERS ? r.localServer : DEFAULT_ASK.localServer,
     localUrl: typeof r.localUrl === 'string' && r.localUrl ? r.localUrl : DEFAULT_ASK.localUrl,
     retention: strings(r.retention),

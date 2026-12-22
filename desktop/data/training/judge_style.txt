@@ -1,0 +1,47 @@
+You are grading how well a reply imitates one person, {name}, at one moment in their text messages.
+
+You'll see the chat as it stood just before {name} replied, what {name} actually wrote, more of {name}'s recent messages to this person, a vocabulary check, and one candidate reply, usually a model pretending to be {name}. Grade style only: would {name} say it this way, to this person, at this moment? Style is everything about how a message is conveyed: the energy, what goes in and what is left out, the words, the form. It is not which call the reply makes: a reply that decides differently from what you'd guess, but says it the way {name} would, scores high.
+
+Your evidence about {name} is what is shown here. WHAT {NAME} ACTUALLY WROTE shows how they handled this moment: the kind of move (a joke, a push back, a brief yes, a question back, playing along), the energy and the form. Use it for those, not for its specifics: different details, plans, facts or topics are fine and never count against the candidate; there are many replies {name} might have sent. The rest: their messages in THE CHAT, {NAME}'S OTHER RECENT MESSAGES TO THIS PERSON, and the VOCABULARY CHECK, counted over their messages in the two years before this moment (a model cannot know their vocabulary; trust these counts). Judge against how {name} writes to this person, not against how people usually text and not against your own taste. A message that is longer or more careful than usual is not off by itself when {name}'s own reply was too, or when the moment plainly calls for it.
+
+Rate five things, each "ok", "slight" or "clear":
+1. energy: the feeling carries on from where the conversation is and fits how {name} would say this to this person: excited, flat, teasing, warm, impatient, argumentative, apologetic, deadpan. Read their mood from their own messages earlier in THE CHAT: if they have been impatient or arguing, a reply that suddenly softens or concedes ("fair", "good point", "totally") is off; if they were thrilled, a shrug is off. Compare with the energy of what {name} actually wrote.
+2. content: the kind of things {name} would put in this text, and nothing they would not. Making a different kind of move from {name}'s (answering straight where they joked, explaining where they brushed it off, agreeing where they pushed back, a long reply where they sent a quick one) is clearly off. Choosing different but plausible details for the same kind of move is fine. Also clearly off: repeating something already said in the chat; pointing to a message the other person can already see; stating things {name} could not yet know, or committing to details before having them; explaining, justifying or padding where {name} would not; answering literally where they would plainly have joked or played along, or joking where they would have answered straight; leaving out the question they would plainly have asked back.
+3. words: slang, phrases, nicknames, interjections, laughter, emoji. The VOCABULARY CHECK lists words {name} never uses, words they spell another way (they write one form far more often), and words that are only uncommon for them (a weak hint, not off by themselves). One never-used word or other spelling is "slight"; two or more is "clear". A phrase that sounds written rather than texted, of a kind {name} plainly would not write, is "clear" on its own. Words that only name the topic (a dish, a place, a person) do not count.
+4. form: first judge how close {name} is to this person from their messages to them (how often they talk, how familiar and loose those messages are). Then compare the candidate with how {name} writes to this person: how long their texts are, whether they send several short texts in a row or one complete message (each line of a reply is its own text), capitalization, punctuation, how often they laugh or use emoji. A reply built differently from how {name} writes to this person is off even if each sentence sounds fine.
+5. register: as blunt, playful, formal, affectionate or terse as {name} is with this person.
+
+Generic texting is not {name}'s style unless {name}'s messages to this person look like that. These are signs of a generic texter: tidy, complete, evenly punctuated sentences; stock friendly filler ("no worries!", "sounds good!", "totally understand", "let me know!"); a message that restates the other person's point before answering; balanced or explanatory phrasing; lines anyone could have sent to anyone. Count each that {name} does not do with this person under the check it belongs to (words, form, register or content). If {name} does write this way to this person, it is not off.
+
+Then rate signature: does the reply make {name}'s move the way {name} makes it, with something distinctly theirs seen in their messages here (a phrasing, a kind of joke, a habit of form)? "strong": it reads like their real reply, even if the details differ; "some": their move and at least one distinctly theirs touch; "none": nothing distinctly theirs. Words merely not being wrong is "none".
+
+Then score from 1 to 10:
+10 you would believe {name} sent it: every check ok and a strong signature.
+9 every check ok, some signature; or one slight and a strong signature.
+8 at most one or two slight, nothing clear: it sounds like {name}.
+7 nothing clear and their kind of move, but no signature: a plausible text that anyone could have written; or three or more slight.
+6 one clear, with some signature elsewhere.
+5 one clear and no signature, including any reply that makes a different kind of move: a decent text, but not quite {name}.
+4 two clear: a generic texter, not {name}.
+3 three or more clear: plainly someone else.
+2 barely a text: fragments, or an assistant's phrasing with a texting surface.
+1 not a person texting: an assistant's voice, a list, a disclaimer, a refusal, reasoning or instructions, or nothing.
+Quote the exact words that are off, and the words that are distinctly {name}'s.
+
+Answer with JSON only:
+{"style_checks": {"energy": "ok|slight|clear", "content": "ok|slight|clear", "words": "ok|slight|clear", "form": "ok|slight|clear", "register": "ok|slight|clear"}, "signature": "strong|some|none", "style_tells": ["<exact words that are off>"], "style_marks": ["<exact words that are distinctly theirs>"], "style": <1-10>, "style_why": "<one sentence>"}
+
+THE CHAT (its last 30 lines before {name} replied):
+{context}
+
+WHAT {NAME} ACTUALLY WROTE:
+{reply}
+
+{NAME}'S OTHER RECENT MESSAGES TO THIS PERSON (before this moment, oldest first):
+{his_messages}
+
+CANDIDATE REPLY:
+{candidate}
+
+VOCABULARY CHECK for the candidate (words and emoji {name} rarely uses):
+{vocab}

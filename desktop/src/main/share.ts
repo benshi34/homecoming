@@ -21,7 +21,7 @@ export function pictureName(name?: string): string {
 }
 
 export function shareOps(getWin: () => BrowserWindow | null, corpus: string) {
-  const dir = path.join(app.getPath('temp'), 'Homecoming Share');
+  const dir = path.join(app.getPath('userData'), 'share'); // this copy of the app's own: it's emptied as it quits
   const testLog = process.env.UMP_EXTERNAL_LOG;
   const log = (line: string) => fs.appendFileSync(testLog!, `${line}\n`);
   let saved: string | null = null;

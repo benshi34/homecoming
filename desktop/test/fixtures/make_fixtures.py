@@ -744,7 +744,7 @@ def core_corpus(corpus):
     every other day (two photos, a text or two with Alan), Grace from April 2024 on (the one you go on to talk to most,
     so her first text is a moment). The days that stand out: a wedding in September 2024 (many photos, favorites, Photos
     sees a wedding and made a Memory of it); three days in Tokyo in March 2025; a quiet day at the shore in May (nature in
-    every photo, no texts); news in June ("I got the job!!") that four people congratulated you on one to one; a day in
+    every photo, no texts); news in June ("I got the job!!") that four people congratulated you on one to one (one sends a map link too); a day in
     August three people wished you luck; a goodbye in November. A group chat's congratulations in February are for
     someone else. And conversations: a heavy talk with Alan in July 2024 (his mother passed away), an argument with Grace
     in April 2025 and the apologies after it, and her first "I love you" in October; Alan's "wtf" banter in October 2024
@@ -806,6 +806,7 @@ def core_corpus(corpus):
     msg("2025-06-21T17:05:00Z", "Grace H", "CONGRATS!! so proud of you")
     msg("2025-06-21T18:00:00Z", "Alan Turing", "Congratulations!!")
     msg("2025-06-21T18:30:00Z", "Katherine Johnson", "congrats Ada!")
+    msg("2025-06-21T18:31:00Z", "Katherine Johnson", "https://maps.google.com/?q=Golden+Gate+Park,+San+Francisco,+CA&ftid=0x80858700cdc1d5bf:0x9f4e8a1e5a6c2b11&entry=gps&g_ep=CAESBzE5LjE1LjAYACCenQoqLyw5NDIyNDgyNQ%3D%3D")  # where to celebrate: a bare link
     msg("2025-06-21T19:00:00Z", "Dorothy Vaughan", "congratulations, well deserved")
     # A day three people wished you luck.
     msg("2025-08-13T08:00:00Z", "Alan Turing", "good luck today!")

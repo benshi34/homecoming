@@ -13,6 +13,7 @@ import { Glyph, SourceIcon } from './icons.tsx';
 import { AskPage } from './ask.tsx';
 import { ASK_INTRO, AskIntroDemo, introSeen, IntroPage, markIntroSeen, YOURSELF_INTRO, YourselfDemo } from './intro.tsx';
 import { YourselfPage } from './yourself.tsx';
+import { TrainPage } from './train.tsx';
 import { ExplorePage, exploreHome, exploreOpen, Num, Segmented } from './explore.tsx';
 import { AddMorePage } from './add_more.tsx';
 import { InProgressPage } from './in_progress.tsx';
@@ -143,7 +144,7 @@ export function MainWindow({ snap, onAssistant, onMore, onExport, onWhatsNew, on
   );
 
   return (
-    <div className={`window ${nav === 'home' || isSources(nav) || nav === 'setup' || nav === 'explore' || nav === 'ai' || nav === 'general' || nav === 'yourself' || (nav === 'ask' && snap.settings.aiOn !== true) ? 'wide' : ''}`}>
+    <div className={`window ${nav === 'home' || isSources(nav) || nav === 'setup' || nav === 'explore' || nav === 'ai' || nav === 'train' || nav === 'general' || nav === 'yourself' || (nav === 'ask' && snap.settings.aiOn !== true) ? 'wide' : ''}`}>
       <nav className="sidebar drag" data-testid="sidebar">
         <div className="no-drag">
           <SideItem id="home" label="Home" glyph="house" nav={nav} onClick={() => go('home')} />
@@ -167,7 +168,7 @@ export function MainWindow({ snap, onAssistant, onMore, onExport, onWhatsNew, on
           {/* Every setting has one home here: who you are, what's on this Mac and how Homecoming works; and what AI does. */}
           <div className="sidebar-section">Settings</div>
           <SideItem id="general" label="General" glyph="gear" nav={nav} count={general.n} alert={general.alert} onClick={() => go('general')} />
-          <SideItem id="ai" label="AI Settings" glyph="sparkle" icon={<AiMark size={16} />} nav={nav} onClick={() => go('ai')} />
+          <SideItem id="ai" label="AI Settings" glyph="sparkle" icon={<AiMark size={16} />} nav={nav} on={nav === 'ai' || nav === 'train'} onClick={() => go('ai')} />
         </div>
         <UpdateCard snap={snap} onClick={onUpdate} />
         <div className="sidebar-foot no-drag" data-testid="sidebar-progress">
@@ -209,7 +210,9 @@ export function MainWindow({ snap, onAssistant, onMore, onExport, onWhatsNew, on
         <GeneralPage snap={snap} onAssistant={onAssistant} onExport={onExport} onWhatsNew={onWhatsNew} onUpdate={onUpdate} onSource={jump}
           editing={selected.general === 'identity'} onEdited={() => setSelected((x) => ({ ...x, general: undefined }))} toolbar={<ToolbarButtons onAssistant={signpost} />} />
       ) : nav === 'ai' ? (
-        <AiPage snap={snap} onGeneral={() => go('general')} toolbar={<ToolbarButtons onAssistant={signpost} />} />
+        <AiPage snap={snap} onGeneral={() => go('general')} onTrain={() => animate(() => setNav('train'), 'forward')} toolbar={<ToolbarButtons onAssistant={signpost} />} />
+      ) : nav === 'train' ? (
+        <TrainPage snap={snap} onBack={() => animate(() => setNav('ai'), 'back')} toolbar={<ToolbarButtons onAssistant={signpost} />} />
       ) : nav === 'explore' ? (
         <ExplorePage snap={snap} onSource={jump} toolbar={<ToolbarButtons onAssistant={signpost} />} />
       ) : isSources(nav) ? (

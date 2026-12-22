@@ -10,8 +10,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { after, before, test } from 'node:test';
-import { selfGap, selvesNote, versionLabel, versionsOf, type YConversation } from '../../src/shared/yourself.ts';
-import { claudeChecked, DESKTOP, launch, REPO, type Running, type Sandbox, sandbox, sandboxEnv, shot, snap as snapOf, undraggable } from './harness.ts';
+import { selfGap, selvesNote, VERBS, versionLabel, versionsOf, type YConversation } from '../../src/shared/yourself.ts';
+import { claudeChecked, confirmClaudeSheet, DESKTOP, launch, REPO, type Running, type Sandbox, sandbox, sandboxEnv, shot, snap as snapOf, undraggable } from './harness.ts';
 
 let sb: Sandbox;
 let run: Running;
@@ -35,6 +35,8 @@ const saved = () => fs.readdirSync(path.join(sb.userData, 'yourself')).filter((f
   .map((f) => JSON.parse(fs.readFileSync(path.join(sb.userData, 'yourself', f), 'utf8')) as YConversation);
 // What was said under the thread while replies were made, since the last time this was asked.
 const stages = () => run.page.evaluate(() => (window as unknown as { stages: string[] }).stages.splice(0));
+// While a text is written, it's one of these and nothing about what's being done.
+const isVerb = (said: string) => VERBS.some((v) => said === `${v}…`);
 // One reply's model calls, told apart by what each is given: rewording has DRAFT in it, a call after a lookup has its rows
 // (lines that start with ~).
 const ANSWERS = { answer: 'FIND: Tasca\nSQL: select title from records where kind = \'event\' order by ts',
@@ -327,19 +329,13 @@ test('you type as them; the reply is written as you, from lookups in your librar
   assert.deepEqual(await p.locator('[data-testid=yourself-reply]').allInnerTexts(), ['7:30 friday!', 'booked a table'], 'a text a line');
   // The lookup file was ready: no "Getting your library ready" for the quick look, only what the reply was doing.
   const said = await stages();
-  assert.equal(said[0], 'Writing…', said.join(' | '));
-  assert.ok(!said.some((x) => x.startsWith('Getting your library ready')), said.join(' | '));
+  assert.ok(said.length > 0 && said.every(isVerb), said.join(' | '));
   assert.deepEqual(await p.locator('[data-testid=yourself-typed]').allInnerTexts(), ['what time was that dinner again']);
   assert.equal(await p.locator('[data-testid=yourself-typed] .y-avatar.theirs img.y-contact').count(), 1, 'her picture beside what you typed as her');
-  // What it looked up, and how it read before it was put in your words.
-  const details = p.locator('[data-testid=yourself-details]');
-  assert.match(await details.innerText(), /Looked up 2 things · reworded/);
-  await details.locator('.lookups-head').click();
-  assert.deepEqual(await details.locator('[data-testid=yourself-lookup] .lookup-tool').allInnerTexts(), ['Search', 'Query']);
-  assert.deepEqual(await details.locator('[data-testid=yourself-lookup] .lookup-time').allInnerTexts(), ['1 row', '2 rows']);
-  assert.equal(await details.locator('[data-testid=yourself-draft]').innerText(), 'First written as: 7:30 on Friday, I booked it');
-  await details.locator('[data-testid=yourself-lookup]').nth(1).locator('.lookup-row').click();
-  assert.match(await details.locator('.lookup-detail .out').innerText(), /~ title=Dinner with Grace/);
+  // What it looked up isn't shown, only a way to have another; it's kept with the conversation (below).
+  assert.equal(await p.locator('[data-testid=yourself-thread] .lookups').count(), 0);
+  assert.doesNotMatch(await p.locator('[data-testid=yourself-thread]').innerText(), /looked|search|query|rows|first written/i);
+  assert.equal(await p.getByTestId('yourself-again').innerText(), 'Write Another');
   await look('yourself-reply');
 
   // Three model calls made it, all to your model (Codex), not your assistant (Claude Code), each with instructions of its
@@ -363,6 +359,8 @@ test('you type as them; the reply is written as you, from lookups in your librar
   assert.equal(c.version, 'now');
   assert.equal(c.turns[0].reply, '7:30 friday!\nbooked a table');
   assert.equal(c.turns[0].draft, '7:30 on Friday, I booked it');
+  assert.deepEqual(c.turns[0].lookups.map((l) => [l.tool, l.rows]), [['FIND', 1], ['SQL', 2]]);
+  assert.match(c.turns[0].lookups[1].result, /~ title=Dinner with Grace/);
   // Coming back to the page is coming back to it as it was: the people and the chat there at once, nothing loading
   // again from empty (each is a read of the whole library), and no "getting ready" line once the lookup file was ready.
   for (const away of ['nav-home', 'nav-ask']) {
@@ -430,8 +428,7 @@ test('you on December 15 of a past year: the thread and the library stop there, 
   await p.locator('[data-testid=yourself-reply]').waitFor();
   assert.deepEqual(await p.locator('[data-testid=yourself-reply]').allInnerTexts(), ['what dinner lol']);
   assert.match(await p.locator('[data-testid=yourself-since]').innerText(), /^Sun, Dec 15, 2024 at \d+:\d\d [AP]M$/, 'the day, in full, where what you typed begins');
-  await p.locator('[data-testid=yourself-details] .lookups-head').click();
-  assert.deepEqual(await p.locator('[data-testid=yourself-lookup] .lookup-time').allInnerTexts(), ['0 rows'], 'the dinner texts are from 2026');
+  assert.deepEqual(saved().find((c) => c.version === '2024')!.turns[0].lookups.map((l) => l.rows), [0], 'the dinner texts are from 2026');
   const made = calls();
   assert.match(made[0].system, /It is now 2024-12-1[56] \d\d:\d\d UTC/);
   assert.doesNotMatch(made[0].prompt, /Tasca|booked a table/);
@@ -679,6 +676,61 @@ test('a reply that fails says why, with Try Again; Start Over clears what was ty
   assert.deepEqual(log.filter((e) => e.event === 'start-over').map((e) => [e.conversation, e.turns]), [[kept.id, 2]]);
 });
 
+test('your model on Claude Code, with your account or a key: it writes the reply on the model picked for it, and your assistant stays as it is', async () => {
+  const p = run.page;
+  const ask = async () => (await snapOf(p)).ask.settings;
+  const before = await ask();
+  assert.match(await p.getByTestId('yourself-provider').innerText(), /Codex · GPT-6\.2 Sol/);
+  const runsOn = async (who: string, model?: string) => {
+    await p.getByTestId('nav-ai').click();
+    await p.getByTestId('ai-your-model-pick').selectOption(who);
+    if (model) await p.getByTestId('yours-model').selectOption(model);
+    for (let i = 0; i < 100 && ((await ask()).yours !== who || (model && (await ask()).yourModels?.[who as 'codex'] !== model)); i++) await p.waitForTimeout(50);
+    await p.getByTestId('nav-yourself').click();
+    await p.getByTestId('yourself-input').waitFor();
+  };
+  const reply = async (text: string) => {
+    plan('claude', { answer: text });
+    const n = calls().length;
+    await p.getByTestId('yourself-input').fill('are you around?');
+    await p.getByTestId('yourself-input').press('Enter');
+    await p.getByTestId('yourself-reply').filter({ hasText: text }).waitFor();
+    const made = calls().slice(n) as unknown as { who: string; args: string[] }[];
+    return { who: [...new Set(made.map((c) => c.who))], models: [...new Set(made.map((c) => c.args[c.args.indexOf('--model') + 1]))] };
+  };
+  plan('codex', { answer: 'not from here' });
+
+  await runsOn('claude-code', 'claude-opus-5-6');
+  await p.getByTestId('yourself-provider').filter({ hasText: 'Claude Code · Opus 5.6' }).waitFor();
+  assert.deepEqual(await reply('around till six'), { who: ['claude'], models: ['claude-opus-5-6'] });
+
+  // A key: asked for right there, then Anthropic's data settings for keys, checked on their own.
+  await runsOn('anthropic');
+  await p.getByTestId('agent-need').getByText('Anthropic API key').first().waitFor();
+  await p.getByTestId('yourself-input').fill('hello?');
+  assert.equal(await p.getByTestId('yourself-send').isDisabled(), true);
+  await p.evaluate(() => (window as unknown as { api: { ask(x: object): Promise<unknown> } }).api.ask({ op: 'set-key', kind: 'anthropic', key: 'sk-ant-made-up' }));
+  await p.getByTestId('agent-need').waitFor({ state: 'detached' });
+  await p.getByTestId('yourself-send').click();
+  await confirmClaudeSheet(p);
+  await p.getByTestId('yourself-reply').filter({ hasText: 'around till six' }).nth(1).waitFor();
+  assert.deepEqual(await reply('sure, call me'), { who: ['claude'], models: ['claude-sonnet-5-5'] });
+
+  // Saved as its own; your assistant's pick and models are what they were.
+  const now = await ask();
+  assert.deepEqual([now.provider, now.models], [before.provider, before.models]);
+  assert.deepEqual([now.yours, now.yourModels], ['anthropic', { 'claude-code': 'claude-opus-5-6' }]);
+  const kept = saved().find((c) => c.version === 'now')!;
+  assert.deepEqual(kept.turns.map((t) => [t.provider, t.model]), [['claude-code', 'claude-opus-5-6'], ['anthropic', 'claude-sonnet-5-5'], ['anthropic', 'claude-sonnet-5-5']]);
+
+  await runsOn('codex');
+  await p.getByTestId('yourself-provider').filter({ hasText: 'Codex · GPT-6.2 Sol' }).waitFor();
+  await p.getByTestId('yourself-reset').click();
+  await p.locator('[data-testid=yourself-reset-confirm] button[data-action=confirm]').click();
+  await p.getByTestId('yourself-typed').first().waitFor({ state: 'detached' });
+  assert.deepEqual(run.errors, []);
+});
+
 test('a simulated partner runs one exchange by default or the chosen count, using the topic and chat as of its date', async () => {
   const p = run.page;
   await p.locator('[data-testid=yourself-you][data-version="2025"]').click();
@@ -759,8 +811,13 @@ test('a simulated partner runs one exchange by default or the chosen count, usin
   plan('codex', { steps: [{ sleep: 30 }], answer: 'too late' });
   await p.getByTestId('yourself-topic').fill('');
   await start.click();
-  await p.getByTestId('yourself-stage').filter({ hasText: 'Writing as Grace Hopper' }).waitFor();
+  await p.locator('[data-testid=yourself-stage][data-stage=partner][aria-label="Writing as Grace Hopper…"]').waitFor();
   await look('yourself-simulate-running');
+  // One word, then another.
+  const word = p.locator('[data-testid=yourself-stage] .y-stage-text');
+  const one = await word.innerText();
+  await p.waitForFunction((x) => { const t = document.querySelector('[data-testid=yourself-stage] .y-stage-text')?.textContent; return !!t && t !== x; }, one);
+  assert.ok(isVerb(one) && isVerb(await word.innerText()));
   await p.getByTestId('yourself-stop').click();
   await p.getByTestId('yourself-stopped').waitFor();
   assert.equal(await p.getByTestId('yourself-generated').count(), 3);
@@ -799,8 +856,10 @@ test('another you texts the you on the slider: each side written as that you, fr
   assert.equal(await p.getByTestId('yourself-note').innerText(), selvesNote('now', '2024'));
   assert.equal(await p.getByTestId('yourself-real').count(), 0);
   assert.equal(await p.locator('.y-day').count(), 0, 'no "hadn\'t texted yet": there is no real chat between two yous');
-  // AI writes the other you's side to start with; the topic steers it, and the ideas are things it might bring up.
-  assert.equal(await p.getByTestId('yourself-auto').getAttribute('aria-pressed'), 'true');
+  // You were typing, so you still are; with AI writing the other you's side, the topic steers it, and the ideas are
+  // things it might bring up.
+  assert.equal(await p.getByTestId('yourself-auto').getAttribute('aria-pressed'), 'false');
+  await p.getByTestId('yourself-auto').click();
   const topic = p.getByTestId('yourself-topic');
   assert.equal(await topic.getAttribute('placeholder'), 'What should you from 2024 bring up? (optional)');
   const ideas = p.locator('[data-testid=yourself-ideas]');
@@ -819,19 +878,19 @@ test('another you texts the you on the slider: each side written as that you, fr
     const w = window as unknown as { stages: string[] };
     w.stages = [];
     new MutationObserver(() => {
-      const now = document.querySelector('[data-testid=yourself-stage] .y-stage-text')?.textContent;
+      const now = document.querySelector('[data-testid=yourself-stage]')?.getAttribute('aria-label');
       if (now && w.stages.at(-1) !== now) w.stages.push(now);
-    }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-label'] });
   });
   await p.getByTestId('yourself-simulate').click();
   await p.getByTestId('yourself-reply').first().waitFor();
   await p.getByTestId('yourself-simulate').waitFor();
-  assert.ok((await p.evaluate(() => (window as unknown as { stages: string[] }).stages)).some((s) => s.startsWith('Writing as you from 2024')), 'its side written as that you');
+  assert.deepEqual(await p.evaluate(() => (window as unknown as { stages: string[] }).stages), ['Writing as you from 2024…', 'Writing as you…'], 'its side, then yours: said to VoiceOver; on the page, by whose picture it\'s beside');
   assert.deepEqual(await p.getByTestId('yourself-generated').allInnerTexts(), ['did we ever make it to the lake?', 'I keep meaning to plan it']);
   assert.deepEqual(await p.getByTestId('yourself-reply').allInnerTexts(), ['we did! twice']);
   assert.equal(await p.getByTestId('yourself-made').getAttribute('aria-label'), 'Written by AI as you from 2024: the lake trip');
   assert.equal(await p.locator('[data-testid=yourself-generated] .y-avatar.theirs').count(), 1, 'its picture beside its last text');
-  assert.match(await p.getByTestId('yourself-their-details').innerText(), /^Looked up 1 thing/);
+  assert.equal(await p.locator('[data-testid=yourself-thread] .lookups').count(), 0, 'what it looked up isn\'t shown');
   const first = calls().slice(before);
   const theirs = first.filter((c) => c.system.startsWith('You are Ada Lovelace, on Sunday, December 15, 2024.'));
   const mine = first.filter((c) => !theirs.includes(c));
@@ -859,7 +918,11 @@ test('another you texts the you on the slider: each side written as that you, fr
   await p.getByTestId('yourself-simulate').waitFor();
   assert.equal(await p.getByTestId('yourself-turn').count(), 3);
   const later = calls().slice(next).filter((c) => c.system.startsWith('You are Ada Lovelace, on Sunday, December 15, 2024.'));
-  assert.equal(later.length, 4);
+  // One call each: what it looked up for its first text is still in front of it, so the stand-in (which looks up only when
+  // there's nothing found) goes straight to writing.
+  assert.equal(later.length, 2);
+  assert.ok(later.every((c) => /ADA LOVELACE:\nFIND: lake\n\nTHEM:\n~ .*are you coming to the lake in July\?.*\nNow: 2024-12-1[45] \d\d:\d\d\n\nADA LOVELACE:\ndid we ever make it to the lake\?/.test(c.prompt)));
+  assert.ok(first.concat(later).every((c) => c.system.includes("Before you say anything about your life (what you did, felt or are, who you were with), look it up")));
   assert.ok(later.every((c) => c.system.includes('- What you want to talk to them about now: what to study\n') && !c.system.includes('texting them first')));
   // And your replies reach it on its clock, December 15, 2024, signed with your year.
   assert.match(later.at(-1)!.prompt, new RegExp(`\\[2024-12-1[45] \\d\\d:\\d\\d\\] Ada Lovelace in ${new Date().getFullYear()}: we did! twice\\n`));
@@ -888,6 +951,49 @@ test('another you texts the you on the slider: each side written as that you, fr
   assert.deepEqual(run.errors, []);
 });
 
+test('whether you type or AI writes their side stays as you picked it: another year, someone else, away from the page and back', async () => {
+  const p = run.page;
+  const automatic = p.getByTestId('yourself-auto');
+  const year = async (v: string) => {
+    await p.locator(`[data-testid=yourself-you][data-version="${v}"]`).click();
+    await p.locator(`[data-testid=yourself-you].on[data-version="${v}"]`).waitFor();
+  };
+  const typing = async (on: boolean, when: string) => {
+    await p.getByTestId(on ? 'yourself-input' : 'yourself-topic').waitFor({ timeout: 5000 });
+    assert.equal(await automatic.getAttribute('aria-pressed'), String(!on), when);
+  };
+  // Query a Past You, as another you: you type.
+  if (await p.locator('[data-testid=yourself-start]').count() === 0) await p.locator('button[data-action=yourself-change]').click();
+  await p.getByTestId('yourself-mode-text').click();
+  await p.locator('[data-testid=yourself-start] [data-testid=yourself-you][data-version=now]').click();
+  await p.locator('[data-testid=yourself-start] [data-testid=yourself-self]', { hasText: '2024' }).click();
+  await p.locator('button[data-action=yourself-begin]').click();
+  await typing(true, 'started');
+  await year('2025');
+  await typing(true, 'another year');
+  await year('now');
+  await typing(true, 'and back');
+  await p.getByTestId('yourself-who').click();
+  await p.locator('[data-testid=yourself-menu] [data-testid=yourself-self]', { hasText: '2025' }).click();
+  await typing(true, 'yet another you, from the menu');
+  await p.getByTestId('nav-home').click();
+  await p.getByTestId('nav-yourself').click();
+  await typing(true, 'away and back');
+  // AI on their side stays too, until you say otherwise.
+  await automatic.click();
+  await year('2024');
+  await typing(false, 'simulating, another year');
+  await p.getByTestId('nav-home').click();
+  await p.getByTestId('nav-yourself').click();
+  await typing(false, 'simulating, away and back');
+  await automatic.click();
+  await year('now');
+  await p.getByTestId('yourself-who').click();
+  await p.locator('[data-testid=yourself-menu] [data-testid=yourself-person]', { hasText: 'Grace Hopper' }).click();
+  await typing(true, 'and typing again');
+  assert.deepEqual(run.errors, []);
+});
+
 // Changes the made-up library itself, for the photos that are and aren't named.
 test('a reply after the library was read again makes the lookup file again first, and says so only then', async () => {
   const p = run.page;
@@ -904,13 +1010,14 @@ test('a reply after the library was read again makes the lookup file again first
   await p.locator('[data-testid=yourself-input]').press('Enter');
   await p.locator('[data-testid=yourself-reply]', { hasText: 'yep see you there' }).waitFor();
   assert.ok(fs.statSync(known).mtimeMs > made, 'made again');
-  assert.deepEqual(await stages(), ['Writing…', 'Getting your library ready…', 'Writing…', 'Putting it in your words…']);
+  // (Each line by its label, as the test before has it: a word on the page is "Writing as you…" read aloud.)
+  assert.deepEqual(await stages(), ['Writing as you…', 'Getting your library ready…', 'Writing as you…']);
   // Ready again: the next reply goes straight to writing.
   plan('codex', { answer: 'ok!', when: [{ has: 'DRAFT:', answer: 'ok!' }] });
   await p.locator('[data-testid=yourself-input]').fill('great');
   await p.locator('[data-testid=yourself-input]').press('Enter');
   await p.locator('[data-testid=yourself-reply]', { hasText: 'ok!' }).waitFor();
-  assert.deepEqual(await stages(), ['Writing…', 'Putting it in your words…']);
+  assert.deepEqual(await stages(), ['Writing as you…']);
   assert.deepEqual(run.errors, []);
 });
 
@@ -997,5 +1104,122 @@ test('turning AI off stops a reply being written, and the page waits for AI agai
   for (let i = 0; i < 40 && !now().stopped; i++) await p.waitForTimeout(250);
   assert.equal(now().stopped, true);
   assert.equal(now().reply, undefined);
+  assert.deepEqual(run.errors, []);
+});
+
+// Your own trained model (Train Your Own), run by the real inkling.py with a stand-in for Tinker that answers from a list.
+const PACKAGES = (() => {
+  try {
+    execFileSync(PY, ['-c', 'import sys; sys.path.insert(0, sys.argv[1]); import inkling; inkling.Format()', path.join(DESKTOP, 'py')], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+test('on your own trained model: it answers and looks things up without Codex, which only writes their side; what goes wrong is said plainly', { skip: !PACKAGES && 'the training packages aren\'t here (npm run training-packages)' }, async () => {
+  await run.close();
+  const tinker = path.join(sb.root, 'tinker.json');
+  const says = (o: unknown) => {
+    fs.rmSync(`${tinker}.asked`, { force: true });
+    fs.writeFileSync(tinker, JSON.stringify(o));
+  };
+  const asked = () => (fs.existsSync(`${tinker}.asked`) ? fs.readFileSync(`${tinker}.asked`, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { path: string; text: string }) : []);
+  // Codex's data settings aren't checked yet: your own model doesn't need them to be.
+  const file = path.join(sb.userData, 'state.json');
+  const state = JSON.parse(fs.readFileSync(file, 'utf8')) as { ask: { retention: Record<string, string> } };
+  delete state.ask.retention.codex;
+  fs.writeFileSync(file, JSON.stringify(state));
+  const env = (extra: Record<string, string>) => sandboxEnv(sb, {
+    UMP_NO_AUTORUN: '1', FAKE_CALLS: path.join(sb.root, 'calls.jsonl'), UMP_CODEX_CMD: path.join(DESKTOP, 'test/fakes/fake_codex.py'), FAKE_CODEX_PLAN: path.join(sb.root, 'codex-plan.json'),
+    UMP_CLAUDE_CMD: path.join(DESKTOP, 'test/fakes/fake_claude.py'), FAKE_CLAUDE_PLAN: path.join(sb.root, 'claude-plan.json'),
+    UMP_MINE_MODEL: 'tinker://made-up/sampler_weights/you', UMP_FAKE_TINKER: path.join(DESKTOP, 'test/fixtures/fake_sampler.py'), UMP_FAKE_SAMPLER: tinker, ...extra });
+  const begin = async (who: string) => {
+    await run.page.emulateMedia({ reducedMotion: 'reduce' });
+    await run.page.evaluate(() => (window as unknown as { api: { settings(x: object): Promise<unknown> } }).api.settings({ aiOn: true }));
+    await run.page.getByTestId('nav-yourself').click();
+    await run.page.getByTestId('yourself-start').waitFor();
+    // Nobody to start with: a chat with another you, which is there otherwise, is Codex's.
+    assert.equal(await run.page.getByTestId('yourself-summary').innerText(), 'Pick who you’ll be.');
+    assert.equal(await run.page.getByTestId('yourself-selves-head').innerText(), 'Another you (written by Codex)');
+    await run.page.getByTestId('yourself-person').filter({ hasText: who }).click();
+    await run.page.locator('button[data-action=yourself-begin]').click();
+    await run.page.getByTestId('yourself-real').first().waitFor();
+  };
+
+  // With no key, nothing can be sent, and it says where to add it.
+  run = await launch(env({}));
+  await begin('Alan Turing');
+  assert.equal(await run.page.getByTestId('yourself-own').innerText(), 'Your own model answers with your Tinker key. Add it in AI Settings…');
+  await run.page.getByTestId('yourself-input').fill('hey');
+  assert.equal(await run.page.getByTestId('yourself-send').isDisabled(), true);
+  await run.page.getByTestId('yourself-own-key').click();
+  await run.page.getByTestId('ai-your-model-status').waitFor();
+  await run.close();
+
+  run = await launch(env({ UMP_TINKER_KEY: 'tml-made-up' }));
+  const p = run.page;
+  await begin('Alan Turing');
+  await p.getByTestId('yourself-provider').getByText('Trained Dec 21').waitFor();
+  assert.equal(await p.getByTestId('yourself-own').innerText(), 'Your own model answers. This chat and what it looks up go to Tinker, at Thinking Machines.');
+  assert.equal(await p.getByTestId('yourself-privacy').count() + await p.getByTestId('agent-need').count(), 0, 'nothing about Codex');
+
+  // Typed as him: a lookup, then its reply, as it wrote it. Codex isn't asked for anything.
+  const before = calls().length;
+  says({ say: ['FIND: wifi', 'changed it last week lol'] });
+  await p.getByTestId('yourself-input').fill('is that still the wifi password?');
+  await p.getByTestId('yourself-input').press('Enter');
+  const reply = p.getByTestId('yourself-turn').last().getByTestId('yourself-reply');
+  await reply.waitFor();
+  assert.equal(await reply.innerText(), 'changed it last week lol');
+  await look('yourself-own-model');
+  const [first, second] = asked();
+  assert.equal(first.path, 'tinker://made-up/sampler_weights/you');
+  assert.match(first.text, /REAL \(1 of 1 messages/);
+  assert.match(second.text, /FIND: wifi/);
+  assert.doesNotMatch(second.text, /hunter2swordfish/);
+  assert.equal(calls().length, before);
+  const kept = saved().find((c) => c.person.name === 'Alan Turing')!.turns.at(-1)!;
+  assert.deepEqual([kept.provider, kept.model, kept.trainedAt, kept.lookups.length, kept.draft], ['mine', 'test', '2026-12-21T18:00:00Z', 1, undefined]);
+
+  // Their side simulated: that's Codex, so its data settings come first; then it writes his text, and your model answers.
+  says({ say: ['no clue, ask grace'] });
+  plan('codex', { answer: 'who has the garage code?' });
+  await p.getByTestId('yourself-auto').click();
+  assert.match(await p.getByTestId('yourself-own').innerText(), / Codex writes as Alan Turing\.$/);
+  assert.match(await p.getByTestId('yourself-privacy').innerText(), /^Before your data goes to OpenAI/);
+  await p.getByTestId('yourself-simulate').click();
+  await confirmClaudeSheet(p); // the sheet for whichever provider: here, OpenAI's
+  await p.getByTestId('yourself-reply').filter({ hasText: 'no clue, ask grace' }).waitFor();
+  assert.equal(await p.getByTestId('yourself-generated').last().innerText(), 'who has the garage code?');
+  assert.deepEqual(calls().slice(before).map((c) => c.who), ['codex']);
+  assert.match(asked()[0].text, /Alan Turing: who has the garage code\?/);
+  await p.getByTestId('yourself-auto').click();
+
+  // A key Tinker won't take: why, with AI Settings and Try Again, which works once it's put right.
+  says({ trouble: 'key' });
+  await p.getByTestId('yourself-input').fill('you there?');
+  await p.getByTestId('yourself-send').click();
+  await p.getByTestId('yourself-error').waitFor();
+  assert.equal(await p.getByTestId('yourself-error-text').innerText(), 'Tinker didn\'t accept your API key. Check it in AI Settings.');
+  assert.equal(await p.getByTestId('yourself-error').getByRole('button', { name: 'Your Model…' }).count(), 1);
+  says({ say: ['yep'] });
+  await p.locator('button[data-action=yourself-retry]').click();
+  await p.getByTestId('yourself-reply').filter({ hasText: 'yep' }).waitFor();
+
+  // Slow to answer: Stop ends it there.
+  says({ say: ['too late'], seconds: 30 });
+  await p.getByTestId('yourself-input').fill('one more thing');
+  await p.getByTestId('yourself-send').click();
+  await p.getByTestId('yourself-stage').waitFor();
+  for (let i = 0; i < 80 && !asked().length; i++) await p.waitForTimeout(100);
+  await p.getByTestId('yourself-stop').click();
+  await p.getByTestId('yourself-stopped').waitFor();
+
+  // Another you: Codex, and the page says so.
+  await p.getByTestId('yourself-who').click();
+  await p.getByTestId('yourself-menu').getByTestId('yourself-self').last().click();
+  assert.equal(await p.getByTestId('yourself-selves-ai').innerText(), 'Codex writes chats between two yous. Your own model learned from chats with other people.');
+  assert.equal(await p.getByTestId('yourself-own').count(), 0);
+  assert.match(await p.getByTestId('yourself-provider').innerText(), /Codex/);
   assert.deepEqual(run.errors, []);
 });

@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { addEvent, answerOf, explainError, followupPrompt, isLocalAddress, keyCompany, PROVIDER, streams, titleOf, type AskConversation, type AskEvent,
+import { addEvent, answerOf, explainError, followupPrompt, GPT_MODELS, isLocalAddress, keyCompany, modelNow, PROVIDER, streams, titleOf, type AskConversation, type AskEvent,
   type AskProvider, type AskSettings, type AskSummary, type AskTurn, type KeyKind, type LocalStatus, type SignIn } from '../shared/ask.ts';
 import { lineSplitter } from './bridge.ts';
 import { NO_HOOKS, runDir, runRoot } from './run_dirs.ts';
@@ -47,6 +47,7 @@ interface Run {
   // The question in parts that join to it (Query a Past You: cut where each round of lookups began). Claude Code sends them as
   // one block apiece, so the API's prompt cache has the earlier rounds; the text is the same. Every other agent, whole.
   parts?: string[];
+  together?: boolean; // one of many at once (Train Your Own): see codexTogether
 }
 
 const CLIP = 4000; // characters of a tool result kept in the saved conversation
@@ -307,7 +308,7 @@ export class Ask {
     const now = new Date().toISOString();
     const conv = (id && this.get(id)) || { id: id ?? crypto.randomUUID(), title: titleOf(question), createdAt: now, updatedAt: now, turns: [] };
     if (this.running.has(conv.id)) throw new Error('Still answering the last question.');
-    const model = s.models[s.provider] || PROVIDER[s.provider].models[0] || '';
+    const model = this.model(s);
     const turn: AskTurn = { question, provider: s.provider, model, startedAt: now, events: [], answer: '' };
     const history = conv.turns.slice();
     conv.turns.push(turn);
@@ -393,11 +394,10 @@ export class Ask {
   // download. Errors come back in plain words (Error.message), with the agent's own under detail.
   // opts.system: instructions of its own, in place of the agent's (see Run.system). opts.signal: stops it. opts.parts:
   // the prompt in parts (see Run.parts).
-  // provider: another than the one picked (Query a Past You's: your model), signed in as set up for it.
-  async complete(prompt: string, timeoutMs = 300_000, opts: { system?: string; signal?: AbortSignal; parts?: string[]; provider?: AskProvider } = {}): Promise<string> {
-    const picked = this.host.settings();
-    const s = opts.provider ? { ...picked, provider: opts.provider } : picked;
-    const model = s.models[s.provider] || PROVIDER[s.provider].models[0] || '';
+  // as: other settings than the assistant's: who writes, and on which model (your model's, or who writes its examples).
+  async complete(prompt: string, timeoutMs = 300_000, opts: { system?: string; signal?: AbortSignal; parts?: string[]; as?: AskSettings; together?: boolean } = {}): Promise<string> {
+    const s = opts.as ?? this.host.settings();
+    const model = this.model(s);
     const ctl = new AbortController();
     let late = false;
     const timer = setTimeout(() => {
@@ -412,7 +412,7 @@ export class Ask {
     try {
       turn = { question: prompt, provider: s.provider, model, startedAt: new Date().toISOString(), events: [], answer: '' };
       const t = turn;
-      await this.runWith(s, { turn: t, emit: (e) => addEvent(t, e), signal: ctl.signal, model, question: prompt, history: [], tools: false, system: opts.system, parts: opts.parts });
+      await this.runWith(s, { turn: t, emit: (e) => addEvent(t, e), signal: ctl.signal, model, question: prompt, history: [], tools: false, system: opts.system, parts: opts.parts, together: opts.together });
     } catch (e) {
       const raw = (e as Error).message;
       const x = explainError(s.provider, raw, { localUrl: s.localUrl, localServer: s.localServer, model });
@@ -460,10 +460,10 @@ export class Ask {
     fs.chmodSync(this.keysFile(), 0o600); // the mode above applies only to a new file
   }
 
-  // A key for an AI that's no longer offered (Tinker's, until 2026-12-11) isn't kept.
+  // A key for an AI that's no longer offered isn't kept.
   private forgetRetiredKeys() {
     const k = this.keys();
-    const gone = Object.keys(k).filter((x) => x !== 'anthropic' && x !== 'openai');
+    const gone = Object.keys(k).filter((x) => x !== 'anthropic' && x !== 'openai' && x !== 'tinker');
     if (!gone.length) return;
     for (const x of gone) delete k[x];
     try {
@@ -481,21 +481,23 @@ export class Ask {
     return this.host.crypt.decrypt(Buffer.from(k, 'base64'));
   }
 
-  // The models offered for a provider: a local server's own list, else the built-in one. Only ever an address on this
-  // Mac is asked.
-  async models(provider: AskProvider): Promise<string[]> {
-    const fallback = PROVIDER[provider].models;
-    if (provider === 'codex') return codexModels(this.host.paths.home) ?? fallback;
-    const url = this.host.settings().localUrl;
-    if (provider !== 'local' || !isLocalAddress(url)) return fallback;
+  // Tinker's, for training your own model and running it (main/train.ts): only ever put in that one program's environment.
+  tinkerKey(): string | null {
     try {
-      const r = await fetch(`${url.replace(/\/+$/, '')}/models`, { signal: AbortSignal.timeout(5000) });
-      const ids = ((await r.json()) as { data?: { id?: string }[] }).data?.map((m) => String(m.id ?? '')).filter(Boolean) ?? [];
-      return ids.length ? ids.sort() : fallback; // its own only: "default" would have Codex download one
+      return this.hasKey('tinker') ? this.key('tinker') : null;
     } catch (e) {
-      this.host.log(`Couldn't list the local server's models: ${(e as Error).message}`);
-      return fallback;
+      this.host.log(`Couldn't read your Tinker key: ${(e as Error).message}`);
+      return null;
     }
+  }
+
+  // The models Codex lists on this Mac, for the menus; and the one these settings run.
+  gpt(): string[] {
+    return codexModels(this.host.paths.home);
+  }
+
+  model(s: AskSettings): string {
+    return modelNow({ settings: s, gpt: this.gpt() });
   }
 
   // Whether anything answers at the local model's address: Ollama or LM Studio running. Any reply counts (an address
@@ -532,7 +534,7 @@ export class Ask {
     })().finally(() => (this.localCheck = null));
     const status = await this.localCheck;
     this.local = status;
-    return { status, changed: before?.up !== status.up || before?.url !== status.url };
+    return { status, changed: before?.up !== status.up || before?.url !== status.url || String(before?.models) !== String(status.models) };
   }
 
   // Whether Claude Code and Codex are signed in, as they say themselves: `claude auth status --json` and `codex login
@@ -788,6 +790,10 @@ export class Ask {
   private codexTurn: Promise<void> = Promise.resolve();
   private async codex(run: Run, s: AskSettings) {
     if (s.provider !== 'codex') return this.codexRun(run, s);
+    return run.together ? this.codexTogether(run, s) : this.codexInLine(run, s);
+  }
+
+  private async codexInLine(run: Run, s: AskSettings) {
     const before = this.codexTurn;
     let done!: () => void;
     this.codexTurn = new Promise<void>((r) => (done = r));
@@ -797,10 +803,45 @@ export class Ask {
       await before;
       waiting = false;
       clearTimeout(note);
-      return await this.codexRun(run, s);
+      await this.codexRun(run, s);
+      this.renewed = Date.now();
     } finally {
       clearTimeout(note);
       done();
+    }
+  }
+
+  // Many at once, for Train Your Own: thousands of short messages, which one after another would take days. What can't
+  // happen is two runs renewing the sign-in together, and Codex renews it only when it's due. So the first goes alone, in
+  // the line with everything else, and renews it if it is; for an hour after one that worked, the rest run beside each
+  // other, their starts a moment apart, and don't hold up an answer you're waiting for. One that fails puts it back in line.
+  private renewed = 0;
+  private renewing: Promise<void> | null = null;
+  private nextStart = 0;
+  private async codexTogether(run: Run, s: AskSettings) {
+    while (Date.now() - this.renewed >= 3_600_000) {
+      if (run.signal.aborted) throw new Error('Stopped.');
+      if (this.renewing) {
+        await this.renewing;
+        continue;
+      }
+      let done!: () => void;
+      this.renewing = new Promise<void>((r) => (done = r));
+      try {
+        return await this.codexInLine(run, s);
+      } finally {
+        this.renewing = null;
+        done();
+      }
+    }
+    const start = this.nextStart = Math.max(Date.now(), this.nextStart + CODEX_GAP);
+    await new Promise((r) => setTimeout(r, start - Date.now()));
+    if (run.signal.aborted) throw new Error('Stopped.');
+    try {
+      return await this.codexRun(run, s);
+    } catch (e) {
+      if (!run.signal.aborted) this.renewed = 0;
+      throw e;
     }
   }
 
@@ -832,10 +873,7 @@ export class Ask {
         env.CODEX_OSS_BASE_URL = s.localUrl.replace(/\/+$/, '');
         how.push('--oss', '--local-provider', s.localServer);
       }
-      // With your ChatGPT account and the field left empty: the model the field shows as Codex's default (its own
-      // config, which these runs don't read otherwise).
-      const shown = s.provider === 'codex' && (!run.model || run.model === 'default') ? codexModels(this.host.paths.home)?.[0] : undefined;
-      const model = run.model && run.model !== 'default' ? run.model : shown && shown !== 'default' ? shown : '';
+      const model = run.model === 'default' ? '' : run.model; // none said: whichever Codex chooses
       // Answering as someone else (Run.system): the instructions replace Codex's own, nothing about its workspace is
       // added to them, and the features that give it tools are off, as the evaluations call it (training/facts.py).
       const own: string[] = [];
@@ -893,6 +931,7 @@ const CODEX_TOOLS_OFF = ['shell_tool', 'unified_exec', 'plugins', 'multi_agent_v
   'computer_use', 'in_app_browser', 'view_image', 'goals', 'sleep_tool', 'skill_search', 'tool_suggest', 'hooks', 'shell_snapshot', 'workspace_dependencies',
   'code_mode_host', 'remote_plugin'];
 const OWN_EFFORT = 'medium';
+const CODEX_GAP = Number(process.env.UMP_CODEX_GAP_MS ?? 400); // between two starts of codexTogether
 
 const CODEX_TOOLS = `# How to run the tools here
 
@@ -1059,20 +1098,30 @@ export function codexSignIn(out: string): Omit<SignIn, 'at'> {
   return { state: 'unknown' };
 }
 
-// The models Codex lists for your account (its own cache of them, ~/.codex/models_cache.json), the one set as its
-// default in ~/.codex/config.toml first. Null when it has none saved.
-export function codexModels(home: string): string[] | null {
+// The models Codex lists for your account (its own list of them, ~/.codex/models_cache.json), the default first: GPT-6.2
+// Sol, or without it (an older Codex, another plan) the one your Codex is set to, else whichever Codex chooses. The
+// built-in ones when it has none saved. The file is large, so it's read again only once it changes.
+let codexList: { was: string; models: string[] } | null = null;
+export function codexModels(home: string): string[] {
+  const file = path.join(home, '.codex/models_cache.json');
+  const config = path.join(home, '.codex/config.toml');
+  const stamp = (f: string) => {
+    const st = fs.statSync(f, { throwIfNoEntry: false });
+    return st ? `${st.mtimeMs}:${st.size}` : '';
+  };
+  const was = [file, stamp(file), stamp(config)].join('|');
+  if (codexList?.was === was) return codexList.models;
+  let models = GPT_MODELS;
   try {
-    const cache = JSON.parse(fs.readFileSync(path.join(home, '.codex/models_cache.json'), 'utf8')) as { models?: { slug?: string; visibility?: string }[] };
+    const cache = JSON.parse(fs.readFileSync(file, 'utf8')) as { models?: { slug?: string; visibility?: string }[] };
     const listed = (cache.models ?? []).filter((m) => m.slug && m.visibility !== 'hide').map((m) => m.slug!);
-    let def = '';
+    let own = '';
     try {
-      def = /^\s*model\s*=\s*"([^"]+)"/m.exec(fs.readFileSync(path.join(home, '.codex/config.toml'), 'utf8'))?.[1] ?? '';
+      own = /^\s*model\s*=\s*"([^"]+)"/m.exec(fs.readFileSync(config, 'utf8'))?.[1] ?? '';
     } catch { /* no config of its own */ }
-    // Without a default of its own, Codex picks: "default" first, as for the others.
-    const all = def ? [def, ...listed.filter((m) => m !== def)] : ['default', ...listed];
-    return all.length > 1 || def ? all : null;
-  } catch {
-    return null;
-  }
+    const first = listed.includes(GPT_MODELS[0]) ? GPT_MODELS[0] : own || 'default';
+    if (listed.length) models = [...new Set([first, ...listed, ...(own ? [own] : [])])];
+  } catch { /* none saved */ }
+  codexList = { was, models };
+  return models;
 }

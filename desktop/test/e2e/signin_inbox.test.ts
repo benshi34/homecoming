@@ -25,8 +25,8 @@ before(() => {
   fs.writeFileSync(path.join(sb.corpus, 'identity.json'), JSON.stringify({ names: ['Ada Lovelace'], emails: ['ada.lovelace@gmail.com', 'ada@work.example'], usernames: [], phones: [] }));
   const codexHome = path.join(sb.home, '.codex');
   fs.mkdirSync(codexHome, { recursive: true });
-  fs.writeFileSync(path.join(codexHome, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'gpt-test-big', visibility: 'list' }, { slug: 'gpt-test-small', visibility: 'list' }, { slug: 'hidden-one', visibility: 'hide' }] }));
-  fs.writeFileSync(path.join(codexHome, 'config.toml'), 'model = "gpt-test-small"\n');
+  fs.writeFileSync(path.join(codexHome, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'gpt-6.3-astra', visibility: 'list' }, { slug: 'gpt-6.2-sol', visibility: 'list' }, { slug: 'gpt-6-luna', visibility: 'list' }, { slug: 'hidden-one', visibility: 'hide' }] }));
+  fs.writeFileSync(path.join(codexHome, 'config.toml'), 'model = "gpt-6.3-astra"\n');
   env = sandboxEnv(sb, { UMP_CLAUDE_CMD: path.join(DESKTOP, 'test/fakes/fake_claude.py'), UMP_CODEX_CMD: path.join(DESKTOP, 'test/fakes/fake_codex.py') });
   const st = path.join(sb.userData, 'state.json');
   fs.mkdirSync(sb.userData, { recursive: true });
@@ -47,17 +47,18 @@ test('AI Settings says Claude Code, your assistant, is signed in, and as whom; a
   assert.match(await p.locator('[data-testid=ai-your-model-status]').innerText(), /Signed in with ChatGPT/);
 });
 
-test('Codex with your ChatGPT account: its model can be picked, its own default first', async () => {
+test('Codex with your ChatGPT account: every model it lists is in the menu, whatever is picked, the default first', async () => {
   const p = run!.page;
   await p.locator('[data-testid=ai-provider-pick]').selectOption('codex');
   await p.locator('[data-testid=agent-not-yet] button[data-action=agent-not-yet-ok]').click(); // Do It for Me isn't here yet with Codex
   const model = p.locator('[data-testid=provider-detail] [data-testid=ask-model]');
   await model.waitFor();
-  await p.waitForFunction(() => (document.querySelector('[data-testid=ask-model]') as HTMLInputElement | null)?.placeholder.includes('gpt-test-small'));
-  const options = await p.locator('#ask-models option').evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value));
-  assert.deepEqual(options, ['gpt-test-small', 'gpt-test-big'], 'listed ones only, the default first');
-  await model.fill('gpt-test-big');
-  await until(p, 'model saved', (x) => x.ask.settings.models.codex === 'gpt-test-big');
+  const options = async () => (await model.locator('option').allInnerTexts()).slice(0, -1); // all but Other…
+  assert.deepEqual(await options(), ['GPT-6.2 Sol (default)', 'GPT-6.3 Astra', 'GPT-6 Luna'], 'listed ones only, the default first');
+  await model.selectOption('gpt-6.3-astra');
+  await until(p, 'model saved', (x) => x.ask.settings.models.codex === 'gpt-6.3-astra');
+  assert.equal((await options()).length, 3, 'still all of them');
+  assert.equal(await p.locator('[data-testid=yours-model]').inputValue(), 'gpt-6.2-sol', 'your model\'s is its own');
   await p.locator('[data-testid=ai-provider-pick]').selectOption('claude-code');
   await until(p, 'back to Claude Code', (x) => x.ask.settings.provider === 'claude-code');
 });

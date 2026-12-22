@@ -1,13 +1,14 @@
 // Query a Past You: you or a model write as someone you text. A model answers as you, from your library as it stood at a time
 // you pick. The reply is made by desktop/py/yourself.py (the harness's own loop: the chat, lookups, a draft, the draft
 // put in your words); this runs it, answers its model calls with the AI picked in AI Settings (text in, text out: the
-// model has no tools, and every lookup runs in that Python on this Mac), and keeps the conversations.
+// model has no tools, and every lookup runs in that Python on this Mac), and keeps the conversations. On your own trained
+// model (Train Your Own) that Python asks it itself, at Tinker: there's no model call here but a simulated text of theirs.
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AskFix, AskProvider } from '../shared/ask.ts';
-import { bubbles, clockAt, conversationId, DEFAULT_EXCHANGES, lastAt, selfIdeas, validExchangeCount, type YConversation, type YEvent, type YFaceless, type YIdea, type YInput, type YLookup, type YOpened, type YPerson, type YPortrait, type YPortraits, type YStage, type YTurn, versionsOf } from '../shared/yourself.ts';
+import { bubbles, clockAt, conversationId, DEFAULT_EXCHANGES, lastAt, selfIdeas, validExchangeCount, type YConversation, type YEvent, type YFaceless, type YIdea, type YInput, type YLookup, type YMine, type YOpened, type YPerson, type YPortrait, type YPortraits, type YStage, type YTurn, versionsOf } from '../shared/yourself.ts';
 import { lineSplitter } from './bridge.ts';
 import { childEnv, type Paths } from './paths.ts';
 import { tieToApp } from './tied.ts';
@@ -17,6 +18,8 @@ export interface YourselfHost {
   dir: string; // the app's user data: conversations and the lookup file live under it
   name(): string | null; // the person's name: who the model is told it is
   picked(): { provider: AskProvider; model: string };
+  mine(): YMine | null; // your own trained model, when the replies run on it; null: on the AI picked
+  tinkerKey(): string | null; // what it answers with: only ever in the environment of the program that asks it
   // One model call with the AI picked: these instructions, this text, the reply. Its errors are in plain words, with
   // the agent's own under detail and a way forward under fix (Ask.complete). parts: the text, cut where each round of
   // lookups began (yourself.py's asker), for an agent that can send them as blocks the API's prompt cache keeps.
@@ -26,6 +29,12 @@ export interface YourselfHost {
 }
 
 const LIMIT = 10 * 60_000; // a reply has ten minutes, as an answer in Ask does
+const CHANGED = 'The selected AI changed. Try Again to continue with it.';
+export const NO_TINKER_KEY = 'Your own model answers with your Tinker key. Add it in AI Settings.';
+// What to do about something wrong at Tinker (py/inkling.py's Trouble), where there's something to do in AI Settings.
+const TINKER_FIX: Record<string, AskFix> = { key: 'key', gone: 'model' };
+type Writer = Pick<YTurn, 'provider' | 'model' | 'trainedAt'>;
+const found = (l: YLookup[] = []) => l.filter((x) => !x.error).map(({ tool, arg, result }) => ({ tool, arg, result }));
 const CALL = 5 * 60_000; // and each model call five
 
 export class Yourself {
@@ -293,6 +302,22 @@ export class Yourself {
     for (const r of this.running.values()) r.stop.abort();
   }
 
+  // What answers as you: your own trained model, or the AI picked. A chat between two yous stays on the AI: your model
+  // learned from chats with other people, each with your real messages with that person in front of it, and here there are none.
+  private writer(person: YPerson): Writer {
+    const own = person.self === undefined ? this.host.mine() : null;
+    return own ? { provider: 'mine', model: own.id, trainedAt: own.trainedAt } : this.host.picked();
+  }
+
+  // What a reply is about to run on: your own model, the AI picked, or both (your model, with their side simulated by the
+  // AI). For someone, or for the last turn of a conversation, to be made again.
+  uses(a: { person?: YPerson; simulated?: boolean; id?: string }): { own: boolean; ai: boolean } {
+    const conv = a.id ? this.get(a.id) : null;
+    const person = conv?.person ?? a.person;
+    const own = !!person && this.writer(person).provider === 'mine';
+    return { own, ai: !own || (conv ? !conv.turns.at(-1)?.texts.length : !!a.simulated) };
+  }
+
   // What you typed as them, and the reply started. Events go to the window as "yourself-event", then "yourself-done".
   send(person: YPerson, version: string, input: YInput, now = new Date()): YConversation {
     const exchanges = 'topic' in input ? input.exchanges ?? DEFAULT_EXCHANGES : 1;
@@ -308,17 +333,18 @@ export class Yourself {
       const other = person.self ? { version: person.self, since: clockAt(person.self, now).toISOString() } : undefined;
       conv = { id, person, version, since, ...(other && { other }), createdAt: real, updatedAt: real, turns: [] };
     }
-    this.append(conv, input, this.host.picked(), now);
+    this.append(conv, input, this.writer(conv.person), now);
     this.go(conv, false, exchanges);
     return conv;
   }
 
-  private append(conv: YConversation, input: YInput, picked: { provider: AskProvider; model: string }, now: Date) {
+  private append(conv: YConversation, input: YInput, writer: Writer, now: Date) {
     const at = clockAt(conv.version, now, lastAt(conv)).toISOString();
     const incoming = 'text' in input ? { texts: [{ text: input.text, at }] } : { texts: [], partner: { topic: input.topic } };
     // Another you's clock keeps to its own day by the same rule, so the days after it stay out of its library.
     const otherAt = conv.other && clockAt(conv.other.version, now, conv.turns.at(-1)?.otherAt ?? conv.other.since).toISOString();
-    conv.turns.push({ ...incoming, at, ...(otherAt && { otherAt }), startedAt: now.toISOString(), provider: picked.provider, model: picked.model, lookups: [] });
+    conv.turns.push({ ...incoming, at, ...(otherAt && { otherAt }), startedAt: now.toISOString(),
+      provider: writer.provider, model: writer.model, ...(writer.trainedAt && { trainedAt: writer.trainedAt }), lookups: [] });
   }
 
   // The last reply again, in its place: one that failed or was stopped, or one you want another of.
@@ -329,7 +355,7 @@ export class Yourself {
     if (this.running.has(id)) throw new Error('Still writing the last reply.');
     // Their text stays when it was written (only the reply is made again), and with it what the other you looked up.
     conv.turns[conv.turns.length - 1] = { texts: last.texts, partner: last.partner, ...(last.texts.length && last.theirs && { theirs: last.theirs }), at: last.at, otherAt: last.otherAt,
-      startedAt: now.toISOString(), ...this.host.picked(), lookups: [] };
+      startedAt: now.toISOString(), ...this.writer(conv.person), lookups: [] };
     this.go(conv, true);
     return conv;
   }
@@ -391,17 +417,27 @@ export class Yourself {
     if (!ready) throw new Error('There\'s no library yet: read some sources first.');
     if (signal.aborted) return;
     if (made) emit({ t: 'stage', stage: first });
+    const changed = () => {
+      const now = this.writer(conv.person);
+      return now.provider !== turn.provider || now.model !== turn.model;
+    };
+    if (changed()) throw new Error(CHANGED);
+    const own = turn.provider === 'mine' ? this.host.mine() : null;
+    const key = own && this.host.tinkerKey();
+    if (own && !key) throw Object.assign(new Error(NO_TINKER_KEY), { fix: 'key' });
     const job = {
-      name: this.host.name() ?? 'Me', zone: this.zone(), person: conv.person, since: conv.since, at: turn.at, revise: true,
+      name: this.host.name() ?? 'Me', zone: this.zone(), person: conv.person, since: conv.since, at: turn.at, revise: true, ...(own && { mine: own.path }),
       partner: turn.texts.length ? undefined : turn.partner,
       ...(conv.other && { version: conv.version, other: conv.other, otherAt: turn.otherAt }),
-      turns: conv.turns.map((t) => ({ texts: t.texts, at: t.at, ...(t.otherAt && { otherAt: t.otherAt }), reply: t === turn ? null : t.reply ?? null })),
+      // Two yous: with what each looked up before, so asked again it still has it.
+      turns: conv.turns.map((t) => ({ texts: t.texts, at: t.at, ...(t.otherAt && { otherAt: t.otherAt }), reply: t === turn ? null : t.reply ?? null,
+        ...(conv.other && { lookups: found(t.lookups), theirs: { lookups: found(t.theirs?.lookups) } }) })),
     };
     // What a failed model call said, whole: the Python hears only its first line.
     const got: { failed: (Error & { detail?: string; fix?: AskFix }) | null; said: string | null; problem: string | null } = { failed: null, said: null, problem: null };
     await new Promise<void>((resolve, reject) => {
       const p = spawn(this.host.paths.python, ['-u', this.script, 'reply', '--known', this.known],
-        { cwd: this.host.paths.repo, env: childEnv(this.host.paths, process.env), stdio: ['pipe', 'pipe', 'pipe'] });
+        { cwd: this.host.paths.repo, env: { ...childEnv(this.host.paths, process.env), ...(key && { TINKER_API_KEY: key }) }, stdio: ['pipe', 'pipe', 'pipe'] });
       tieToApp(p);
       let err = '';
       const kill = () => p.kill('SIGKILL');
@@ -413,7 +449,7 @@ export class Yourself {
         if (!signal.aborted && p.exitCode === null && p.stdin.writable) p.stdin.write(`${JSON.stringify(o)}\n`);
       };
       const split = lineSplitter((line) => {
-        let e: { type?: string; id?: number; stage?: string; system?: string; user?: string; parts?: unknown; text?: string; side?: string } & Partial<YLookup>;
+        let e: { type?: string; id?: number; stage?: string; system?: string; user?: string; parts?: unknown; text?: string; side?: string; why?: string; detail?: string } & Partial<YLookup>;
         try {
           e = JSON.parse(line);
         } catch {
@@ -421,12 +457,11 @@ export class Yourself {
         }
         if (signal.aborted) return;
         if (e.type === 'model') {
-          const picked = this.host.picked();
-          if (picked.provider !== turn.provider || picked.model !== turn.model) {
-            answer({ id: e.id, error: 'The selected AI changed. Try Again to continue with it.' });
+          if (changed()) {
+            answer({ id: e.id, error: CHANGED });
             return;
           }
-          emit({ t: 'stage', stage: e.stage === 'partner' ? 'partner' : e.stage === 'revise' ? 'revising' : turn.lookups.length ? 'reading' : 'writing' });
+          emit({ t: 'stage', stage: e.stage === 'partner' ? 'partner' : 'writing' });
           const user = String(e.user ?? '');
           // Only parts that are the text itself, joined: anything else, and the text goes whole.
           const parts = Array.isArray(e.parts) && e.parts.length && e.parts.every((x) => typeof x === 'string' && x) && e.parts.join('') === user ? e.parts as string[] : undefined;
@@ -436,6 +471,11 @@ export class Yourself {
               got.failed = x;
               answer({ id: e.id, error: x.message });
             });
+        } else if (e.type === 'stage') { // your own model, about to write or slow to: there's no call here to turn down
+          if (changed()) {
+            got.problem = CHANGED;
+            kill();
+          } else emit({ t: 'stage', stage: e.stage === 'waiting' ? 'waiting' : 'writing' });
         } else if (e.type === 'partner') {
           // Another you's texts, one a line, as yours are; anyone else's, the one text.
           turn.texts = (conv.other ? bubbles(String(e.text)) : [String(e.text)]).map((text) => ({ text, at: turn.at }));
@@ -443,22 +483,14 @@ export class Yourself {
           emit({ t: 'stage', stage: 'writing' }, true);
         } else if (e.type === 'lookup') {
           const lookup: YLookup = { tool: String(e.tool), arg: String(e.arg ?? ''), rows: Number(e.rows ?? 0), error: e.error ?? undefined, seconds: e.seconds ?? undefined, result: String(e.result ?? '') };
-          if (e.side === 'theirs') { // the other you looking something up: still its side being written
-            (turn.theirs ??= { lookups: [] }).lookups.push(lookup);
-            emit({ t: 'lookup', lookup, side: 'theirs' });
-            return;
-          }
-          turn.lookups.push(lookup);
-          emit({ t: 'stage', stage: 'looking' });
-          emit({ t: 'lookup', lookup });
-        } else if (e.type === 'draft' && e.side === 'theirs') {
-          (turn.theirs ??= { lookups: [] }).draft = String(e.text ?? '');
-          emit({ t: 'draft', text: turn.theirs.draft, side: 'theirs' });
+          (e.side === 'theirs' ? (turn.theirs ??= { lookups: [] }) : turn).lookups.push(lookup); // theirs: the other you's
         } else if (e.type === 'draft') {
-          turn.draft = String(e.text ?? '');
-          emit({ t: 'draft', text: turn.draft });
+          (e.side === 'theirs' ? (turn.theirs ??= { lookups: [] }) : turn).draft = String(e.text ?? '');
         } else if (e.type === 'reply') got.said = String(e.text ?? '');
-        else if (e.type === 'error') got.problem = String(e.text ?? '');
+        else if (e.type === 'error') {
+          got.problem = String(e.text ?? '');
+          if (e.why) got.failed = Object.assign(new Error(got.problem), { detail: e.detail ?? undefined, fix: TINKER_FIX[e.why] });
+        }
       });
       p.stdout.setEncoding('utf8').on('data', (d: string) => split.push(d));
       p.stderr.setEncoding('utf8').on('data', (d: string) => (err = (err + d).slice(-2000)));
@@ -466,7 +498,7 @@ export class Yourself {
       p.on('close', (code) => {
         split.end();
         signal.removeEventListener('abort', kill);
-        if (code === 0 || signal.aborted) resolve();
+        if (code === 0 || signal.aborted || got.problem !== null) resolve();
         else reject(new Error(err.trim().split('\n').at(-1) || `The reply stopped (exit ${code}).`));
       });
       p.stdin.write(`${JSON.stringify(job)}\n`);

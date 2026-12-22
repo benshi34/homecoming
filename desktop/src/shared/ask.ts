@@ -2,7 +2,7 @@
 // your data, and the conversation as it's shown and saved.
 
 export type AskProvider = 'claude-code' | 'codex' | 'anthropic' | 'openai' | 'local';
-export type KeyKind = 'anthropic' | 'openai'; // the API keys the app keeps
+export type KeyKind = 'anthropic' | 'openai' | 'tinker'; // the API keys the app keeps; tinker: to train your own model (shared/training.ts)
 
 // Every provider runs one of two agent harnesses, the Claude Code or Codex CLI on this Mac, signed in a different way.
 export interface ProviderInfo {
@@ -13,22 +13,28 @@ export interface ProviderInfo {
   short: string; // the same in a few words, for the toolbar
   cloud: boolean; // the data leaves this Mac
   needsKey?: KeyKind;
-  models: string[]; // offered in the model field; the first is the default ("default": the harness's own choice)
+  models: string[]; // offered in its menu, the default first (a local server's own are in LocalStatus)
 }
 
-const CLAUDE_MODELS = ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'];
+const CLAUDE_MODELS = ['claude-sonnet-5-5', 'claude-fable-5-2', 'claude-opus-5-6', 'claude-opus-5-5', 'claude-sonnet-5-6', 'claude-haiku-5-5'];
+// Codex's, as it listed them on 2026-12-21: for a Mac whose Codex hasn't saved a list of its own yet (main/ask.ts codexModels).
+export const GPT_MODELS = ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-luna'];
 export const PROVIDERS: ProviderInfo[] = [
   { id: 'claude-code', harness: 'claude-code', name: 'Claude Code', auth: 'Your claude.ai account', short: 'claude.ai account', cloud: true, models: CLAUDE_MODELS },
   { id: 'anthropic', harness: 'claude-code', name: 'Claude Code', auth: 'An Anthropic API key', short: 'API key', cloud: true, needsKey: 'anthropic', models: CLAUDE_MODELS },
-  { id: 'codex', harness: 'codex', name: 'Codex', auth: 'Your ChatGPT account', short: 'ChatGPT account', cloud: true, models: ['default'] },
-  { id: 'openai', harness: 'codex', name: 'Codex', auth: 'An OpenAI API key', short: 'API key', cloud: true, needsKey: 'openai', models: ['default'] },
+  { id: 'codex', harness: 'codex', name: 'Codex', auth: 'Your ChatGPT account', short: 'ChatGPT account', cloud: true, models: GPT_MODELS },
+  { id: 'openai', harness: 'codex', name: 'Codex', auth: 'An OpenAI API key', short: 'API key', cloud: true, needsKey: 'openai', models: GPT_MODELS },
   // Codex only as the harness (the free CLI that runs the lookups): the model is the one on this Mac, no OpenAI account.
-  { id: 'local', harness: 'codex', name: 'Codex harness', auth: 'A model on this Mac', short: 'local model', cloud: false, models: ['default'] },
+  { id: 'local', harness: 'codex', name: 'Codex harness', auth: 'A model on this Mac', short: 'local model', cloud: false, models: [] },
 ];
 export const PROVIDER = Object.fromEntries(PROVIDERS.map((p) => [p.id, p])) as Record<AskProvider, ProviderInfo>;
-// Your model, the model of you that replies in Query a Past You: for now always Codex with your ChatGPT account, whichever
-// AI does the rest of the work (your assistant, picked in AI Settings).
+// Your model, the model of you that replies in Query a Past You, runs on any of these too, picked on its own in AI Settings
+// (AskSettings.yours), whichever does the rest of the work (your assistant). This one until another is.
 export const YOUR_MODEL: AskProvider = 'codex';
+// Who writes what your own trained model learns from, and what it's checked beside (Train Your Own), whatever's picked.
+export const TEACHER: AskProvider = 'codex';
+// One of them in a sentence, as who writes: "Codex", "Claude Code", "the model on this Mac".
+export const aiName = (p: AskProvider) => (p === 'local' ? 'the model on this Mac' : PROVIDER[p].name);
 // "Codex (your ChatGPT account)", "Claude Code (an Anthropic API key)": the AI picked, in a sentence.
 export const providerLabel = (id: string) => {
   const p = PROVIDER[id as AskProvider];
@@ -72,6 +78,7 @@ export const LINKS = {
   codex: { label: 'Get Codex', url: 'https://developers.openai.com/codex/cli' },
   anthropic: { label: 'console.anthropic.com', url: 'https://console.anthropic.com/settings/keys' },
   openai: { label: 'platform.openai.com', url: 'https://platform.openai.com/api-keys' },
+  tinker: { label: 'tinker-console.thinkingmachines.ai', url: 'https://tinker-console.thinkingmachines.ai/' },
 } as const;
 
 // What each cloud provider keeps of what's sent, and the setting that keeps it to the least. Checked 2026-10-12
@@ -138,12 +145,26 @@ export function retentionOk(s: AskSettings, p: AskProvider, now = new Date()): b
 export interface AskSettings {
   provider: AskProvider;
   providerChosen?: boolean; // an explicit choice, including the default provider, survives first-run recommendations
-  models: Partial<Record<AskProvider, string>>;
+  models: Partial<Record<AskProvider, string>>; // the one picked; none: the default (modelNow)
+  modelMenu?: boolean; // picked from the menu there is now, not typed (store.ts normalizeAsk)
+  yours?: AskProvider; // what your model runs on, once it's been picked (YOUR_MODEL until then)
+  yourModels?: Partial<Record<AskProvider, string>>; // and the model each runs for it, once one's been set there
   localServer: LocalServer;
   localUrl: string; // its address
   retention: Partial<Record<AskProvider, string>>; // when the person confirmed the provider's settings
 }
-export const DEFAULT_ASK: AskSettings = { provider: 'claude-code', models: {}, localServer: 'ollama', localUrl: LOCAL_SERVERS.ollama.url, retention: {} };
+export const DEFAULT_ASK: AskSettings = { provider: 'claude-code', models: {}, modelMenu: true, localServer: 'ollama', localUrl: LOCAL_SERVERS.ollama.url, retention: {} };
+
+// The settings as your model runs: what's picked for it, with its own models. The rest (keys, the local server, the data
+// settings you checked) is the same for both.
+export function yourSettings(s: AskSettings): AskSettings {
+  return { ...s, provider: s.yours ?? YOUR_MODEL, models: s.yourModels ?? {} };
+}
+// The models offered for one, the default first: what Codex lists on this Mac, else the built-in ones.
+export const modelsOf = (v: { gpt?: string[] }, p: AskProvider): string[] => (PROVIDER[p]?.models === GPT_MODELS && v.gpt?.length ? v.gpt : PROVIDER[p]?.models ?? []);
+// The model it runs now: the one picked, else the default. "default": whichever Codex chooses itself.
+export const modelNow = (v: { settings: AskSettings; gpt?: string[] }): string => v.settings.models[v.settings.provider] || modelsOf(v, v.settings.provider)[0] || '';
+export const yourAgent = <T extends { settings: AskSettings }>(v: T): T => ({ ...v, settings: yourSettings(v.settings) });
 
 // ---------------------------------------------------------------- can the chosen agent answer?
 
@@ -155,8 +176,9 @@ export interface SignIn { state: 'in' | 'out' | 'unknown'; who?: string; how?: s
 export interface AgentState {
   settings: AskSettings;
   installed: { 'claude-code': boolean; codex: boolean };
-  keys: { anthropic: boolean; openai: boolean }; // which keys are saved
+  keys: { anthropic: boolean; openai: boolean; tinker?: boolean }; // which keys are saved
   local?: LocalStatus;
+  gpt?: string[]; // the models Codex lists on this Mac, the default first
   signIn?: Partial<Record<'claude-code' | 'codex', SignIn>>;
 }
 
@@ -226,7 +248,7 @@ export type AskFix = 'sign-in' | 'key' | 'model' | 'local' | 'install';
 
 // Who runs the model: the one a key's from, or whose account it is.
 export const companyOf = (p: AskProvider) => (PROVIDER[p]?.harness === 'codex' ? 'OpenAI' : 'Anthropic');
-export const keyCompany = (k: KeyKind) => ({ anthropic: 'Anthropic', openai: 'OpenAI' })[k];
+export const keyCompany = (k: KeyKind) => ({ anthropic: 'Anthropic', openai: 'OpenAI', tinker: 'Tinker' })[k];
 
 // An agent's own error (its last words, or stderr) as a sentence with a way forward. The raw text stays under Details.
 export function explainError(provider: AskProvider, raw: string, opts: { localUrl?: string; localServer?: LocalServer; model?: string } = {}): { text: string; fix?: AskFix } {
@@ -368,11 +390,13 @@ export function answerOf(events: AskEvent[]): string {
   return events.slice(last + 1).filter((e): e is Extract<AskEvent, { t: 'text' }> => e.t === 'text').map((e) => e.text.trim()).join('\n\n');
 }
 
-// "claude-sonnet-5-5" -> "Sonnet 5.5"; other names as they are.
+// "claude-sonnet-5-5" -> "Sonnet 5.5", "gpt-6.2-sol" -> "GPT-6.2 Sol"; other names as they are.
 export function modelLabel(id: string): string {
   if (!id || id === 'default') return 'Default model';
   const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id);
   if (m) return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}`;
+  const g = /^gpt-(\d+(?:\.\d+)?)(?:-([a-z]+))?$/.exec(id);
+  if (g) return `GPT-${g[1]}${g[2] ? ` ${g[2][0].toUpperCase()}${g[2].slice(1)}` : ''}`;
   // A name with its maker first ("openai/gpt-oss-20b", "moonshotai/Kimi-K3.1-Pro:peft:262144"): by who made it.
   const t = /^(thinkingmachines|moonshotai|deepseek-ai|zai-org|Qwen|openai|nvidia)\/([^:;]+)/.exec(id);
   if (t) {

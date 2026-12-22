@@ -80,6 +80,7 @@ function App() {
     });
     let n = 0;
     const offT = api.onToast((t) => {
+      if (t.about === 'training' && document.querySelector('[data-testid=train-page]')) return; // it says so itself
       const id = ++n;
       // A newer one about the same source takes the older one's place (skipped, then set aside: only the last is so).
       setToasts((ts) => [...ts.filter((x) => x.text !== t.text && !(t.about && x.about === t.about)).slice(-2), { id, ...t }]);
@@ -95,6 +96,7 @@ function App() {
       if (cmd === 'show-assistant') animate(() => openSignpost());
       if (cmd === 'show-home') animate(() => { toMain(); setNav('home'); });
       if (cmd === 'show-ai') animate(() => { toMain(); setNav('ai'); });
+      if (cmd === 'show-training') animate(() => { toMain(); setNav('train'); });
       if (cmd === 'show-setup') animate(() => { toMain(); setNav('general'); });
       if (cmd.startsWith('open-source:')) animate(() => { toMain(); setFocus({ id: cmd.slice(12), n: Date.now() }); });
     });

@@ -580,24 +580,27 @@ export interface TheyKnow {
 // Core Memories (explore.py core): the moments that stand out in your life (trips, big days, news, firsts, and
 // conversations that ran deep), each with the one feeling it most likely held, by rules. glow: how much it stands out,
 // 0 to 1. A person's key is null when they have no page in Your People. texts: up to 10 from those days, the ones that
-// say most first (a conversation's are in talk instead).
+// say most first (a conversation's are in talk instead), each with whether it's yours, the sender's key (null when
+// they have none, or it's yours), its time there ("YYYY-MM-DDTHH:MM") and a short id of its conversation.
+export interface CoreText { from: string; text: string; rowid: number; me: boolean; key: string | null; at: string | null; chat: string | null }
 export const FEELINGS = ['joy', 'love', 'calm', 'nerves', 'sadness', 'anger'] as const;
 export type Feeling = typeof FEELINGS[number];
 export const isFeeling = (x: unknown): x is Feeling => typeof x === 'string' && (FEELINGS as readonly string[]).includes(x);
 export type CoreKind = 'trip' | 'day' | 'news' | 'birthday' | 'first' | 'talk';
-// A conversation, one on one, on one day: what made it stand out (sub), the stretch it's about (from, to: times there,
-// "YYYY-MM-DDTHH:MM"), that day's texts with them against their usual day's, and up to 20 of them in order, the ones
-// that say most and those around them. rowid: the text to open the conversation at.
+// A conversation, one on one, on one day: what made it stand out (sub), that day's talk from its first text to its last
+// (from, to: times there, "YYYY-MM-DDTHH:MM"), its texts against their usual day's, and up to 20 of them: one unbroken
+// stretch of one chat, none left out, the one that says most. more: that day's texts not shown. rowid: the text to open
+// the conversation at.
 export type TalkSub = 'words' | 'serious' | 'night' | 'love';
 export interface CoreTalk {
-  sub: TalkSub; with: string; key: string | null; from: string; to: string; texts: number; usual: number; rowid: number;
+  sub: TalkSub; with: string; key: string | null; from: string; to: string; texts: number; more: number; usual: number; rowid: number;
   lines: { from: string; me: boolean; text: string; rowid: number; at: string }[];
 }
 export interface CoreMoment {
   id: string; kind: CoreKind; start: string; end: string; days: number; title: string; line: string; feeling: Feeling; feeling_why: string;
   score: number; glow: number; cover: number | null; sample: number[]; photos: number; favorites: number; messages: number;
   place: string | null; country: string | null; people: { name: string; key: string | null; photos: number; messages: number }[];
-  why: string[]; texts: { from: string; text: string; rowid: number }[]; scenes: string[]; photos_title: string | null; trip: string | null; wished?: number;
+  why: string[]; texts: CoreText[]; scenes: string[]; photos_title: string | null; trip: string | null; wished?: number;
   talk?: CoreTalk;
 }
 export interface CoreMemories {
@@ -609,6 +612,23 @@ export interface CoreMemories {
 // What the assistant read in each moment when asked (its feeling and a caption), and the ones you recolored yourself,
 // kept on this Mac (main core_feelings.ts). by: the assistant that read them; reading: it's reading them now. hidden:
 // the ones you hid (the assistant doesn't read those).
+// What the assistant gave a moment, and what it read (coreRead), so a moment that now reads differently is read again.
+export type CoreAi = { feeling: Feeling; line: string; read?: string };
 export interface CoreFeelings {
-  ai: Record<string, { feeling: Feeling; line: string }>; by: string | null; at: string | null; mine: Record<string, Feeling>; hidden: string[]; reading?: boolean;
+  ai: Record<string, CoreAi>; by: string | null; at: string | null; mine: Record<string, Feeling>; hidden: string[]; reading?: boolean;
+}
+
+// What the assistant reads of a moment, in short: its kind and the texts it carries. A moment whose texts change is
+// read again rather than keeping a color and caption from what it said before.
+export function coreRead(m: CoreMoment): string {
+  let h = 0x811c9dc5;
+  for (const ch of `${m.kind}|${(m.talk?.lines ?? m.texts).map((x) => x.rowid).join(',')}`) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193);
+  return (h >>> 0).toString(36);
+}
+// The assistant's color and caption for a moment, if they're still for what it says now. One from before reads were
+// kept with what they read is kept for a day or a trip; a conversation's came from texts it no longer shows.
+export function aiFor(m: CoreMoment, f: CoreFeelings | null): CoreAi | undefined {
+  const ai = f?.ai[m.id];
+  if (!ai) return undefined;
+  return (ai.read ? ai.read === coreRead(m) : m.kind !== 'talk') ? ai : undefined;
 }

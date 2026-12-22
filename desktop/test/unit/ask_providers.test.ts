@@ -10,9 +10,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Ask } from '../../src/main/ask.ts';
+import { Ask, codexModels } from '../../src/main/ask.ts';
 import { resolvePaths } from '../../src/main/paths.ts';
-import { type AskConversation, type AskEvent, type AskSettings, DEFAULT_ASK, thoughtsOf } from '../../src/shared/ask.ts';
+import { type AskConversation, type AskEvent, type AskSettings, DEFAULT_ASK, GPT_MODELS, thoughtsOf, yourSettings } from '../../src/shared/ask.ts';
 import { fakeModelServer } from '../fakes/model_servers.ts';
 
 const DESKTOP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -270,7 +270,7 @@ test('Claude Code whose lookup tools didn\'t start: it stops, rather than answer
   assert.match(a.turn.errorDetail ?? '', /^The app's lookup tools didn't start for Claude Code \(failed\), so it stopped rather than answer without your data\./);
 });
 
-test('Codex with your ChatGPT account, the model field left empty: run with the model the field shows as its default', async () => {
+test('an older Codex, without GPT-6.2 Sol: run with the model the menu shows as its default, the one it is set to', async () => {
   settings.provider = 'codex';
   settings.models = {};
   const home = path.join(root, 'home');
@@ -280,7 +280,8 @@ test('Codex with your ChatGPT account, the model field left empty: run with the 
   plan('codex-plan.json', { answer: 'Seven.', notes: false, steps: [] });
   await answer('How much is there?');
   const ran = codexLog();
-  assert.equal(ran.args[ran.args.indexOf('--model') + 1], 'gpt-test-small', 'what the field says it uses (these runs ignore ~/.codex otherwise)');
+  assert.equal(ran.args[ran.args.indexOf('--model') + 1], 'gpt-test-small', 'what the menu says it uses (these runs ignore ~/.codex otherwise)');
+  fs.rmSync(path.join(home, '.codex'), { recursive: true });
 });
 
 test('an agent that fails says so in plain words, keeps its own under Details, isn\'t taken for the answer, and can be asked again', async () => {
@@ -394,7 +395,7 @@ test('Query a Past You names its own AI (your model, Codex): it runs there, with
   settings.provider = 'claude-code';
   for (const f of ['claude.json', 'codex.json']) fs.rmSync(path.join(root, f), { force: true });
   plan('codex-plan.json', { answer: 'see you then', notes: false, steps: [] });
-  assert.equal(await ask.complete('THEM:\nsee you friday?\n\nADA LOVELACE:', 60_000, { system: 'You are Ada Lovelace.', provider: 'codex' }), 'see you then');
+  assert.equal(await ask.complete('THEM:\nsee you friday?\n\nADA LOVELACE:', 60_000, { system: 'You are Ada Lovelace.', as: { ...settings, provider: 'codex' } }), 'see you then');
   const ran = codexLog();
   assert.equal(ran.prompt, 'THEM:\nsee you friday?\n\nADA LOVELACE:');
   const file = ran.args.find((a: string) => a.startsWith('model_instructions_file='));
@@ -408,24 +409,65 @@ test('a reply your model (Codex) is writing stops when asked, at once', async ()
   plan('codex-plan.json', { steps: [{ sleep: 30 }], answer: 'too late' });
   const stop = new AbortController();
   const t0 = Date.now();
-  const going = ask.complete('THEM:\nyou there?\n\nADA LOVELACE:', 60_000, { system: 'You are Ada Lovelace.', provider: 'codex', signal: stop.signal });
+  const going = ask.complete('THEM:\nyou there?\n\nADA LOVELACE:', 60_000, { system: 'You are Ada Lovelace.', as: { ...settings, provider: 'codex' }, signal: stop.signal });
   await new Promise((r) => setTimeout(r, 800));
   stop.abort();
   await assert.rejects(going, /Stopped/);
   assert.ok(Date.now() - t0 < 6_000, `stopped in ${Date.now() - t0} ms`);
 });
 
-test('a key for an AI no longer offered (Tinker\'s) is forgotten when the app starts; the others are kept', () => {
+test('many Codex messages at once (Train Your Own): the first alone, renewing the sign-in if it is due, then beside each other', async () => {
+  settings.provider = 'claude-code';
+  plan('codex-plan.json', { steps: [{ sleep: 2 }], answer: 'yes', notes: false });
+  const inner = ask as unknown as { renewed: number; codexRun(...a: unknown[]): Promise<void> };
+  const real = inner.codexRun;
+  let now = 0;
+  const seen: number[] = []; // how many were under way as each started
+  inner.codexRun = async function (...a) {
+    seen.push(++now);
+    try {
+      await real.apply(this, a);
+    } finally {
+      now--;
+    }
+  };
+  const send = (signal?: AbortSignal) => ask.complete('THEM:\nyou there?', 60_000, { system: 'You are Ada Lovelace.', as: { ...settings, provider: 'codex' }, together: true, signal });
+  try {
+    inner.renewed = 0;
+    assert.deepEqual(await Promise.all([send(), send(), send(), send()]), ['yes', 'yes', 'yes', 'yes']);
+    assert.deepEqual(seen, [1, 1, 2, 3]);
+    // An answer you're waiting for isn't behind them.
+    seen.length = 0;
+    const many = [send(), send()];
+    await new Promise((r) => setTimeout(r, 1000));
+    const yours = ask.complete('THEM:\nand you?', 60_000, { system: 'You are Ada Lovelace.', as: { ...settings, provider: 'codex' } });
+    assert.deepEqual(await Promise.all([...many, yours]), ['yes', 'yes', 'yes']);
+    assert.deepEqual(seen, [1, 2, 3]);
+    // One stopped says nothing about the sign-in; one that fails has the next go alone again.
+    const stop = new AbortController();
+    const stopped = send(stop.signal);
+    setTimeout(() => stop.abort(), 300);
+    await assert.rejects(stopped, /Stopped/);
+    assert.ok(inner.renewed > 0);
+    plan('codex-plan.json', { fail: '401 Unauthorized: token expired' });
+    await assert.rejects(send());
+    assert.equal(inner.renewed, 0);
+  } finally {
+    inner.codexRun = real;
+  }
+});
+
+test('a key for an AI no longer offered is forgotten when the app starts; the others are kept, Tinker\'s too', () => {
   const dir = path.join(root, 'userData-old');
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'ask-keys.json'), JSON.stringify({ anthropic: 'a', openai: 'o', tinker: 't' }), { mode: 0o600 });
+  fs.writeFileSync(path.join(dir, 'ask-keys.json'), JSON.stringify({ anthropic: 'a', openai: 'o', tinker: 't', retired: 'r' }), { mode: 0o600 });
   const old = new Ask({
     paths: resolvePaths({ HOME: path.join(root, 'home'), CORPUS_DIR: corpus, UMP_REPO: path.dirname(DESKTOP), UMP_PYTHON: PY }, DESKTOP),
     dir, settings: () => settings, name: () => 'Ada Lovelace', log: () => undefined, send: () => undefined,
     crypt: { available: () => true, encrypt: (s) => Buffer.from(s), decrypt: (b) => b.toString() },
   });
   try {
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'ask-keys.json'), 'utf8')), { anthropic: 'a', openai: 'o' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'ask-keys.json'), 'utf8')), { anthropic: 'a', openai: 'o', tinker: 't' });
     assert.equal((fs.statSync(path.join(dir, 'ask-keys.json')).mode & 0o777), 0o600);
   } finally {
     old.close();
@@ -447,24 +489,81 @@ test('the local model\'s server: something answering at its address, checked on 
     assert.equal(ask.localStatus()?.url, 'http://127.0.0.1:9/v1');
     settings.localUrl = 'http://192.0.2.1:11434/v1';
     assert.equal((await ask.checkLocal(true)).status.up, null, 'not an address on this Mac: never asked');
-    assert.deepEqual(await ask.models('local'), ['default']);
   } finally {
     await srv.close();
   }
 });
 
-test('models: the built-in lists, and a local server\'s own', async () => {
-  assert.deepEqual(await ask.models('anthropic'), ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5']);
-  assert.deepEqual(await ask.models('openai'), ['default']);
-  const srv = await fakeModelServer(['qwen3:8b', 'gpt-oss:20b']);
+test('a local server\'s models: its own only, looked at again as they change', async () => {
+  settings.provider = 'local';
+  settings.models = {};
+  const had = ['qwen3:8b', 'gpt-oss:20b'];
+  const srv = await fakeModelServer(had);
   settings.localUrl = `${srv.url}/v1`;
   try {
-    assert.deepEqual(await ask.models('local'), ['gpt-oss:20b', 'qwen3:8b'], 'its own only: "default" would download one');
+    assert.deepEqual((await ask.checkLocal(true)).status.models, ['qwen3:8b', 'gpt-oss:20b']);
+    assert.equal((await ask.checkLocal(true)).changed, false);
+    had.push('llama:8b');
+    assert.equal((await ask.checkLocal(true)).changed, true, 'one downloaded since: the menu hears of it');
   } finally {
     await srv.close();
   }
-  settings.localUrl = 'http://127.0.0.1:9/v1';
-  assert.deepEqual(await ask.models('local'), ['default'], 'no server: nothing to pick yet (and Ask says so)');
+  assert.equal(ask.model(settings), '', 'none picked: nothing to run (and Ask says so)');
+});
+
+test('the models Codex lists: GPT-6.2 Sol first, whatever your Codex is set to; without it, your Codex\'s own', () => {
+  const home = path.join(root, 'codex-home');
+  const lists = (slugs: string[], config = '') => {
+    fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.codex/models_cache.json'), JSON.stringify({ models: [...slugs.map((slug) => ({ slug, visibility: 'list' })), { slug: 'gpt-hidden', visibility: 'hide' }] }));
+    fs.writeFileSync(path.join(home, '.codex/config.toml'), config);
+    return codexModels(home);
+  };
+  assert.deepEqual(codexModels(home), GPT_MODELS, 'none saved yet: the built-in ones');
+  assert.equal(GPT_MODELS[0], 'gpt-6.2-sol');
+  assert.deepEqual(lists(['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-luna'], 'model = "gpt-6.3-astra"\n'), ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6-luna']);
+  assert.deepEqual(lists(['gpt-6.3-astra', 'gpt-6.2-sol'], 'model = "gpt-mine"\n'), ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-mine'], 'one of yours is offered too');
+  assert.deepEqual(lists(['gpt-6-sol', 'gpt-6-luna'], 'model = "gpt-6-luna"\n'), ['gpt-6-luna', 'gpt-6-sol'], 'an older Codex: what it is set to');
+  assert.deepEqual(lists(['gpt-6-sol', 'gpt-6-luna']), ['default', 'gpt-6-sol', 'gpt-6-luna'], 'or whichever it chooses');
+});
+
+test('with none picked Codex runs GPT-6.2 Sol, with your account or a key; one picked runs instead', async () => {
+  process.env.UMP_ASK_OPENAI_KEY = 'sk-made-up';
+  plan('codex-plan.json', { answer: 'ok', notes: false, steps: [] });
+  const ran = async (provider: 'codex' | 'openai', models: AskSettings['models']) => {
+    await ask.complete('Hello', 60_000, { as: { ...settings, provider, models } });
+    const { args } = codexLog();
+    return args.includes('--model') ? args[args.indexOf('--model') + 1] : null;
+  };
+  try {
+    assert.equal(await ran('codex', {}), 'gpt-6.2-sol');
+    assert.equal(await ran('openai', { codex: 'gpt-6-luna' }), 'gpt-6.2-sol', 'a pick is for the one it was made with');
+    assert.equal(await ran('codex', { codex: 'gpt-6.3-astra' }), 'gpt-6.3-astra');
+    assert.equal(await ran('codex', { codex: 'default' }), null, 'whichever Codex chooses');
+  } finally {
+    delete process.env.UMP_ASK_OPENAI_KEY;
+  }
+});
+
+test('any of them writes as you, on its own model, and leaves your assistant as it is', async () => {
+  Object.assign(process.env, { UMP_ASK_OPENAI_KEY: 'sk-made-up', UMP_ASK_ANTHROPIC_KEY: 'sk-ant-made-up' });
+  Object.assign(settings, { provider: 'codex', models: { codex: 'gpt-6.3-astra' } });
+  try {
+    for (const [provider, model] of [['claude-code', 'claude-opus-5-6'], ['anthropic', 'claude-haiku-5-5'], ['codex', 'gpt-6-luna'], ['openai', 'gpt-6.1-terra']] as const) {
+      const claude = provider === 'claude-code' || provider === 'anthropic';
+      for (const f of ['claude.json', 'codex.json']) fs.rmSync(path.join(root, f), { force: true });
+      plan(claude ? 'claude-plan.json' : 'codex-plan.json', { answer: `from ${provider}`, notes: false, steps: [] });
+      const as = yourSettings({ ...settings, yours: provider, yourModels: { [provider]: model } });
+      assert.equal(await ask.complete('THEM:\nhey\n\nADA LOVELACE:', 60_000, { system: 'You are Ada Lovelace.', as }), `from ${provider}`);
+      assert.ok(!fs.existsSync(path.join(root, claude ? 'codex.json' : 'claude.json')), `${provider}: the other isn't run`);
+      const { args } = claude ? claudeLog() : codexLog();
+      assert.equal(args[args.indexOf('--model') + 1], model);
+    }
+    assert.deepEqual([settings.provider, settings.models], ['codex', { codex: 'gpt-6.3-astra' }]);
+  } finally {
+    delete process.env.UMP_ASK_OPENAI_KEY;
+    delete process.env.UMP_ASK_ANTHROPIC_KEY;
+  }
 });
 
 test('conversations are listed newest first and can be removed; keys are kept encrypted', () => {

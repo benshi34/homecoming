@@ -1,6 +1,7 @@
 import type { AskConversation, AskEvent, AskProvider, AskSettings, AskSummary, KeyKind } from '../shared/ask.ts';
 import type { ExploreProgress } from '../shared/explore.ts';
 import type { AskView, DirectoryEntry, ExportPart, LibrarySizes, Onboarding, Settings, Snapshot } from '../shared/types.ts';
+import type { TrainCompare, TrainingState, TrainSettings, TrainSurvey } from '../shared/training.ts';
 import type { Release } from '../shared/version.ts';
 import type { YConversation, YFaceless, YIdea, YOpened, YPerson, YPortrait, YPortraits, YPush } from '../shared/yourself.ts';
 
@@ -34,6 +35,18 @@ export interface Api {
   onAsk(cb: (channel: 'ask-event' | 'ask-done', payload: AskPush) => void): () => void;
   yourself: YourselfApi;
   onYourself(cb: (channel: 'yourself-event' | 'yourself-done', payload: YPush) => void): () => void;
+  train: TrainApi;
+  onTraining(cb: (t: TrainingState) => void): () => void; // a run's numbers as they move, between snapshots
+}
+
+// Train Your Own (main train.ts op). One that didn't work says why, in words.
+type TrainDone = { ok: true; error?: undefined } | { ok?: undefined; error: string };
+export interface TrainApi {
+  (op: { op: 'survey' }): Promise<TrainSurvey | { error: string }>;
+  (op: { op: 'check-key' }): Promise<{ ok: true } | { ok: false; text: string }>;
+  (op: { op: 'start'; settings: TrainSettings } | { op: 'pause' | 'resume' | 'discard' | 'own' } | { op: 'use'; model: string | null }): Promise<TrainDone>;
+  (op: { op: 'delete'; model: string; here?: boolean }): Promise<TrainDone & { here?: true }>; // here: Tinker couldn't be asked, so only this Mac is left
+  (op: { op: 'compare'; model: string }): Promise<TrainCompare[]>;
 }
 
 // Export Your Library (main.ts "library-export").
@@ -75,10 +88,9 @@ export interface AskApi {
   (op: { op: 'open-sign-in-page'; harness: 'claude-code' | 'codex'; code?: boolean }): Promise<null>;
   (op: { op: 'sign-in-code'; harness: 'claude-code' | 'codex'; code: string }): Promise<{ ok: boolean; error?: string }>;
   (op: { op: 'stop' | 'remove'; id: string }): Promise<unknown>;
-  (op: { op: 'settings'; patch: Partial<AskSettings> }): Promise<AskSettings>;
+  (op: { op: 'settings'; patch: Partial<AskSettings>; whose?: 'you' }): Promise<AskSettings>; // whose: your model's, not the assistant's
   (op: { op: 'confirm-retention'; provider: AskProvider }): Promise<AskSettings>;
   (op: { op: 'set-key'; kind: KeyKind; key: string | null }): Promise<{ ok?: boolean; error?: string }>;
-  (op: { op: 'models'; provider: AskProvider }): Promise<string[]>;
   (op: { op: 'record'; rowid: number }): Promise<AskRecord | null>;
   (op: { op: 'open-link'; url: string }): Promise<null>;
 }

@@ -6,10 +6,12 @@ $FAKE_CODEX_PLAN (or $FAKE_CODEX_SCRIPT and $FAKE_CODEX_ANSWER). A step is {"too
 first, then a failed turn). Its own permission profile isn't applied here. $FAKE_CODEX_LOG gets the arguments, the prompt, the
 working folder and which sign-in variables it was given (never their values). "when": [{"has": text, "answer": text}]
 answers by what it was given: the first whose text is in its instructions (model_instructions_file) or its prompt, else
-"answer". $FAKE_CALLS gets a line for every call: who, its instructions, its prompt and its arguments."""
+"answer". "by": a Python file whose codex(step, instructions, prompt) gives the answer. $FAKE_CALLS gets a line for every
+call: who, its instructions, its prompt and its arguments."""
 
 import json
 import os
+import runpy
 import subprocess
 import sys
 import time
@@ -44,6 +46,8 @@ for rule in plan.get("when", []):
     if rule["has"] in system + "\n" + prompt:
         plan = {**plan, "answer": rule["answer"]}
         break
+if plan.get("by"):
+    plan["answer"] = runpy.run_path(plan["by"])["codex"]("", system, prompt)
 if os.environ.get("FAKE_CALLS"):
     with open(os.environ["FAKE_CALLS"], "a") as f:
         f.write(json.dumps({"who": "codex", "system": system, "prompt": prompt, "args": args}) + "\n")

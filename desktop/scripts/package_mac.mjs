@@ -6,10 +6,13 @@
 //                          day it was built, which About Homecoming shows), py/ and data/
 //   Resources/connectors/  the connectors, with the vendored iLEAPP and its packages (vendor/ileapp-packages, installed
 //                          here from its wheels)
-//   Resources/harness/, Resources/training/  the few harness files Query a Past You's replies are made with (below)
+//   Resources/harness/, Resources/training/  the few harness files Query a Past You's replies, and Train Your Own, are
+//                          made with (below)
 //   Resources/python/      its own Python 3.14, with cryptography and pypdf installed, compiled ahead of time
-// Two things are downloaded here, and each must match its pinned SHA-256: the standalone Python build
-// (astral-sh/python-build-standalone) and pypdf's wheel. Electron is the one npm ci installed, zipped for the packager.
+//   Resources/tinker-packages/  what a model of your own is trained and asked with (training_packages.mjs)
+// Downloaded here, the first time, each checked against its pinned SHA-256: the standalone Python build
+// (astral-sh/python-build-standalone), pypdf's wheel, and the wheels in training_requirements.txt. Electron is the one
+// npm ci installed, zipped for the packager. Apple's command line tools (git needs them too) build one small library.
 //
 // Signing. By default the app is signed ad hoc, not with an Apple Developer ID: built on the Mac that runs it, macOS
 // opens it without asking, but a downloaded one needs System Settings -> Privacy & Security -> Open Anyway.
@@ -28,6 +31,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packager } from '@electron/packager';
+import { checkPackages, trainingPackages } from './training_packages.mjs';
 
 const DESKTOP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO = path.dirname(DESKTOP);
@@ -206,14 +210,20 @@ step('The connectors');
 const connectors = path.join(STAGE, 'connectors');
 copyTree(path.join(REPO, 'connectors'), connectors, (rel) => rel === 'tests' || rel.startsWith('tests/'));
 
-// Query a Past You's reply is the harness's own (desktop/py/yourself.py): the few files of it that run without the training
-// stack, at the places they have in the repository (Resources/harness, Resources/training).
+// What only a run or a reply would miss, long after the build: said now.
+for (const f of ['py/yourself.py', 'py/you_model.py', 'py/inkling.py', 'py/train.py', 'py/train_run.py', 'py/train_grade.py', 'py/train_tune.py', 'data/training']) {
+  if (!fs.existsSync(path.join(appDir, f))) throw new Error(`desktop/${f} isn't there, and the app needs it to train a model or answer with one`);
+}
+
+// Query a Past You's reply is the harness's own (desktop/py/yourself.py), and Train Your Own's examples are made with it
+// (py/train.py): the few files of it that run without the training stack, at the places they have in the repository
+// (Resources/harness, Resources/training).
 step('The reply loop');
 const harness = path.join(STAGE, 'harness');
 const training = path.join(STAGE, 'training');
 fs.mkdirSync(harness);
 fs.mkdirSync(training);
-for (const f of ['codex_loop.py', 'index.py', 'profiles.py', 'revise.py', 'sqlview.py', 'style_bank.py']) fs.copyFileSync(path.join(REPO, 'harness', f), path.join(harness, f));
+for (const f of ['codex_loop.py', 'index.py', 'profiles.py', 'revise.py', 'sqlview.py', 'style_bank.py', 't3.py']) fs.copyFileSync(path.join(REPO, 'harness', f), path.join(harness, f));
 for (const f of ['build_sft.py', 'sft_families.py']) fs.copyFileSync(path.join(REPO, 'training', f), path.join(training, f));
 
 step(`Python (${path.basename(decodeURIComponent(PYTHON.url))})`);
@@ -240,6 +250,10 @@ fs.rmSync(wheels, { recursive: true });
 run(py, ['-c', 'import sys; sys.path.insert(0, "."); from pathlib import Path; from scripts.plugin_loader import PluginLoader; '
   + 'print("iLEAPP ok:", len(list(PluginLoader([Path("scripts/artifacts"), Path(sys.argv[1])]).plugins)), "modules")', path.join(connectors, 'ileapp_modules')],
 { cwd: path.join(connectors, 'vendor', 'iLEAPP'), env: { ...process.env, PYTHONPATH: ileappPackages, PYTHONDONTWRITEBYTECODE: '1', PYTHONNOUSERSITE: '1' } });
+// The same goes for what a model of your own needs. Compiled and checked there.
+step('The training packages');
+const tinker = path.join(STAGE, 'tinker-packages');
+trainingPackages(py, tinker);
 // Compiled ahead of time, checked by hash, so the app never writes .pyc files into itself.
 for (const d of [path.join(python, 'lib'), connectors, harness, training, path.join(appDir, 'py')]) {
   try {
@@ -272,7 +286,7 @@ const appPath = path.join(OUT, `${PKG.productName}.app`);
 fs.renameSync(path.join(built, `${PKG.productName}.app`), appPath);
 // Added here rather than as the packager's extraResource, which turns Python's relative links (bin/python3 ->
 // python3.14) into absolute ones pointing at this staging folder. ditto keeps them as they are.
-for (const d of [connectors, harness, training, python]) run('ditto', [d, path.join(appPath, 'Contents', 'Resources', path.basename(d))]);
+for (const d of [connectors, harness, training, python, tinker]) run('ditto', [d, path.join(appPath, 'Contents', 'Resources', path.basename(d))]);
 // Electron's fuses, switches built into its framework, set before signing. Off: running as plain Node
 // (ELECTRON_RUN_AS_NODE), NODE_OPTIONS and the --inspect flags. Any of them would let another program run its own code
 // in this app, with its Full Disk Access.
@@ -293,6 +307,10 @@ step(IDENTITY === '-' ? `Signing ad hoc${HARDENED ? ', with the hardened runtime
 run('find', [appPath, '-name', '._*', '-delete']);
 console.log(`  ${sign(appPath)} pieces of code, then the app`);
 run('codesign', ['--verify', '--deep', '--strict', appPath]);
+// As it is now, signed, with its own Python: the replies' program and the training one load with every file they need, and
+// give Inkling's tokens.
+const inside = (...p) => path.join(appPath, 'Contents', 'Resources', ...p);
+checkPackages(inside('python', 'bin', 'python3'), inside('tinker-packages'), inside('app', 'py'));
 if (NOTARY) {
   notarize(appPath);
   run('spctl', ['--assess', '--type', 'execute', '--verbose', appPath]); // "source=Notarized Developer ID"

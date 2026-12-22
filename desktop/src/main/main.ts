@@ -8,8 +8,8 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, powerSaveBlocker, safeStorage, shell, systemPreferences, Tray } from 'electron';
-import { agentNeed, isLocalAddress, LINKS, LOCAL_SERVERS, needText, PROVIDER, providerLabel, RETENTION, retentionOk, YOUR_MODEL, type AskProvider, type AskSettings, type KeyKind } from '../shared/ask.ts';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, Notification, powerMonitor, powerSaveBlocker, safeStorage, shell, systemPreferences, Tray } from 'electron';
+import { agentNeed, isLocalAddress, LINKS, LOCAL_SERVERS, needText, PROVIDER, providerLabel, RETENTION, retentionOk, TEACHER, yourSettings, type AskProvider, type AskSettings, type KeyKind } from '../shared/ask.ts';
 import { BY_ID, CATALOG, IMPORT_PARSER_SOURCES, isAccount, KIND_TO_SOURCE, MAC_CONNECTORS, refreshServices, reservedFolders, serviceKey, setServices, type Source } from '../shared/catalog.ts';
 import { bytes, count, list, waitRange } from '../shared/format.ts';
 import { CHROME_PERMISSION, claudeLooks, computeSources, INBOX_SIGN_IN, looksDone, MAX_LOOKS, fdaLost, latestBackup, later, nextUp, noMailAccounts, otherPhoneRead, phoneDevice, phoneDevices, producesFor, READ_ONLY_NOTE, READ_ONLY_OK, SIGN_IN_NOTE, signInFor, summarize, totals } from '../shared/status.ts';
@@ -24,8 +24,10 @@ import type { AgentMode, AgentState, AppState, BuildInfo, Candidate, DirectoryEn
 import { agentLink } from '../shared/agent_link.ts';
 import { TRY_IDS, type TryId } from '../shared/home.ts';
 import { agentProfile, Ask, findClaude, findCodex, addShellPath } from './ask.ts';
-import { Yourself } from './yourself.ts';
-import type { YPerson, YPortrait } from '../shared/yourself.ts';
+import { NO_TINKER_KEY, Yourself } from './yourself.ts';
+import type { YMine, YPerson, YPortrait } from '../shared/yourself.ts';
+import { Train, waitsOf } from './train.ts';
+import { runWords, TRAIN_SIZES, type TrainOp } from '../shared/training.ts';
 import { NO_HOOKS, pruneRuns, runDir, runRoot, setRunBase } from './run_dirs.ts';
 import { tieToApp } from './tied.ts';
 import { Bridge, type StreamResult } from './bridge.ts';
@@ -151,12 +153,18 @@ const libExport = new LibraryExport(P, queue, () => push(), (v) => {
     if (!watched()) notify('Your library wasn\'t exported', v.error ?? '');
   }
 }, () => queue.list().find((j) => j.state === 'running')?.label);
-queue.onChange((progress) => {
-  if (queue.busy() && blocker === null) blocker = powerSaveBlocker.start('prevent-app-suspension');
-  if (!queue.busy() && blocker !== null) {
+// While something's being read, or your model trained, the Mac doesn't fall asleep by itself.
+let training = false;
+function keepAwake() {
+  const busy = queue.busy() || training;
+  if (busy && blocker === null) blocker = powerSaveBlocker.start('prevent-app-suspension');
+  if (!busy && blocker !== null) {
     powerSaveBlocker.stop(blocker);
     blocker = null;
   }
+}
+queue.onChange((progress) => {
+  keepAwake();
   push(progress);
 });
 queue.onLine((job, line) => log(line));
@@ -385,16 +393,26 @@ const claudeKind = (): Snapshot['claude'] => {
 
 // Why the agent picked can't answer now, in a sentence: not on this Mac, no key, or nothing answering at the local
 // model's address (checked now). Null when it can.
-async function agentBlocked(p: AskProvider = store.state.ask.provider): Promise<string | null> {
+async function agentBlocked(as: AskSettings = store.state.ask): Promise<string | null> {
   installed = null;
-  if (p === 'local' && (await ask.checkLocal(true)).changed) push();
-  const need = agentNeed({ ...askView(), local: ask.localStatus() }, p);
+  if (as.provider === 'local' && (await ask.checkLocal(true)).changed) push();
+  const need = agentNeed({ ...askView(), settings: as, local: ask.localStatus() });
   return need && needText(need);
 }
 
+// Your own trained model, when Query a Past You runs on it (Train Your Own's "Use mine"), and the Tinker key it answers
+// with. The two variables are for tests: a model that was never trained here.
+const mineModel = (): YMine | null => (process.env.UMP_MINE_MODEL ? { id: 'test', path: process.env.UMP_MINE_MODEL, trainedAt: '2026-12-21T18:00:00Z' } : train.mine());
+const tinkerKey = (): string | null => process.env.UMP_TINKER_KEY || ask.tinkerKey();
+function mineView(): Snapshot['mine'] {
+  const m = mineModel();
+  return m && { id: m.id, trainedAt: m.trainedAt, key: !!process.env.UMP_TINKER_KEY || ask.hasKey('tinker') };
+}
+
 // Query a Past You (main yourself.ts): who there is to text and which you, a chat as it stood, and a reply. A reply is
-// written by your model (YOUR_MODEL, Codex for now), under the same conditions as an answer in Ask: AI on, its data
-// settings confirmed, and it able to answer.
+// written by your model (what's picked for it, or your own trained one), under the same conditions as an answer in Ask: AI
+// on, and, when one that's picked has a part in it, its data settings confirmed and it able to answer.
+const yours = () => yourSettings(store.state.ask);
 type YourselfOp = { op: string; version?: string; versions?: string[]; person?: YPerson; text?: string; topic?: string; exchanges?: number; id?: string; photo?: string; photos?: YPortrait[]; name?: string | null; people?: YPerson[] };
 
 async function yourselfOp(a: YourselfOp): Promise<unknown> {
@@ -420,11 +438,13 @@ async function yourselfOp(a: YourselfOp): Promise<unknown> {
     case 'simulate':
     case 'retry': {
       if (aiOff()) return { error: 'AI is off. Turn it on in AI Settings to get a reply.' };
-      if (!retentionOk(store.state.ask, YOUR_MODEL)) return { error: 'confirm-retention', provider: YOUR_MODEL };
+      const uses = yourself.uses(a.op === 'retry' ? { id: String(a.id ?? '') } : { person: a.person, simulated: a.op === 'simulate' });
+      if (uses.ai && !retentionOk(yours(), yours().provider)) return { error: 'confirm-retention', provider: yours().provider };
       const text = String(a.text ?? '').trim();
       if (a.op === 'send' && (!text || !a.person)) return { error: 'Type a message first.' };
       if (a.op === 'simulate' && !a.person) return { error: 'Choose someone to simulate first.' };
-      const blocked = await agentBlocked(YOUR_MODEL);
+      if (uses.own && !tinkerKey()) return { error: NO_TINKER_KEY };
+      const blocked = uses.ai ? await agentBlocked(yours()) : null;
       if (blocked) return { error: blocked };
       if (a.op === 'retry') return { conversation: yourself.retry(String(a.id ?? '')) };
       const input = a.op === 'simulate' ? { topic: String(a.topic ?? '').trim(), exchanges: a.exchanges } : { text };
@@ -790,8 +810,10 @@ function snapshot(): Snapshot {
     defaultBrowser: defaultBrowser(), setup: setupView(),
     log: logLines.slice(-150),
     ask: askView(),
+    training: train.view(),
     libraryExport: libExport.view,
     build: BUILD, whatsNew: whatsNew.length ? whatsNew : null, update: updateView(),
+    mine: mineView(),
   };
 }
 
@@ -806,6 +828,7 @@ function settingsView(): Snapshot['settings'] {
 
 let ask: Ask;
 let yourself: Yourself;
+let train: Train;
 let installed: { at: number; v: Snapshot['ask']['installed'] } | null = null;
 
 function askView(): Snapshot['ask'] {
@@ -818,11 +841,13 @@ function askView(): Snapshot['ask'] {
     const other = harness === 'codex' ? 'claude-code' : 'codex';
     if (has[other]) store.update((s) => (s.ask.provider = other));
   }
+  // So for your model: Claude Code, should there be no Codex.
+  if (!store.state.settings.aiAgreedAt && !store.state.ask.yours && !has.codex && has['claude-code']) store.update((s) => (s.ask.yours = 'claude-code'));
   // The local model's server: looked at again now and then while it's the one picked (on this Mac only).
-  if (store.state.ask.provider === 'local') void ask.checkLocal().then((r) => r.changed && push());
+  if (store.state.ask.provider === 'local' || yours().provider === 'local') void ask.checkLocal().then((r) => r.changed && push());
   // Whether Claude Code and Codex are signed in: asked of them now and then (each says from what's on this Mac).
   void checkSignIns();
-  return { settings: store.state.ask, installed: installed.v, keys: { anthropic: ask.hasKey('anthropic'), openai: ask.hasKey('openai') }, local: ask.localStatus(),
+  return { settings: store.state.ask, installed: installed.v, keys: { anthropic: ask.hasKey('anthropic'), openai: ask.hasKey('openai'), tinker: ask.hasKey('tinker') }, local: ask.localStatus(), gpt: ask.gpt(),
     signIn: ask.signInState(), signingIn: signInView() };
 }
 
@@ -898,6 +923,7 @@ function agentSignIn(harness: 'claude-code' | 'codex'): { ok: boolean; error?: s
       push();
       const si = ask.signInState()[harness];
       if (si?.state !== 'in' || quitting) return;
+      if (harness === 'codex') train.poke('signin');
       // Back from the browser: the app, saying so.
       toast(`Signed in to ${name}${si.who ? ` as ${si.who}` : ''}.`);
       if (!HIDDEN && !process.env.UMP_EXTERNAL_LOG) {
@@ -920,9 +946,10 @@ function agentSignIn(harness: 'claude-code' | 'codex'): { ok: boolean; error?: s
 async function checkSignIns(force = false) {
   const changed = await Promise.all([ask.checkSignIn('claude-code', findClaude(P.home), force), ask.checkSignIn('codex', findCodex(), force)]);
   if (changed.some(Boolean)) push();
+  if (changed[1] && ask.signInState().codex?.state === 'in') train.poke('signin');
 }
 
-type AskOp = { op: string; id?: string; question?: string; provider?: AskProvider; patch?: Partial<AskSettings>; kind?: KeyKind;
+type AskOp = { op: string; id?: string; question?: string; provider?: AskProvider; patch?: Partial<AskSettings>; whose?: 'you'; kind?: KeyKind;
   key?: string | null; rowid?: number; url?: string; harness?: 'claude-code' | 'codex'; code?: string | boolean };
 
 async function askOp(a: AskOp): Promise<unknown> {
@@ -956,6 +983,16 @@ async function askOp(a: AskOp): Promise<unknown> {
     case 'remove': return a.id && ask.remove(a.id);
     case 'settings': {
       const p = a.patch ?? {};
+      // What your model runs on, and which model (whose: 'you'): it isn't one you train, then, so a training going waits.
+      if (a.whose === 'you') {
+        store.update((s) => {
+          if (p.provider && p.provider in PROVIDER) s.ask.yours = p.provider;
+          if (p.models) s.ask.yourModels = { ...yourSettings(s.ask).models, ...p.models };
+        });
+        if (p.provider) await train.op({ op: 'use', model: null });
+        push();
+        return store.state.ask;
+      }
       store.update((s) => {
         if (p.provider && p.provider in PROVIDER) Object.assign(s.ask, { provider: p.provider, providerChosen: true });
         if (p.models) Object.assign(s.ask.models, p.models);
@@ -974,18 +1011,19 @@ async function askOp(a: AskOp): Promise<unknown> {
     }
     case 'confirm-retention':
       if (a.provider && RETENTION[a.provider]) store.update((s) => (s.ask.retention[a.provider!] = new Date().toISOString()));
+      if (a.provider === TEACHER) train.poke('ai-off');
       push();
       return store.state.ask;
     case 'set-key':
       try {
-        if (a.kind !== 'anthropic' && a.kind !== 'openai') return { error: 'unknown key' };
+        if (a.kind !== 'anthropic' && a.kind !== 'openai' && a.kind !== 'tinker') return { error: 'unknown key' };
         ask.setKey(a.kind, a.key ?? null);
+        if (a.kind === 'tinker' && !a.key) train.keyGone();
         push();
         return { ok: true };
       } catch (e) {
         return { error: (e as Error).message };
       }
-    case 'models': return a.provider && a.provider in PROVIDER ? ask.models(a.provider) : [];
     case 'record': return typeof a.rowid === 'number' ? ask.record(a.rowid).catch(() => null) : null;
     case 'open-link':
       // Only the pages the app itself names: privacy settings, and where to get an agent or a key.
@@ -1018,6 +1056,57 @@ async function askOp(a: AskOp): Promise<unknown> {
       return null;
   }
   return null;
+}
+
+// ---------------------------------------------------------------- Train Your Own (main train.ts)
+
+const TRAIN_WAIT = Number(process.env.UMP_TRAIN_WAIT_MS || 0); // tests: every wait this long
+const TRAIN_FEW = process.env.UMP_TRAIN_TARGETS; // and as much of each step as this says (JSON), in place of a size's
+
+// Under the same conditions as Query a Past You: AI on, and Codex's data settings confirmed. What's going goes on once
+// they were (now: checked recently, as for anything you start), so it doesn't stop days in for a check that came due.
+const teacher = (): AskSettings => ({ ...yours(), provider: TEACHER });
+const codexOff = (now = false) => (aiOff() ? 'AI is off. It carries on once you turn it on.'
+  : !store.state.ask.retention[TEACHER] || (now && !retentionOk(store.state.ask, TEACHER)) ? 'Codex’s data settings need checking first.' : null);
+
+function makeTrain(): Train {
+  return new Train({
+    paths: P, dir: app.getPath('userData'), log,
+    script: process.env.UMP_TRAIN_SCRIPT || path.join(path.dirname(P.bridge), 'train.py'),
+    name: () => probe?.identity?.names?.[0] ?? null,
+    hasKey: () => ask.hasKey('tinker'), key: () => ask.tinkerKey(),
+    allowed: () => codexOff(),
+    blocked: async () => {
+      const off = codexOff(true);
+      if (off) return { why: 'ai-off', text: off };
+      const no = await agentBlocked(teacher());
+      return no ? { why: 'signin', text: no } : null;
+    },
+    complete: (system, user, signal) => ask.complete(user, 10 * 60_000, { system, signal, as: teacher(), together: true }),
+    online: () => net.isOnline(),
+    changed: (progress) => (progress ? pushTraining() : push()),
+    tell: (title, body) => {
+      toast(`${title}. ${body}`, 'info', undefined, 'training');
+      if (!watched()) tell(title, body, undefined, false, () => sendToWindow('show-training'));
+    },
+    awake: (on) => {
+      training = on;
+      keepAwake();
+    },
+    targets: (size) => (TRAIN_FEW ? JSON.parse(TRAIN_FEW) : TRAIN_SIZES[size]),
+    readOnly: DEMO ? 'The demo doesn’t train a model.' : READONLY ? READ_ONLY_NOTE : null,
+  }, TRAIN_WAIT ? waitsOf(TRAIN_WAIT) : undefined);
+}
+
+// Its numbers, twice a second at most, on a channel of their own: working out everything else in the window for each
+// would be a lot of work for a bar that moved.
+let trainTimer: NodeJS.Timeout | null = null;
+function pushTraining() {
+  trainTimer ??= setTimeout(() => {
+    trainTimer = null;
+    if (win && !win.isDestroyed() && (HIDDEN || (win.isVisible() && !win.isMinimized()))) win.webContents.send('training', train.view());
+    else updateTray();
+  }, 500);
 }
 
 // A snapshot to the window, when push.ts says; while it's hidden or minimized, only the menu bar and the Dock badge.
@@ -3111,6 +3200,7 @@ function trayStatus(): string {
   if (doing.length) return `Claude is working on ${list(doing.map((id) => BY_ID[id]?.name ?? id))}`;
   const job = queue.list()[0];
   if (job) return job.label;
+  if (train.going) return 'Training your model';
   const at = store.state.lastAutoRefresh;
   if (!at) return 'Homecoming';
   const d = new Date(at);
@@ -3133,8 +3223,10 @@ function updateTray() {
     ...needs.slice(0, TRAY_ITEMS).map((n) => ({ label: n.label, click: () => openSource(n.id) })),
     ...(needs.length > TRAY_ITEMS ? [{ label: `${needs.length - TRAY_ITEMS} more in Homecoming…`, click: showWindow }] : []),
   ] : [];
+  const run = train.view().run;
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: status.length > 60 ? `${status.slice(0, 57)}…` : status, enabled: false },
+    ...(train.going && run ? [{ label: run.status === 'paused' ? 'Your model: waiting to carry on' : `Your model: ${runWords(run)}`, click: () => sendToWindow('show-training') }] : []),
     ...items,
     { type: 'separator' },
     { label: 'Open Homecoming', click: showWindow },
@@ -3262,8 +3354,10 @@ function wireIpc() {
       stopAgents((id) => { const auto = store.state.sources[id]?.agent?.auto; return auto === 'check' || (patch.agentDownloads === false && auto === 'ready'); });
       dropUnwantedWaits();
     }
+    if (patch.aiOn === false) train.aiOff(); // first: it isn't to take what's stopped next for trouble
     if (patch.aiOn === false) ask.stopAll();
     if (patch.aiOn === false) yourself.stopAll(); // one switch: every reply being written stops too
+    if (patch.aiOn === true && was.aiOn !== true) train.poke('ai-off');
     // More at once: the ones waiting start now. Fewer: the ones running finish first, and the rest start as they do.
     if (patch.agentsAtOnce !== undefined) pumpAgents();
     if (patch.aiOn === true && was.aiOn !== true) void checkBrowserSignIns().then(push); // checked only while AI is on
@@ -3297,6 +3391,7 @@ function wireIpc() {
   // model anything: read that, and stop it.
   ipcMain.handle('ai-chrome', () => chromeStatus());
   ipcMain.handle('ask', (_e, a: AskOp) => askOp(a));
+  ipcMain.handle('train', (_e, a: TrainOp) => train.op(a).catch((e: Error) => ({ error: e.message })));
   ipcMain.handle('yourself', (_e, a: YourselfOp) => yourselfOp(a).catch((e: Error) => ({ error: e.message })));
   explore = exploreRunner(P, app.getAppPath(), path.join(app.getPath('userData'), 'explore-cache'),
     (key, data) => win?.webContents.send('explore-progress', { key, ...data }));
@@ -3418,19 +3513,27 @@ if (!app.requestSingleInstanceLock()) {
       paths: P, dir: app.getPath('userData'), settings: () => store.state.ask, log,
       name: () => probe?.identity?.names?.[0] ?? null,
       send: (ch, payload) => win && !win.isDestroyed() && win.webContents.send(ch, payload),
-      crypt: { available: () => safeStorage.isEncryptionAvailable(), encrypt: (t) => safeStorage.encryptString(t), decrypt: (b) => safeStorage.decryptString(b) },
+      // Tests (UMP_PLAIN_KEYS): made-up keys, kept as they are. The real Keychain would ask whoever is at this Mac first.
+      crypt: process.env.UMP_PLAIN_KEYS === '1' ? { available: () => true, encrypt: (t) => Buffer.from(t), decrypt: (b) => b.toString() }
+        : { available: () => safeStorage.isEncryptionAvailable(), encrypt: (t) => safeStorage.encryptString(t), decrypt: (b) => safeStorage.decryptString(b) },
     });
     yourself = new Yourself({
       paths: P, dir: app.getPath('userData'), log,
       name: () => probe?.identity?.names?.[0] ?? null,
-      picked: () => ({ provider: YOUR_MODEL, model: store.state.ask.models[YOUR_MODEL] || PROVIDER[YOUR_MODEL].models[0] || '' }),
+      mine: mineModel, tinkerKey,
+      picked: () => {
+        const s = yours();
+        return { provider: s.provider, model: ask.model(s) };
+      },
       complete: async (system, user, signal, parts) => {
         if (aiOff()) throw new Error('AI is off. Turn it on in AI Settings to get a reply.');
-        if (!retentionOk(store.state.ask, YOUR_MODEL)) throw new Error('Confirm the provider’s data settings before continuing.');
-        return ask.complete(user, 5 * 60_000, { system, signal, parts, provider: YOUR_MODEL });
+        const as = yours();
+        if (!retentionOk(as, as.provider)) throw new Error('Confirm the provider’s data settings before continuing.');
+        return ask.complete(user, 5 * 60_000, { system, signal, parts, as });
       },
       send: (ch, payload) => win && !win.isDestroyed() && win.webContents.send(ch, payload),
     });
+    train = makeTrain();
     const fresh = refreshServices(store.state.services, directory());
     if (fresh) store.update((s) => (s.services = fresh));
     wireIpc();
@@ -3476,6 +3579,8 @@ if (!app.requestSingleInstanceLock()) {
     setInterval(() => void refreshStats().then(push), 5 * 60_000);
     setInterval(() => maybeAutoRefresh(), HOUR);
     powerMonitor.on('on-ac', () => maybeAutoRefresh()); // plugged in: the daily read that waited
+    powerMonitor.on('resume', () => train.woke());
+    train.open(); // a run a quit stopped carries on
     setInterval(() => maybeCheckExports(), Number(process.env.UMP_AGENT_TICK_MS || 10 * 60_000));
     // Which services the browser is signed in to: only Do It for Me uses it, so only with AI on (the demo's made up).
     const signInsNow = () => (DEMO || !aiOff() ? void checkBrowserSignIns().then(push) : undefined);
@@ -3489,12 +3594,13 @@ if (!app.requestSingleInstanceLock()) {
     checkReminders();
   });
   app.on('window-all-closed', () => {
-    if (!inBackground()) return app.quit();
+    const kept = train.going && (!HIDDEN || process.env.UMP_BACKGROUND === '1'); // your model's training goes on, whatever the setting
+    if (!inBackground() && !kept) return app.quit();
     toBackground();
     // The first time, say where it went.
     if (!store.state.settings.backgroundNoticeAt) {
       store.update((s) => (s.settings.backgroundNoticeAt = new Date().toISOString()));
-      notify('Homecoming is still running', 'It\'s in the menu bar, watching for your exports. Quit it from the menu bar icon.');
+      notify('Homecoming is still running', `It's in the menu bar, ${kept ? 'training your model' : 'watching for your exports'}. Quit it from the menu bar icon.`);
     }
   });
   // Told to stop with a signal (kill, or a logout's last resort): quit as from the menu, so what's running is stopped.
@@ -3508,6 +3614,7 @@ if (!app.requestSingleInstanceLock()) {
     visiting?.stop(true);
     for (const p of signInProcs.values()) p.kill(); // a sign-in, too: its page has nothing to come back to
     libExport.stop(); // nor an export, which removes what it had written
+    train?.quit(); // nor your model's training, which carries on when it's open again
     ask?.close();
     store?.saveNow();
   });

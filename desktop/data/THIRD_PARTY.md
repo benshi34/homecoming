@@ -1,6 +1,6 @@
 # Third-party data
 
-`services.json` is built by `scripts/build_services.py` from two MIT-licensed community directories, `service_icons.json` by `scripts/build_icons.mjs` from Simple Icons (CC0), and `world_land.json` by `scripts/build_world.py` from Natural Earth (public domain). Their notices follow.
+`services.json` is built by `scripts/build_services.py` from two MIT-licensed community directories, `service_icons.json` by `scripts/build_icons.mjs` from Simple Icons (CC0), and `world_land.json` by `scripts/build_world.py` from Natural Earth (public domain). Their notices follow. Last, the Python packages a model of your own is trained and asked with, which come inside Homecoming.app.
 
 ## JustDeleteMe
 
@@ -94,3 +94,31 @@ OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 ```
+
+## The packages for Train Your Own
+
+Built into Homecoming.app (`Resources/tinker-packages`) by `scripts/training_packages.mjs`, from the wheels pinned in
+`scripts/training_requirements.txt`, as they are but for their tests, type stubs and command-line tools. Each one's license
+and notices are beside it, in its `.dist-info` folder.
+
+| Package | License |
+|---|---|
+| tinker 0.38.0 (Thinking Machines Lab) | Apache-2.0 |
+| tml-renderers 0.4.0 (Thinking Machines Lab) | Apache-2.0 (`NOTICE`; what's compiled into it is in `THIRD_PARTY_LICENSES.md`) |
+| numpy 2.5.4 | BSD-3-Clause, with 0BSD, MIT, Zlib and CC0-1.0 parts. It carries OpenBLAS (BSD-3-Clause) and GCC's runtime libraries (GPL-3.0 with the GCC Runtime Library Exception; libquadmath is LGPL-2.1) |
+| protobuf 7.36.2 | BSD-3-Clause |
+| pydantic 2.14.3, pydantic-core 2.50.4, annotated-types 0.8.0, typing-inspection 0.4.5 | MIT |
+| typing-extensions 4.16.0 | PSF-2.0 |
+| httpx 0.28.1, httpcore 1.0.9 | BSD-3-Clause |
+| h2 4.4.1, hpack 4.2.0, hyperframe 6.1.0, h11 0.16.0 | MIT |
+| anyio 4.16.0 | MIT |
+| sniffio 1.3.1 | MIT or Apache-2.0 |
+| idna 3.20 | BSD-3-Clause |
+| certifi 2026.10.23 (Mozilla's certificate authorities) | MPL-2.0 |
+| distro 1.9.0 | Apache-2.0 |
+| pyqwest 0.13.0 | MIT |
+| opentelemetry-api 1.45.2 | Apache-2.0 |
+| orjson 3.13.0 | MPL-2.0 and (Apache-2.0 or MIT) |
+| zstandard 0.25.0 | BSD-3-Clause |
+
+`libtorch_cpu.dylib` beside them is Homecoming's own (`native/no_torch.c`): PyTorch's names with nothing behind them, not PyTorch.

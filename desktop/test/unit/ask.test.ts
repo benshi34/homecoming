@@ -178,7 +178,9 @@ test('names and one-line descriptions', () => {
   assert.equal(modelLabel('moonshotai/Kimi-K3.1-Pro:peft:262144'), 'Kimi K3.1 Pro · Moonshot');
   assert.equal(modelLabel('nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16:peft:262144'), 'Nemotron 3 Ultra 550B A55B · NVIDIA');
   assert.equal(modelLabel('acme/Thing-1'), 'acme/Thing-1', 'one it doesn\'t know: as typed');
-  assert.equal(modelLabel('gpt-6'), 'gpt-6');
+  assert.equal(modelLabel('gpt-6'), 'GPT-6');
+  assert.equal(modelLabel('gpt-6.2-sol'), 'GPT-6.2 Sol');
+  assert.equal(modelLabel('gpt-oss:20b'), 'gpt-oss:20b', 'a local one: as its server calls it');
   assert.equal(modelLabel('default'), 'Default model');
   assert.equal(describeTool('sql', { query: 'select\n  count(*)\nfrom records' }), 'select count(*) from records');
   assert.equal(describeTool('search', { query: 'dinner', source: 'imessage', limit: 5 }), '"dinner" · source imessage');

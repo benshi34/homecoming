@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bubbles, clockAt, conversationId, gapWords, ideasPage, initials, lastAt, NOW, said, selfGap, selfIdeas, selfPerson, selvesNote, versionLabel, versionMark, versionNote, versionShort, versionsOf, type YConversation, type YIdea } from '../../src/shared/yourself.ts';
+import { bubbles, clockAt, conversationId, gapWords, ideasPage, initials, lastAt, NOW, said, selfGap, selfIdeas, selfPerson, selvesNote, VERBS, verbs, versionLabel, versionMark, versionNote, versionShort, versionsOf, type YConversation, type YIdea } from '../../src/shared/yourself.ts';
 
 test('which you: now, then December 15 of each year whose December 15 has passed, newest first', () => {
   assert.deepEqual(versionsOf([2023, 2024, 2025, 2026], new Date(2026, 10, 18)), [NOW, '2025', '2024', '2023']);
@@ -91,4 +91,11 @@ test('initials, as Contacts draws someone with no photo: first and last words th
   assert.equal(initials('Ada (work) 2'), 'A');
   assert.equal(initials('+1 (555) 010-0199'), '', 'a number: the outline of a person instead');
   assert.equal(initials('  '), '');
+});
+
+test('what\'s said while a text is written: every word once, in an order of its own, none twice in the list', () => {
+  assert.equal(new Set(VERBS).size, VERBS.length);
+  assert.deepEqual(verbs().sort(), [...VERBS].sort());
+  assert.notDeepEqual(verbs(() => 0), VERBS);
+  assert.ok(VERBS.every((v) => v.length <= 20), 'short enough for the line in a narrow window');
 });

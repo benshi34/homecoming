@@ -13,6 +13,7 @@
     "package": "node scripts/package_mac.mjs",
     "install-app": "node scripts/install_app.mjs",
     "update": "node scripts/update_app.mjs",
+    "training-packages": "node scripts/training_packages.mjs",
     "icon": "electron scripts/app_icon.cjs",
     "typecheck": "tsc --noEmit",
     "test": "npm run test:unit && npm run test:py && npm run test:e2e",

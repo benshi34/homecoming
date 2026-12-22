@@ -3,7 +3,8 @@
 import { BY_ID, isAccount } from './catalog.ts';
 import type { SourceView } from './types.ts';
 
-export type Nav = 'home' | 'ask' | 'yourself' | 'explore' | 'ai' | 'general' | 'progress' | 'more' | 'done' | 'setup';
+// train: Train Your Own's pages, opened from AI Settings.
+export type Nav = 'home' | 'ask' | 'yourself' | 'explore' | 'ai' | 'train' | 'general' | 'progress' | 'more' | 'done' | 'setup';
 
 // Who you are lives in General (seen and changed there), not among the checks to fix or turn on.
 export const IN_GENERAL = new Set(['identity']);

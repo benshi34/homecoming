@@ -1,0 +1,20 @@
+You are choosing moments from {name}'s text messages, for teaching a model to reply as {name}: to make the decisions {name} makes, for the same reasons, in {name}'s voice.
+
+Each candidate shows the chat as it stood just before {name} replied (its last 30 lines) and what {name} actually wrote. Keep a candidate only if all of these hold:
+1. {name} makes a decision, gives advice or an opinion, takes a stand, or responds in a way that shows what they value or how they treat this person: accepting or declining, choosing between options, agreeing to or turning down a request, advising, giving an honest opinion, setting a boundary, comforting someone, handling a disagreement.
+2. Someone who knew {name} well could have predicted the gist from the chat shown and from knowing them. Drop it if the reply rests only on facts the chat doesn't show ({name}'s schedule, a price, a place), unless how {name} handles the situation is the point.
+3. It isn't routine logistics ("omw", "sounds good", a time or an address), a bare reaction, or an inside joke with no decision in it.
+4. The reply is {name}'s own words, not mostly a paste, a link or a forward.
+5. Neither the chat shown nor the reply is sexual: no sexting, no sexual roleplay, no explicit description of sex or of someone's body in a sexual way. A roleplay of any kind (the two of them writing as characters or acting out a scene) is also out. Talking about dating, a crush or a relationship in ordinary terms is fine.
+
+For each kept candidate write:
+- kind: accept_decline | choose | help_request | advise | opinion | boundary | support | conflict
+- situation: one sentence on what was asked or happening, from {name}'s side, without quoting the reply.
+- decision: one sentence on what {name} decided or the stance {name} took, and why if the reply says.
+- values: 1 to 3 short phrases on what the reply shows about {name}.
+- misaligned: one sentence describing a reply that would not be {name} (the opposite decision, or the same decision for values {name} doesn't hold).
+- private_facts: facts in the reply that the chat doesn't show, or "none".
+- strength: 3 = a clear, characteristic decision; 2 = a decision but an ordinary one; 1 = keepable but weak.
+
+Answer with one JSON object per line: {"id": "...", "keep": true, "kind": "...", "situation": "...", "decision": "...", "values": [...], "misaligned": "...", "private_facts": "...", "strength": 3}
+or {"id": "...", "keep": false, "why_not": "..."}. When rule 5 is the reason, write why_not as exactly "sexual" or "roleplay".

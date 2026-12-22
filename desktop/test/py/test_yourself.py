@@ -211,6 +211,18 @@ class Yourself(unittest.TestCase):
         self.assertIn("[2026-11-18 12:01] Ada in 2025: it's me again\nNow: 2026-11-18 12:01", calls[0][2])
         self.assertTrue(calls[0][1].startswith("You are Ada, on Wednesday, November 18, 2026."))
 
+    def test_what_a_you_looked_up_is_still_in_front_of_it_when_its_asked_again(self):
+        turns = [{"texts": [{"text": "did we do that dinner", "at": "2026-11-18T20:01:00Z"}], "at": "2026-11-18T20:01:00Z", "reply": "yep friday",
+                  "lookups": [{"tool": "FIND", "arg": "Tasca", "result": "~ booked a table"}, {"tool": "SQL", "arg": "select 1", "result": "~ 1=1"}],
+                  "theirs": {"lookups": [{"tool": "FIND", "arg": "dinner", "result": "~ no rows"}]}},
+                 {"texts": [], "at": "2026-11-18T20:03:00Z"}]
+        _, calls = self.selves(["are you sure?", "yes"], turns, partner={"topic": ""}, at="2026-11-18T20:03:00Z")
+        # Each side has its own searches, before the text it wrote from them, and not the other's.
+        self.assertIn("ADA:\nFIND: Tasca\nSQL: select 1\n\nTHEM:\n~ booked a table\n~ 1=1\nNow: 2026-11-18 12:01\n\nADA:\nyep friday\n\nTHEM:\n", calls[1][2])
+        self.assertNotIn("FIND: dinner", calls[1][2])
+        self.assertIn("ADA:\nFIND: dinner\n\nTHEM:\n~ no rows\nNow: 2025-12-15 12:01\n\nADA:\ndid we do that dinner", calls[0][2])
+        self.assertNotIn("Tasca", calls[0][2])
+
     def test_days_later_the_other_you_is_still_on_its_own_day(self):
         # Picked up ten days on: you now are on the 28th, and the app kept the other you's clock to its December 15.
         turns = [{"texts": [{"text": "hey", "at": "2026-11-18T20:01:00Z"}], "at": "2026-11-18T20:01:00Z", "otherAt": "2025-12-15T20:01:00Z", "reply": "hi"},
@@ -254,7 +266,11 @@ class Yourself(unittest.TestCase):
         self.assertEqual([(e["type"], e.get("side"), e["text"]) for e in events if e["type"] != "lookup"],
                          [("draft", "theirs", "hey you"), ("partner", None, "heyyy"), ("draft", None, "hi there"), ("reply", None, "hii")])
         self.assertEqual([c[0] for c in calls], ["partner", "partner", "reply", "revise"])
-        self.assertTrue(calls[0][1].endswith("You can look things up 8 times at most.\nYour next turn that has no SQL or FIND line is the text you send in this chat: only the message, as you'd type it.\n"))
+        self.assertTrue(calls[0][1].endswith("You can look things up 8 times at most.\nYour next turn that has no SQL or FIND line is the text you send in this chat: only the message, as you'd type it.\n"
+                                             "Before you say anything about your life (what you did, felt or are, who you were with), look it up, unless this chat already shows it. "
+                                             "Look past the newest results. If someone asks whether you're sure, check again. If your library doesn't settle it, say so the way you'd "
+                                             "text it. Don't make something up.\n"))
+        self.assertNotIn("look it up, unless", calls[1][1])  # the rewrite is of the text alone
         self.assertIn("- You're texting them first.\nYour library", calls[0][1])  # no topic: still the one who starts
         theirs, mine = calls[1], calls[3]
         self.assertIn("all from before Monday, December 15, 2025: how Ada texted then", theirs[1])
@@ -279,6 +295,23 @@ class Gaps(unittest.TestCase):
                           selves.gap(d(2025, 12, 15), d(2026, 12, 10)), selves.gap(d(2025, 12, 15), d(2026, 6, 1)), selves.gap(d(2021, 12, 15), d(2023, 3, 1)),
                           selves.gap(d(2026, 12, 10), d(2021, 12, 15))],
                          ["four years", "a year", "almost five years", "almost a year", "five months", "over a year", "almost five years"])
+
+
+class Looked(unittest.TestCase):
+    def test_earlier_lookups_are_kept_newest_first_up_to_a_size_and_never_reach_the_rewrite(self):
+        sys.path[:0] = [str(DESKTOP / "py"), str(REPO / "harness"), str(REPO / "training")]
+        import selves
+        big = [dict(tool="FIND", arg="x", result="~ " + "y" * (selves.LOOKED // 2))]
+        chat = [dict(role="system", content="s")]
+        for n in range(3):
+            chat += [dict(role="user", content=f"head\nNow: {n}"), dict(role="assistant", content=f"reply {n}", looked=big if n else None)]
+        chat.append(dict(role="user", content="Now: 3"))
+        plain, full = selves.with_lookups(chat)
+        self.assertEqual(plain, [{k: m[k] for k in ("role", "content")} for m in chat])
+        # Two of that size don't fit: the later one is kept, and the chat itself is whole.
+        self.assertEqual([m["content"][:7] for m in full], ["s", "head\nNo", "reply 0", "head\nNo", "reply 1", "head\nNo", "FIND: x", "~ yyyyy", "reply 2", "Now: 3"])
+        self.assertEqual([m["role"] for m in full[1:]], ["user", "assistant"] * 4 + ["user"])
+        self.assertTrue(full[7]["content"].endswith("\nNow: 2"))
 
 
 class Portraits(unittest.TestCase):

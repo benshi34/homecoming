@@ -6,6 +6,10 @@ draft rewritten against your real messages with that person. This file only fits
 thread as it stood, and a reply whose model calls the app makes (with the AI picked in AI Settings) and whose lookups
 run here. The model has no tools of its own.
 
+On your own trained model ("mine" in the job: Train Your Own, TRAINING.md) it's the same chat and lookups with your real
+messages with that person in front of it, as the examples it learned from had them (you_model.py), and its reply as it is:
+no Codex, no draft, no rewrite. Tinker is asked from here (inkling.py). Only a simulated text of theirs is still a model call.
+
     python3 yourself.py status --known FILE     {"state": "ready" | "stale" | "missing" | "no-library"}
     python3 yourself.py build --known FILE      the lookup file (sqlview.build), written beside itself and swapped in
     python3 yourself.py years                   the years there is a "you on December 15" for
@@ -22,14 +26,17 @@ run here. The model has no tools of its own.
         {"type": "lookup", "tool", "arg", "rows", "error", "seconds", "result"}
         {"type": "draft", "text"}                            the reply before it was rewritten
         {"type": "partner", "text"}                          the simulated incoming text, before the reply
-        {"type": "reply", "text"} or {"type": "error", "text"}
+        {"type": "stage", "stage"}                           your own model: "writing", or "waiting" when Tinker is slow
+        {"type": "reply", "text"} or {"type": "error", "text", "why", "detail"}   (why: inkling.Trouble's kind)
 
 A job: {"name", "zone", "person": {"name", "source", "thread", "chat"}, "since", "at", "turns", "revise"}. `since` is
 when the conversation began (the thread is the real messages before it), `at` the time of this reply, and `turns` what
 was typed since: [{"texts": [{"text", "at"}], "at", "reply"}], the last one without a reply.
+"mine" is the trained model's tinker:// address, with TINKER_API_KEY in the environment; a chat between two yous ignores it.
 
 A chat between two yous (selves.py) has "version" (the you who answers), "other": {"version", "since"}, the other
 you and when the conversation began on its clock, and "otherAt", this reply's time on that clock (each turn has its own).
+Its turns also have what was looked up for them: "lookups" for the reply, "theirs": {"lookups"} for the other you's texts.
 Its lookups and draft on the other you's side carry "side": "theirs".
 """
 
@@ -43,6 +50,7 @@ import re
 import sqlite3
 import sys
 import tempfile
+import threading
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -60,11 +68,14 @@ import selves  # noqa: E402  (beside this file)
 import faces as pictures_of  # noqa: E402  (beside this file: faces.py; this file has its own faces())
 from faces import CROP, FACE, FRAME, TIGHTEST, handle_of, person_pictures, shown  # noqa: E402
 import sqlview  # noqa: E402
+import you_model  # noqa: E402  (beside this file)
 
 # The setting the evaluations run (harness/messages_app.py's defaults for a model with the SQL tool).
 SETUP = dict(steps=8, rows=40, chars=300, budget=12000, seconds=5.0, max_msgs=20)
 SHOWN = 60  # messages of the real thread loaded: more than the model's window, enough to scroll back through
-CLIP = 4000  # characters of a lookup's result sent to the window
+CLIP = SETUP["budget"]  # characters of a lookup's result kept with the reply: all of it, but for its columns' names
+PATIENCE = 240  # seconds your own model has for each message it writes: at Tinker, free runs can wait their turn for minutes
+SLOW = 15  # and after this many, the window says what it's waiting for
 
 
 class Problem(ValueError):
@@ -430,9 +441,13 @@ def messages(job, hist, group, system):
     return trim(msgs, SETUP["max_msgs"])
 
 
+OUT = threading.Lock()  # "waiting" is said from a timer's thread
+
+
 def emit(**event):
-    sys.stdout.write(json.dumps(event, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
+    with OUT:
+        sys.stdout.write(json.dumps(event, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
 
 
 def asker():
@@ -490,17 +505,37 @@ def partner_text(job, hist, call):
     return text
 
 
+def trained(path):
+    """write(messages) -> text for your own model at Tinker, saying what it's at. Passwords, card numbers and the like are
+    taken out first, as they were from what it learned from."""
+    import inkling
+    writer = inkling.Writer(path, seconds=PATIENCE)
+
+    def write(msgs):
+        emit(type="stage", stage="writing")
+        slow = threading.Timer(SLOW, emit, kwargs=dict(type="stage", stage="waiting"))
+        slow.daemon = True
+        slow.start()
+        try:
+            return writer([dict(m, content=build_sft.mask(m["content"])[0]) for m in msgs])
+        finally:
+            slow.cancel()
+
+    return write
+
+
 def reply(job, known):
     if job.get("other"):
         return self_reply(job, known)
     name, person, k = job["name"], job["person"], SETUP
     if status(known) != "ready":
         raise Problem("Your library changed since it was last made ready for lookups. Try again.")
+    write = trained(job["mine"]) if job.get("mine") else None  # first: it connects while the library is read
     # The thread and the real messages are read from the library itself: on the lookup connection `records` is the cut view.
     with closing(ro(DB)) as con:
         hist, group, recorded = history(con, person, job["since"], job["zone"], name)
         # The same real messages the style judge is shown: before the conversation began, as the thread is.
-        n, real = revise.reference(con, recorded, person["source"], person["thread"], job["since"], name=name) if job.get("revise") else (0, [])
+        n, real = revise.reference(con, recorded, person["source"], person["thread"], job["since"], name=name) if write or job.get("revise") else (0, [])
     call, stage = asker()
     if job.get("partner") is not None:
         stage[0] = "partner"
@@ -515,14 +550,18 @@ def reply(job, known):
             present = {s for (s,) in lib.con.execute("select distinct source from k.known")}
         finally:
             lib.guard(True)
-        msgs = messages(job, hist, group, lambda zones: sqlview.system(
-            name, job["at"], zones, person["source"], person["thread"], k["rows"], k["chars"], k["steps"], k["budget"], present=present))
+
         def observe(kind, **said):
             if kind == "lookup":
                 made = lib.calls[-1]
                 emit(type="lookup", tool=said["tool"], arg=said["arg"], rows=made.get("rows", 0), error=made.get("error"), seconds=made.get("secs"),
                      result=said["result"][:CLIP])
 
+        if write:
+            msgs = messages(job, hist, group, lambda zones: you_model.system(name, job["at"], zones, person, k, present, n, real))
+            return you_model.answer(name, msgs, lib, write, k, observe)
+        msgs = messages(job, hist, group, lambda zones: sqlview.system(
+            name, job["at"], zones, person["source"], person["thread"], k["rows"], k["chars"], k["steps"], k["budget"], present=present))
         text = codex_loop.run(SimpleNamespace(name=name, steps=k["steps"]), msgs, lib, call, observe)[0]
         if real and text.strip():
             emit(type="draft", text=text)
@@ -597,7 +636,7 @@ def self_reply(job, known):
             finally:
                 lib.guard(True)
             system = selves.system(name, me, other, zone, k, topic=topic, first=first, present=present)
-            msgs = trim(selves.messages(job, side, system, zone, name), k["max_msgs"])
+            msgs, looked = selves.with_lookups(trim(selves.messages(job, side, system, zone, name), k["max_msgs"]))
 
             def observe(kind, **said):
                 if kind == "lookup":
@@ -605,7 +644,7 @@ def self_reply(job, known):
                     emit(type="lookup", tool=said["tool"], arg=said["arg"], rows=made.get("rows", 0), error=made.get("error"), seconds=made.get("secs"),
                          result=said["result"][:CLIP], **tag)
 
-            text = codex_loop.run(SimpleNamespace(name=name, steps=k["steps"]), msgs, lib, call, observe)[0]
+            text = codex_loop.run(SimpleNamespace(name=name, steps=k["steps"]), looked, lib, call, observe)[0]
             if samples.get(side) and text.strip():
                 emit(type="draft", text=text, **tag)
                 if side == "me":
@@ -641,6 +680,9 @@ def main():
         except Problem as e:
             emit(type="error", text=str(e))
         except Exception as e:  # said in the window, with what it was
+            if hasattr(e, "kind"):  # inkling.Trouble, in plain words already
+                emit(type="error", text=str(e), why=e.kind, detail=e.detail)
+                return
             emit(type="error", text=f"The reply couldn't be made ({type(e).__name__}: {str(e)[:200]}).")
         return
     try:

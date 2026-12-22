@@ -43,19 +43,23 @@ test('Query a Past You opens on its start page, its demo playing, before agreein
   assert.equal(await p.locator('[data-testid=ai-agreement]').count(), 0, 'the start page comes first');
   assert.equal(await p.locator('.intro-title').innerText(), 'Query a Past You');
   assert.equal(await p.locator('.intro-features li').count(), 3);
-  // Two yous talking: their texts come in one at a time, AI's sparkle beside each.
+  // Its two things, named and ordered as the start page after it has them.
+  const modes = ['Query a Past You', 'Simulate a Conversation'];
+  assert.deepEqual((await p.locator('.intro-features li b').allInnerTexts()).slice(0, 2), modes);
+  assert.deepEqual((await p.locator('[data-testid=yourself-intro-demo] [role=tab]').allInnerTexts()).map((x) => x.trim()), modes);
+  // You asking a past you: the question typed into the box, then sent, then that you's reply.
   const demo = p.getByTestId('yourself-intro-demo');
   assert.equal(await demo.getAttribute('data-scene'), '1');
-  await p.waitForFunction(() => document.querySelectorAll('[data-testid=yourself-intro-text]').length >= 4, null, { timeout: 15_000 });
-  assert.ok(await p.locator('[data-testid=yourself-intro-text] .y-made').count() >= 4);
-  await look('yourself-intro');
-  // You asking a past you: the question typed into the box, then sent, then that you's reply.
-  await p.getByTestId('yourself-intro-scene-2').click();
-  assert.equal(await demo.getAttribute('data-scene'), '2');
   await p.waitForFunction(() => /^What were/.test(document.querySelector('.intro-y-draft')?.textContent ?? ''), null, { timeout: 5_000 });
   await p.waitForFunction(() => document.querySelectorAll('[data-testid=yourself-intro-text]').length >= 2, null, { timeout: 10_000 });
   assert.equal(await p.locator('[data-testid=yourself-intro-text] .y-made').count(), 0, 'typed by you, not AI');
   await look('yourself-intro-asking');
+  // Two yous talking: their texts come in one at a time, AI's sparkle beside each.
+  await p.getByTestId('yourself-intro-scene-2').click();
+  assert.equal(await demo.getAttribute('data-scene'), '2');
+  await p.waitForFunction(() => document.querySelectorAll('[data-testid=yourself-intro-text]').length >= 4, null, { timeout: 15_000 });
+  assert.ok(await p.locator('[data-testid=yourself-intro-text] .y-made').count() >= 4);
+  await look('yourself-intro');
 
   await p.emulateMedia({ reducedMotion: 'reduce' }); // page changes at once from here
   await p.locator('button[data-action=yourself-intro-continue]').click();
@@ -81,6 +85,7 @@ test('the back button brings the start page again, over the page; Continue goes 
   const widths = () => p.locator('.y-start-people .y-pick-face').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().width)));
   const picked = () => p.locator('.y-start-people .y-pick').evaluateAll((els) => els.findIndex((e) => e.classList.contains('on')));
   const one = async () => {
+    await p.locator('.y-start-people .y-pick.on').first().waitFor();
     const w = await widths(), on = await picked();
     assert.ok(on >= 0 && w.length > 1, 'one picked, among others');
     assert.deepEqual(w, w.map((_, i) => (i === on ? 60 : 36)));
@@ -158,12 +163,12 @@ test('with Reduce Motion, each demo is shown finished and still; Ask\'s start pa
     await p.emulateMedia({ reducedMotion: 'reduce' });
     await p.locator('[data-testid=nav-yourself]').click();
     await p.locator('[data-testid=yourself-intro]').waitFor();
-    assert.equal(await p.locator('[data-testid=yourself-intro-text]').count(), 7, 'the whole chat at once');
+    assert.deepEqual(await p.locator('[data-testid=yourself-intro-text]').allInnerTexts(), ['What were you most worried about this month?', 'Whether I picked the right job', 'I did, right?']);
     assert.equal(await p.locator('[data-testid=yourself-intro-demo] .tour-timer').count(), 0, 'nothing moves on by itself');
     await p.waitForTimeout(600);
-    assert.equal(await p.locator('[data-testid=yourself-intro-text]').count(), 7);
+    assert.equal(await p.locator('[data-testid=yourself-intro-text]').count(), 3);
     await p.getByTestId('yourself-intro-scene-2').click();
-    assert.deepEqual(await p.locator('[data-testid=yourself-intro-text]').allInnerTexts(), ['What were you most worried about this month?', 'Whether I picked the right job', 'I did, right?']);
+    assert.equal(await p.locator('[data-testid=yourself-intro-text]').count(), 7, 'the whole chat at once');
     await p.locator('[data-testid=nav-ask]').click();
     await p.locator('[data-testid=ask-intro]').waitFor();
     assert.equal(await p.locator('[data-testid=ai-agreement]').count(), 0);

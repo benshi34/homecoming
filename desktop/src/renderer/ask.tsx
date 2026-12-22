@@ -10,7 +10,7 @@ import { createPortal } from 'react-dom';
 import { type AgentReady, agentProvider, notYetTitle } from '../shared/setup.ts';
 import {
   addEvent, type AgentNeed, agentNeed, answerOf, type AskConversation, type AskEvent, type AskProvider, type AskSummary, type AskTurn, companyOf,
-  describeTool, explainError, hostOf, isLocalAddress, keyCompany, type KeyKind, LINKS, LOCAL_SERVERS, type LocalServer, modelLabel, needText, PROVIDER,
+  describeTool, explainError, hostOf, isLocalAddress, keyCompany, type KeyKind, LINKS, LOCAL_SERVERS, type LocalServer, modelLabel, modelNow, modelsOf, needText, PROVIDER,
   providerLabel, PROVIDERS, RETENTION, retentionOk, type Thoughts, thoughtsOf, TOOL_LABEL,
 } from '../shared/ask.ts';
 import { CATALOG } from '../shared/catalog.ts';
@@ -160,7 +160,7 @@ export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar:
       return false;
     }
     const now = new Date().toISOString();
-    const turn: AskTurn = { question: q, provider: s.provider, model: s.models[s.provider] || PROVIDER[s.provider].models[0] || '', startedAt: now, events: [], answer: '' };
+    const turn: AskTurn = { question: q, provider: s.provider, model: modelNow(snap.ask), startedAt: now, events: [], answer: '' };
     setConv((c) => (c && c.id === r.id ? { ...c, turns: [...(opts.retry ? c.turns.slice(0, -1) : c.turns), turn] }
       : { id: r.id, title: q, createdAt: now, updatedAt: now, turns: [turn] }));
     setSel(r.id);
@@ -219,7 +219,7 @@ export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar:
             title={need ? needText(need) : 'Your assistant'}>
             <Glyph name={PROVIDER[s.provider].cloud ? 'globe' : 'laptop'} size={14} />
             {PROVIDER[s.provider].name}
-            <span className="sub">{[PROVIDER[s.provider].short, ...(s.provider === 'codex' && !s.models.codex ? [] : [modelLabel(s.models[s.provider] || PROVIDER[s.provider].models[0])])].join(' · ')}</span>
+            <span className="sub">{[PROVIDER[s.provider].short, modelLabel(modelNow(snap.ask))].join(' · ')}</span>
             {need && <span className="provider-warn" data-testid="ask-provider-needs"><Glyph name="warning" size={13} /></span>}
             <Glyph name="chevronDown" size={10} strokeWidth={2.4} />
           </button>}
@@ -743,8 +743,9 @@ export function ChoiceStatus({ snap, p }: { snap: Snapshot; p: AskProvider }) {
   return x.harness === 'codex' ? <>Uses the sign-in in Codex on this Mac</> : <>Uses the sign-in in Claude Code on this Mac</>;
 }
 
-// What the choice picked needs set, in place: the key, the model, the local server.
-function ProviderDetail({ snap, focusKey, simple }: { snap: Snapshot; focusKey: boolean; simple?: boolean }) {
+// What the choice picked needs set, in place: the key, the model, the local server. whose: your model's (with a snapshot
+// of its settings: yourAgent), else the assistant's.
+export function ProviderDetail({ snap, focusKey, simple, whose }: { snap: Snapshot; focusKey: boolean; simple?: boolean; whose?: 'you' }) {
   const s = snap.ask.settings;
   const p = s.provider;
   const info = PROVIDER[p];
@@ -755,7 +756,7 @@ function ProviderDetail({ snap, focusKey, simple }: { snap: Snapshot; focusKey: 
     void api.ask({ op: 'check' }).finally(() => setChecking(false));
   };
   return (
-    <div className="provider-detail" data-testid="provider-detail">
+    <div className="provider-detail" data-testid={whose ? 'yours-detail' : 'provider-detail'}>
       {!installed && (
         <div className="provider-detail-banner">
           <Banner kind="warning">
@@ -776,15 +777,15 @@ function ProviderDetail({ snap, focusKey, simple }: { snap: Snapshot; focusKey: 
       )}
       <div className="form-grid">
         {info.needsKey && <><label>API key</label><KeyField snap={snap} kind={info.needsKey} autoFocus={focusKey} /></>}
-        {p === 'local' && <LocalFields snap={snap} />}
-        {(!simple || p === 'local') && <><label htmlFor="ask-model">Model</label><ModelField snap={snap} /></>}
+        {p === 'local' && <LocalFields snap={snap} id={whose ? 'yours' : 'ask'} />}
+        {(!simple || p === 'local') && <><label htmlFor={whose ? 'yours-model' : 'ask-model'}>Model</label><ModelField snap={snap} whose={whose} /></>}
       </div>
     </div>
   );
 }
 
 // The local model's server: which one, its address, and whether it answers.
-function LocalFields({ snap }: { snap: Snapshot }) {
+function LocalFields({ snap, id }: { snap: Snapshot; id: string }) {
   const s = snap.ask.settings;
   const [url, setUrl] = useState(s.localUrl);
   const [bad, setBad] = useState(false);
@@ -808,21 +809,21 @@ function LocalFields({ snap }: { snap: Snapshot }) {
   };
   return (
     <>
-      <label htmlFor="ask-local-server">Server</label>
+      <label htmlFor={`${id}-local-server`}>Server</label>
       <div>
-        <select id="ask-local-server" value={s.localServer} onChange={(e) => void api.ask({ op: 'settings', patch: { localServer: e.target.value as LocalServer } })} data-testid="ask-local-server">
+        <select id={`${id}-local-server`} className="select" value={s.localServer} onChange={(e) => void api.ask({ op: 'settings', patch: { localServer: e.target.value as LocalServer } })} data-testid={`${id}-local-server`}>
           {Object.entries(LOCAL_SERVERS).map(([id, x]) => <option key={id} value={id}>{x.name}</option>)}
         </select>
       </div>
-      <label htmlFor="ask-local-url">Address</label>
+      <label htmlFor={`${id}-local-url`}>Address</label>
       <form onSubmit={(e) => {
         e.preventDefault();
         save();
       }}>
-        <input id="ask-local-url" type="text" value={url} onChange={(e) => setUrl(e.target.value)} onBlur={save} data-testid="ask-local-url" spellCheck={false} />
+        <input id={`${id}-local-url`} type="text" value={url} onChange={(e) => setUrl(e.target.value)} onBlur={save} data-testid={`${id}-local-url`} spellCheck={false} />
         {bad && <div className="field-error">Use an address on this Mac, like {LOCAL_SERVERS[s.localServer]?.url}.</div>}
         {local && !bad && (
-          <div className={`field-status ${st === false ? 'down' : st ? 'up' : ''}`} data-testid="ask-local-status">
+          <div className={`field-status ${st === false ? 'down' : st ? 'up' : ''}`} data-testid={`${id}-local-status`}>
             {st === true ? `${name} is answering here.` : st === false ? `Nothing is answering here. Open ${name}, then check again.` : `Looking for ${name}…`}
             {st !== null && <> <button type="button" className="link" onClick={check} disabled={checking}>{checking ? 'Checking…' : 'Check Again'}</button></>}
           </div>
@@ -833,39 +834,43 @@ function LocalFields({ snap }: { snap: Snapshot }) {
   );
 }
 
-// The model, typed or picked from the list (a local server's own, when it answers). Empty means the default, which the
-// field shows.
-function ModelField({ snap }: { snap: Snapshot }) {
+// The model, from a menu: the ones Codex lists for your account or the built-in ones, the default first, or another by its
+// name. On a local server, the ones it has.
+function ModelField({ snap, whose }: { snap: Snapshot; whose?: 'you' }) {
+  const id = whose ? 'yours-model' : 'ask-model';
   const s = snap.ask.settings;
   const p = s.provider;
-  const info = PROVIDER[p];
-  const [models, setModels] = useState<string[]>(info.models);
-  const [model, setModel] = useState(s.models[p] ?? '');
-  const up = snap.ask.local?.up;
-  useEffect(() => setModel(s.models[p] ?? ''), [p]);
-  // The local server's own list, or the models Codex lists for your account (its default first).
-  useEffect(() => {
-    setModels(info.models);
-    if (p === 'local' || p === 'codex') void api.ask({ op: 'models', provider: p }).then((m) => m.length && setModels(m));
-  }, [p, s.localUrl, up]);
-  const def = p === 'codex' && models[0] && models[0] !== 'default' ? models[0] : info.models[0] ?? '';
+  const local = p === 'local';
+  const [typing, setTyping] = useState(false);
+  useEffect(() => setTyping(false), [p]);
+  const picked = s.models[p] ?? '';
+  const models = local ? (snap.ask.local?.url === s.localUrl && snap.ask.local.models) || [] : modelsOf(snap.ask, p);
+  const save = (m: string) => void api.ask({ op: 'settings', patch: { models: { [p]: m.trim() } }, whose });
   return (
     <div>
-      <input id="ask-model" type="text" list="ask-models" value={model} spellCheck={false} data-testid="ask-model"
-        placeholder={p === 'local' ? `Pick one ${LOCAL_SERVERS[s.localServer]?.name ?? 'the server'} has` : def === 'default' ? `default (${info.name} chooses)` : p === 'codex' ? `${def} (Codex's default)` : `${def} (${modelLabel(def)}, the default)`}
-        onChange={(e) => {
-          setModel(e.target.value);
-          void api.ask({ op: 'settings', patch: { models: { [p]: e.target.value.trim() } } });
-        }} />
-      <datalist id="ask-models">{models.map((m) => <option key={m} value={m}>{modelLabel(m)}</option>)}</datalist>
-      {p === 'local' ? <div className="field-hint">One your model server has: gpt-oss works best.{s.localServer === 'ollama' ? ' In Ollama\'s settings, set the context length to 64k or more, or Codex\'s instructions get cut short and it answers without your data.' : ''}</div>
-        : info.harness === 'codex' && <div className="field-hint">Leave it empty to use Codex's own default{p === 'codex' ? ', or pick one your ChatGPT plan has' : ''}.</div>}
+      <select id={id} className="select" disabled={local && !models.length} value={typing ? OTHER : picked || (local ? '' : models[0])} data-testid={id} onChange={(e) => {
+        const m = e.target.value;
+        setTyping(m === OTHER);
+        if (m !== OTHER) save(!local && m === models[0] ? '' : m);
+      }}>
+        {local && <option value="" disabled>Pick one {LOCAL_SERVERS[s.localServer]?.name ?? 'the server'} has</option>}
+        {models.map((m, i) => <option key={m} value={m}>{m === 'default' ? 'Codex’s own choice' : modelLabel(m)}{!local && i === 0 ? ' (default)' : ''}</option>)}
+        {picked && !models.includes(picked) && <option value={picked}>{modelLabel(picked)}</option>}
+        {!local && <><hr /><option value={OTHER}>Other…</option></>}
+      </select>
+      {typing && <input type="text" className="model-other" autoFocus spellCheck={false} placeholder="The model’s name" aria-label="The model’s name" data-testid={`${id}-other`}
+        onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+        onBlur={(e) => { if (e.target.value.trim()) save(e.target.value); setTyping(false); }} />}
+      {local && <div className="field-hint">One your model server has: gpt-oss works best.{s.localServer === 'ollama' ? ' In Ollama\'s settings, set the context length to 64k or more, or Codex\'s instructions get cut short and it answers without your data.' : ''}</div>}
     </div>
   );
 }
+const OTHER = '…'; // the menu's last choice: one typed by its name
 
 // An API key: pasted once, kept encrypted with the Keychain; changed or removed (after asking) later.
-export function KeyField({ snap, kind, autoFocus }: { snap: Snapshot; kind: KeyKind; autoFocus?: boolean }) {
+// check: tries it once it's saved; one that doesn't work isn't kept, and why is said here. onSaved: it's in.
+const KEY_LOOKS: Record<KeyKind, string> = { anthropic: 'sk-ant-…', openai: 'sk-…', tinker: 'tml-…' };
+export function KeyField({ snap, kind, autoFocus, check, onSaved }: { snap: Snapshot; kind: KeyKind; autoFocus?: boolean; check?: () => Promise<string | null>; onSaved?: () => void }) {
   const saved = snap.ask.keys[kind];
   const [key, setKey] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -873,15 +878,22 @@ export function KeyField({ snap, kind, autoFocus }: { snap: Snapshot; kind: KeyK
   const [removing, setRemoving] = useState(false);
   const company = keyCompany(kind);
   const link = LINKS[kind];
-  const save = () => void api.ask({ op: 'set-key', kind, key }).then((r) => {
-    if (r.error) return setError(r.error);
-    setKey('');
+  const [checking, setChecking] = useState(false);
+  const save = async () => {
     setError(null);
+    setChecking(!!check);
+    const r = await api.ask({ op: 'set-key', kind, key });
+    const wrong = r.error ?? (check ? await check() : null);
+    if (wrong && check && !r.error) await api.ask({ op: 'set-key', kind, key: null });
+    setChecking(false);
+    if (wrong) return setError(wrong);
+    setKey('');
     setChanging(false);
-  });
+    onSaved?.();
+  };
   return (
     <div className="key-field" data-testid={`key-${kind}`}>
-      {saved && !changing ? (
+      {saved && !changing && !checking ? (
         <div className="key-row">
           <span className="sub"><Glyph name="checkCircle" size={13} />Saved, encrypted with your Keychain</span>
           <Button size="small" onClick={() => setChanging(true)} testAction="key-change">Change…</Button>
@@ -890,19 +902,19 @@ export function KeyField({ snap, kind, autoFocus }: { snap: Snapshot; kind: KeyK
       ) : (
         <form className="key-row" onSubmit={(e) => {
           e.preventDefault();
-          save();
+          void save();
         }}>
-          <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={kind === 'anthropic' ? 'sk-ant-…' : 'sk-…'} data-testid="ask-key"
+          <input type="password" value={key} disabled={checking} onChange={(e) => setKey(e.target.value)} placeholder={KEY_LOOKS[kind]} data-testid="ask-key"
             aria-label={`${company} API key`} autoComplete="off" spellCheck={false} autoFocus={autoFocus || changing} />
           {changing && <Button onClick={() => setChanging(false)}>Cancel</Button>}
-          <Button type="submit" disabled={!key.trim()} testAction="key-save">Save</Button>
+          <Button type="submit" disabled={!key.trim() || checking} testAction="key-save">{checking ? 'Checking…' : 'Save'}</Button>
         </form>
       )}
-      {(!saved || changing) && (
+      {(!saved || changing || checking) && (
         <div className="field-hint">Paste it here. It's kept encrypted with your Mac's Keychain. Make one at{' '}
           <button type="button" className="link" onClick={() => openLink(link.url)}>{link.label}</button>.</div>
       )}
-      {error && <div className="field-error">{error}</div>}
+      {error && <div className="field-error" data-testid="key-error">{error}</div>}
       {removing && (
         <ConfirmSheet title={`Remove your ${company} API key?`} action="Remove" testId="key-remove-confirm" onCancel={() => setRemoving(false)}
           onConfirm={() => void api.ask({ op: 'set-key', kind, key: null }).then(() => setRemoving(false))}>
@@ -927,8 +939,8 @@ export function ProviderSheet({ snap, onClose, onRetention }: { snap: Snapshot; 
 }
 
 // A question before something that can't be undone, as a small sheet of its own (over any sheet already up).
-export function ConfirmSheet({ title, children, action, onCancel, onConfirm, testId }: {
-  title: string; children: ReactNode; action: string; onCancel: () => void; onConfirm: () => void; testId?: string;
+export function ConfirmSheet({ title, children, action, kind = 'destructive', onCancel, onConfirm, testId }: {
+  title: string; children: ReactNode; action: string; kind?: 'destructive' | 'primary'; onCancel: () => void; onConfirm: () => void; testId?: string;
 }) {
   return createPortal(
     <Sheet onClose={onCancel} testId={testId} width={360}>
@@ -938,7 +950,7 @@ export function ConfirmSheet({ title, children, action, onCancel, onConfirm, tes
       </div>
       <div className="sheet-actions">
         <Button onClick={onCancel} testAction="confirm-cancel">Cancel</Button>
-        <Button kind="destructive" onClick={onConfirm} testAction="confirm">{action}</Button>
+        <Button kind={kind} onClick={onConfirm} testAction="confirm">{action}</Button>
       </div>
     </Sheet>,
     document.body,

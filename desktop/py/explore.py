@@ -69,7 +69,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from faces import handle_of  # noqa: E402  (desktop/py/faces.py, beside this file)
 DB = CORPUS / "corpus.db"
 CACHE = Path(os.environ.get("UMP_EXPLORE_CACHE") or Path(tempfile.gettempdir()) / "ump-explore")
-VERSION = 12  # bump when an artifact's shape changes, so old cached results aren't served
+VERSION = 13  # bump when an artifact's shape changes, so old cached results aren't served
 
 CHATS = ("imessage", "instagram", "messenger", "discord", "phone_whatsapp", "whatsapp", "whatsapp_export")
 ONE_SIDED = {"discord"}  # exports that keep only your own messages
@@ -2655,7 +2655,10 @@ TALK_LONG = 200  # characters: a long text, a paragraph
 TALK_LONGS = 6  # long texts in a day, both of you writing two or more, three times your usual: a serious talk
 TALK_NIGHT = 100  # texts between midnight and NIGHT_ENDS, both of you writing a third of them or so: up all night
 TALK_LOVE_AFTER = (300, 60)  # the first "I love you" after this many texts and days of them
-TALK_LINES = 20  # the texts a talk carries: the sheet shows them all, the AI reads them all
+TALK_LINES = 20  # the texts a talk carries, one unbroken stretch of the chat: the sheet shows them all, the AI reads them all
+TALK_AROUND = timedelta(hours=2)  # how far around what a talk is about to look for where its stretch starts and ends
+TALK_PAUSE = timedelta(minutes=20)  # a pause a reader can start after
+TALK_TRIM = timedelta(minutes=45)  # a pause that ends a talk: texts beyond one, about something else, are left off
 
 # Several people writing one of these the same day (each person once, three or more): what kind of day it was.
 WISHES = {
@@ -2754,12 +2757,12 @@ def _core_day():
             "celebrate": collections.Counter(), "love": collections.Counter(), "worry": collections.Counter(), "sad": collections.Counter(),
             "spots": collections.Counter(), "places": collections.Counter(), "countries": collections.Counter(), "memories": [],
             "msgs": 0, "texted": collections.Counter(), "wishes": collections.defaultdict(dict), "news": [], "feel": collections.Counter(),
-            "feel_word": {}, "said": [], "plain": []}
+            "feel_word": {}, "said": [], "plain": [], "about": {}}
 
 
 def _core_talk():
-    return {"n": 0, "me": 0, "name": None, "threads": set(), "late": 0, "late_me": 0, "long_me": 0, "long_them": 0, "longs": [],
-            "hits": collections.defaultdict(list), "weak": 0, "sorry": []}
+    return {"n": 0, "me": 0, "name": None, "threads": set(), "first": None, "last": None, "late": 0, "late_me": 0, "long_me": 0,
+            "long_them": 0, "longs": [], "hits": collections.defaultdict(list), "weak": 0, "sorry": []}
 
 
 def night_of(t):
@@ -2860,14 +2863,17 @@ def _core(con, mine, pg):
         sender = None if me else k
         sender_name = None if me else name
         tags = set()  # what it says: a wish's kind, news, a feeling
+        kept = False  # in one of the day's lists, so the page may show it
         if sender:
             for cls, (rx, *_) in WISHES.items():
                 if rx.search(text):
+                    kept |= sender not in d["wishes"][cls]
                     d["wishes"][cls].setdefault(sender, (rowid, sender_name, text))
                     tags.add(cls)
         if me and NEWS.search(text):
             d["news"].append((rowid, text))
             tags.add("news")
+            kept = True
         for f, rx in FEEL_WORDS.items():
             mt = rx.search(text)
             if mt:
@@ -2879,8 +2885,12 @@ def _core(con, mine, pg):
         line = (rowid, "You" if me else short_name(name or author or "Someone"), clip_text(text), tags)
         if tags and len(d["said"]) < 30:
             d["said"].append(line)
+            kept = True
         elif not tags and len(d["plain"]) < 12 and len(text) >= 8:
             d["plain"].append(line)
+            kept = True
+        if kept:  # yours, whose (their key in Your People, for their picture), when, and which conversation
+            d["about"][rowid] = (me, None if me else k, t.strftime("%Y-%m-%dT%H:%M"), hashlib.sha1(f"{source}\x1f{thread}".encode()).hexdigest()[:8])
 
     pg.step(4)
     began = min((day for day, d in days.items() if d["msgs"]), default=None)
@@ -2893,6 +2903,8 @@ def core_talk_text(c, loves, k, name, source, thread, t, me, rowid, text):
     c["me"] += me
     c["name"] = c["name"] or name
     c["threads"].add((source, thread))
+    c["first"] = t if c["first"] is None or t < c["first"] else c["first"]
+    c["last"] = t if c["last"] is None or t > c["last"] else c["last"]
     if t.hour < NIGHT_ENDS:
         c["late"] += 1
         c["late_me"] += me
@@ -2997,30 +3009,51 @@ def core_talks(con, talks, loves, P, began):
     return out
 
 
-def talk_texts(con, c, a, z, key):
-    """A conversation's texts from a to z (times here), in order: up to TALK_LINES, the ones key() picks and those around
-    them. Each: (time, yours, text, rowid, picked)."""
-    lo = (a - timedelta(minutes=20)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
-    hi = (z + timedelta(minutes=20)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
-    rows = []
-    for source, thread in c["threads"]:
+def talk_texts(con, c, a, z, key, lead=(0, 5, 2)):
+    """What a talk from a to z (times here) shows: one unbroken stretch of one chat, about TALK_LINES texts in a row with
+    none left out, so it reads as it went. From the chat with the most of the texts key() picks (a person's iMessage and
+    Instagram aren't mixed), the stretch with the most of them; of those, one that starts where a reader can follow (after
+    a pause or at the start of someone's turn, not mid-reply), with lead (fewest, most, best) texts before the first
+    picked one, after a pause; then the most between a and z, the best lead, the earliest. Texts at either end past a
+    long pause, none of them picked, are left off. Each: (time, yours, text, rowid, picked)."""
+    lo = (a - TALK_AROUND).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    hi = (z + TALK_AROUND).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    chats = []
+    for source, thread in sorted(c["threads"], key=lambda x: (str(x[0]), str(x[1]))):
         q = "select rowid, ts, is_me, author, text from records where kind = 'message' and source = ? and thread = ? and ts >= ? and ts <= ?"
+        rows = []
         for rowid, ts, is_me, author, text in con.execute(q, (source, thread, lo, hi)):
             t = parse(ts)
             if t and text and text.strip():
                 me = str(is_me) == "1" or author == "me"
-                rows.append((t, me, text, rowid, key(rowid, me, text)))
-    rows.sort()
-    keys = [i for i, r in enumerate(rows) if r[4]] or [len(rows) // 2] if rows else []
-    chosen = set(spread(keys, TALK_LINES))
-    reach = 1
-    while len(chosen) < min(TALK_LINES, len(rows)):  # then those around them, nearest first
-        for i in list(keys):
-            for j in (i - reach, i + reach):
-                if 0 <= j < len(rows) and len(chosen) < TALK_LINES:
-                    chosen.add(j)
-        reach += 1
-    return [rows[i] for i in sorted(chosen)]
+                rows.append((t, me, text, rowid, bool(key(rowid, me, text))))
+        if rows:
+            chats.append(sorted(rows, key=lambda r: (r[0], r[3])))
+    if not chats:
+        return []
+    rows = max(chats, key=lambda rs: (sum(r[4] for r in rs), sum(a <= r[0] <= z for r in rs), len(rs)))
+    n, size = len(rows), min(TALK_LINES, len(rows))
+    picked, inside = [0], [0]
+    for r in rows:
+        picked.append(picked[-1] + r[4])
+        inside.append(inside[-1] + (a <= r[0] <= z))
+    held = {s: picked[s + size] - picked[s] for s in range(n - size + 1)}
+    best = max(held.values())
+    fewest, most, aim = lead
+
+    def where(s):
+        first = next((i for i in range(s, s + size) if rows[i][4]), s)
+        before = first - s
+        pause = s == 0 or rows[s][0] - rows[s - 1][0] >= TALK_PAUSE
+        turn = s == 0 or rows[s][1] != rows[s - 1][1]
+        return (not (pause or turn), not fewest <= before <= most, not pause, -(inside[s + size] - inside[s]), abs(before - aim), s)
+    start = min((s for s in held if held[s] == best), key=where)
+    out = rows[start:start + size]
+    while len(out) > 1 and not out[0][4] and not a <= out[0][0] <= z and out[1][0] - out[0][0] >= TALK_TRIM:
+        out = out[1:]
+    while len(out) > 1 and not out[-1][4] and not a <= out[-1][0] <= z and out[-1][0] - out[-2][0] >= TALK_TRIM:
+        out = out[:-1]
+    return out
 
 
 def talk_moment(con, cand):
@@ -3030,18 +3063,26 @@ def talk_moment(con, cand):
     first = short_name((c["name"] or "Someone").split()[0])
     b = cand["best"]
     words = TALK_WORDS.get(f)
+
+    def says(text):  # a line with the feeling's own words (an argument's: its apologies, and a serious talk's sharper words)
+        s = text[:1500].replace("’", "'")
+        return bool(words and words.search(s)) or (f == "anger" and bool(SORRY.search(s) or (sub == "serious" and WEAK_ANGER.search(s))))
     if sub == "love":
         love_rowid = cand["love"][0]
-        lines = talk_texts(con, c, cand["a"], cand["z"], lambda rowid, me, text: rowid == love_rowid)
+        lines = talk_texts(con, c, cand["a"], cand["z"], lambda rowid, me, text: rowid == love_rowid, lead=(6, 12, 8))
     elif b:
-        lines = talk_texts(con, c, cand["a"], cand["z"], lambda rowid, me, text: bool(words.search(text[:1500].replace("’", "'")) or (f == "anger" and SORRY.search(text[:1500].replace("’", "'")))))
+        lines = talk_texts(con, c, cand["a"], cand["z"], lambda rowid, me, text: says(text))
     elif sub == "serious":
         lines = talk_texts(con, c, cand["a"], cand["z"], lambda rowid, me, text: len(text) >= TALK_LONG)
     else:
         lines = talk_texts(con, c, cand["a"], cand["z"], lambda rowid, me, text: len(text) >= 100)
     if not lines:
         return None
-    worried_night = lines[0][0].hour >= 18 or lines[0][0].hour < NIGHT_ENDS
+    # A serious talk whose stretch has none of the feeling's words in it is a long talk, not a fight or a sorrow.
+    if sub == "serious" and f != "nerves" and not any(says(text) for _, _, text, _, _ in lines):
+        f, b, cand = "nerves", None, {**cand, "sorry": 0}
+    picked = next((r for r in lines if r[4]), lines[0])  # the first line it's about: where it opens, and a worry's time of day
+    worried_night = picked[0].hour >= 18 or picked[0].hour < NIGHT_ENDS
     if sub == "love":
         title = "The first “I love you”"
         line = f"With {first}, after {cand['love'][2]:,} texts"
@@ -3059,8 +3100,8 @@ def talk_moment(con, cand):
             why = f"{cand['longs']} long texts from you both"
         if cand["sorry"] >= 2:
             why += f", then {cand['sorry']} apologies"
-    if sub != "love":
-        line = f"{c['n']:,} texts with {first}, {clock(lines[0][0])} to {clock(lines[-1][0])}"
+    if sub != "love":  # the day's talk, from its first text to its last, not only what's shown
+        line = f"{c['n']:,} texts with {first}, {clock(c['first'] or lines[0][0])} to {clock(c['last'] or lines[-1][0])}"
     reasons = [f"{c['n']:,} texts" + (f", {round(cand['x'])}× your usual with {first}" if cand["x"] >= 2 else "")]
     if b:
         reasons.append(", ".join(f"“{w}”" for w in b[3][:3]))
@@ -3070,15 +3111,15 @@ def talk_moment(con, cand):
         reasons.append(f"{c['late']:,} texts after midnight")
     if sub == "love":
         reasons.append(f"After {cand['love'][2]:,} texts")
-    picked = next((r for r in lines if r[4]), lines[0])
     h = hashlib.sha1(str(k).encode()).hexdigest()[:6]
     return {
         "id": f"{day.isoformat()}~{h}", "kind": "talk", "start": day.isoformat(), "end": day.isoformat(), "days": 1, "title": title,
         "line": line, "feeling": f, "feeling_why": why, "score": cand["score"], "cover": None, "sample": [], "photos": 0, "favorites": 0,
         "messages": c["n"], "place": None, "country": None, "people": [{"name": name, "key": k, "photos": 0, "messages": c["n"]}],
         "why": reasons[:5], "texts": [], "scenes": [], "photos_title": None, "trip": None,
-        "talk": {"sub": sub, "with": name, "key": k, "from": lines[0][0].strftime("%Y-%m-%dT%H:%M"), "to": lines[-1][0].strftime("%Y-%m-%dT%H:%M"),
-                 "texts": c["n"], "usual": cand["usual"], "rowid": picked[3],
+        "talk": {"sub": sub, "with": name, "key": k, "from": (c["first"] or lines[0][0]).strftime("%Y-%m-%dT%H:%M"),
+                 "to": (c["last"] or lines[-1][0]).strftime("%Y-%m-%dT%H:%M"), "texts": c["n"], "more": max(0, c["n"] - len(lines)),
+                 "usual": cand["usual"], "rowid": picked[3],
                  "lines": [{"from": "You" if me else first, "me": me, "text": clip_text(text, 300), "rowid": rowid, "at": t.strftime("%Y-%m-%dT%H:%M")}
                            for t, me, text, rowid, _ in lines]},
     }
@@ -3215,12 +3256,12 @@ def core_talks_picked(con, cands):
                 or len(picked) >= CORE_TALKS_MOST or (cand["sub"] == "night" and nights[yr])):
             continue
         m = talk_moment(con, cand)
-        if not m:
+        if not m or (m["feeling"] != cand["feeling"] and per_feeling[(yr, m["feeling"])] >= CORE_TALKS_FEELING):  # a long talk after all
             continue
         m["_k"] = cand["k"]
         per_year[yr] += 1
         per_person[(yr, cand["k"])] += 1
-        per_feeling[(yr, cand["feeling"])] += 1
+        per_feeling[(yr, m["feeling"])] += 1
         nights[yr] += cand["sub"] == "night"
         picked.append(m)
     for m in picked:
@@ -3358,13 +3399,16 @@ def core_moment(con, kind, ds, trip, days, scored, firsts, known, mine, usual_ph
         reasons.append(f"The first of {first[0]['messages']:,} texts with {short_name(first[0]['name'])}")
 
     # Its texts: your news, then what several people wrote, then anything with a feeling in it, yours first; then the
-    # day's others. The page shows the first few; the AI reads them all.
+    # day's others. Each with whether it's yours, the sender's key in Your People (for their picture), its time there
+    # and which conversation (a short id), so the page can draw them as Messages does. The AI reads them all.
     texts, seen = [], set()
+    about = {r: a for d in have for r, a in d["about"].items()}
 
     def say(rowid, frm, text):
         if rowid not in seen and text.casefold() not in seen and len(texts) < CORE_TEXTS:  # each text once, said once
             seen.update((rowid, text.casefold()))
-            texts.append({"from": frm, "text": clip_text(text), "rowid": rowid})
+            me, k, at, chat = about.get(rowid, (frm == "You", None, None, None))
+            texts.append({"from": frm, "text": clip_text(text), "rowid": rowid, "me": me, "key": k, "at": at, "chat": chat})
     for rowid, text in news:
         say(rowid, "You", text)
     for cls in sorted(wishes, key=lambda c: -len(wishes[c])):

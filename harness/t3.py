@@ -17,6 +17,7 @@ import runpy, sqlite3, sys, threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+SPLIT = "Your library is everything"  # REAL goes just before this line of sqlview.system
 T1 = """Below, REAL: your real messages with {person} from before this conversation, oldest first, each with its date and time. This is how you really text them: what you bring up and what you let pass, how often you joke, ask back, react in a word or two, or use a laugh tag or emoji, and how warm you are. Decide what to say the way you would with them, not the way a friendly assistant would. You can still look things up.
 {real}
 
@@ -28,6 +29,9 @@ KEEP_T2 = """- Keep what DRAFT decides, and its answer to anything {person} aske
 - You may change what the text does when REAL shows {name} would do something else here: drop or change a joke, a question back, encouragement or well-wishing, a laugh tag or emoji; make it blunter, flatter, shorter, or just a reaction.
 - Look at {name}'s own earlier texts in NOW: do not repeat a move, laugh tag or emoji he has used in his last few texts more often than REAL shows he does.
 - Add no new fact, plan or promise."""
+# T2 for anyone (the app's Train Your Own, desktop/py/you_model.py): the research runs keep KEEP_T2 as they had it.
+KEEP_T2_ANYONE = KEEP_T2.replace("do not repeat a move, laugh tag or emoji he has used in his last few texts more often than REAL shows he does.",
+                                 "do not repeat a move, laugh tag or emoji from {name}'s last few texts more often than REAL shows {name} does.")
 stats = {'t1': 0, 't1_none': 0, 't2': 0}; _lock = threading.Lock()
 
 
@@ -36,6 +40,14 @@ def corpus_of(home=None):
     if home: return Path(home) / 'corpus.nosync/corpus.db'
     main = ROOT.parents[2] if ROOT.parent.name == 'worktrees' else ROOT
     return main / 'corpus.nosync/corpus.db'
+
+
+def with_real(system, person, n, shown):
+    """T1: a drafter's prompt with REAL in it, `shown` of the chat's `n` messages (revise.reference's); unchanged with none."""
+    if not shown: return system
+    real = f"REAL ({len(shown):,} of {n:,} messages, {shown[0][1:11]} to {shown[-1][1:11]}):\n" + '\n'.join(shown)
+    assert SPLIT in system, 'sqlview.system changed: T1 has nowhere to go'
+    return system.replace(SPLIT, T1.format(person=person, real=real) + SPLIT, 1)
 
 
 def apply(corpus=None):
@@ -59,9 +71,8 @@ def apply(corpus=None):
         if not shown:
             with _lock: stats['t1_none'] += 1
             return s
-        real = f"REAL ({len(shown):,} of {n:,} messages, {shown[0][1:11]} to {shown[-1][1:11]}):\n" + '\n'.join(shown)
         with _lock: stats['t1'] += 1
-        return s.replace("Your library is everything", T1.format(person=who[0] if who else 'them', real=real) + "Your library is everything", 1)
+        return with_real(s, who[0] if who else 'them', n, shown)
 
     def prompt(person, n, shown, transcript, draft, recent=200, older=100, name='Ben'):
         with _lock: stats['t2'] += 1

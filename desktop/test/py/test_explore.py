@@ -832,6 +832,23 @@ class CoreMemories(unittest.TestCase):
         first = self.moment("2024-04-10")
         self.assertEqual((first["title"], first["texts"][0]["text"]), ("First text with Grace H", "hi! it's Grace from the robotics lab"))
 
+    def test_each_text_says_whose_when_and_which_conversation(self):
+        news = self.moment("2025-06-21")
+        by = {t["text"]: t for t in news["texts"]}
+        mine, grace, alan = by["I got the job!!"], by["CONGRATS!! so proud of you"], by["Congratulations!!"]
+        self.assertEqual((mine["me"], mine["key"], mine["at"]), (True, None, "2025-06-21T17:00"), "yours: no key, its time there")
+        people = {p["name"]: p["key"] for p in self.moment("2025-03-20")["people"]}
+        self.assertEqual((grace["me"], grace["key"], grace["at"]), (False, people["Grace H"], "2025-06-21T17:05"), "theirs: their key, for their picture")
+        self.assertIsNotNone(alan["key"])
+        self.assertEqual(mine["chat"], grace["chat"], "one conversation")
+        self.assertNotEqual(grace["chat"], alan["chat"], "another")
+        self.assertEqual(len({t["chat"] for t in news["texts"]}), 4, "four people, four conversations")
+        for m in self.out["moments"]:
+            for t in m["texts"]:
+                self.assertEqual(set(t), {"from", "text", "rowid", "me", "key", "at", "chat"})
+                self.assertRegex(t["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d$")
+                self.assertEqual(t["me"], t["from"] == "You")
+
     def test_conversations(self):
         talks = {m["start"]: m for m in self.out["moments"] if m["kind"] == "talk"}
         fight = talks["2025-04-06"]
@@ -853,9 +870,20 @@ class CoreMemories(unittest.TestCase):
         self.assertEqual((love["title"], love["feeling_why"], love["talk"]["sub"]), ("The first “I love you”", "Grace said it first", "love"))
         self.assertTrue(love["line"].startswith("With Grace, after "))
         self.assertIn("I love you", [x["text"] for x in love["talk"]["lines"]])
-        for m in talks.values():
-            self.assertLessEqual(len(m["talk"]["lines"]), 20)
-            self.assertTrue(all(x["at"][:10] == m["start"] for x in m["talk"]["lines"]))
+        with closing(sqlite3.connect(self.corpus / "corpus.db")) as con:
+            for m in talks.values():
+                t = m["talk"]
+                self.assertLessEqual(len(t["lines"]), 20)
+                self.assertTrue(all(x["at"][:10] == m["start"] for x in t["lines"]))
+                self.assertEqual(t["more"], t["texts"] - len(t["lines"]))
+                # One unbroken stretch of one chat: no text between any two shown.
+                ids = [x["rowid"] for x in t["lines"]]
+                (src, th), = set(con.execute(f"select source, thread from records where rowid in ({','.join('?' * len(ids))})", ids))
+                chat = [r for r, in con.execute("select rowid from records where source = ? and thread = ? and kind = 'message' and trim(text) != '' "
+                                                "order by ts, rowid", (src, th))]
+                self.assertEqual(ids, chat[chat.index(ids[0]):chat.index(ids[0]) + len(ids)], m["title"])
+        self.assertEqual((heavy["line"], heavy["talk"]["more"]), ("10 texts with Alan, 12:00 pm to 7:21 pm", 2), "the day's talk, from its first text")
+        self.assertEqual(heavy["talk"]["lines"][0]["text"], "my mom passed away last night", "after the pause, not lunch plans hours before")
 
     def test_glow_and_the_brightest(self):
         glows = [m["glow"] for m in self.out["moments"]]
@@ -877,6 +905,115 @@ class CoreMemories(unittest.TestCase):
             self.assertLessEqual(len(m["people"]), 8)
             self.assertEqual(len({t["rowid"] for t in m["texts"]}), len(m["texts"]), "each text once")
             self.assertNotIn("wished", m)
+
+
+class CoreTalkStretch(unittest.TestCase):
+    """A conversation's texts on its sheet: one unbroken stretch of one chat, so it reads as it went. In process, on
+    made-up chats with Grace (times UTC)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        old = os.environ.get("UMP_TZ")
+        os.environ["UMP_TZ"] = "UTC"
+        try:
+            spec = importlib.util.spec_from_file_location("explore_talks", EXPLORE)
+            cls.x = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(cls.x)
+        finally:
+            os.environ.pop("UMP_TZ") if old is None else os.environ.__setitem__("UMP_TZ", old)
+
+    def talks(self, rows):
+        """rows: (source, thread, "YYYY-MM-DDTHH:MM", yours, text). The conversations that stand out, as moments, and the
+        chats they came from."""
+        x = self.x
+        con = sqlite3.connect(":memory:")
+        con.execute("create table records (rowid integer primary key, source text, kind text, thread text, ts text, is_me integer, author text, text text)")
+        con.executemany("insert into records (source, kind, thread, ts, is_me, author, text) values (?, 'message', ?, ?, ?, ?, ?)",
+                        [(src, th, f"{ts}:00Z", int(me), "me" if me else "Grace Hopper", text) for src, th, ts, me, text in rows])
+        talks = x.collections.defaultdict(x._core_talk)
+        for rowid, src, th, ts, me, text in con.execute("select rowid, source, thread, ts, is_me, text from records order by ts, rowid"):
+            t = x.parse(ts)
+            x.core_talk_text(talks[("gracehopper", x.night_of(t))], None, "gracehopper", "Grace Hopper", src, th, t, me == 1, rowid, text)
+        return con, [m for m in (x.talk_moment(con, c) for c in x.core_talks(con, talks, {}, {"people": []}, None)) if m]
+
+    def unbroken(self, con, m):
+        """The chat a talk's lines came from; they're consecutive in it, no text between any two shown."""
+        ids = [ln["rowid"] for ln in m["talk"]["lines"]]
+        chats = set(con.execute(f"select source, thread from records where rowid in ({','.join('?' * len(ids))})", ids))
+        self.assertEqual(len(chats), 1, "one chat, not two mixed")
+        (src, th), = chats
+        chat = [r for r, in con.execute("select rowid from records where source = ? and thread = ? and trim(text) != '' order by ts, rowid", (src, th))]
+        i = chat.index(ids[0])
+        self.assertEqual(ids, chat[i:i + len(ids)], "consecutive: no text left out between any two shown")
+        return src, th, chat, i
+
+    @staticmethod
+    def at(day, start, i, every=4, off=0):
+        h, mi = divmod(start * 60 + off + i * every, 60)
+        return f"{day}T{h:02d}:{mi:02d}"
+
+    def test_a_long_chat_with_its_sad_lines_far_apart(self):
+        sad = {40: "I'm heartbroken", 48: "the funeral is on friday", 56: "honestly I'm not okay", 64: "so sad she won't see it", 72: "I cried all morning"}
+        rows = [("imessage", "g1", self.at("2025-04-05", 12, i), i % 2 == 1, sad.get(i, f"text {i}")) for i in range(90)]
+        con, (m,) = self.talks(rows)
+        src, th, chat, i = self.unbroken(con, m)
+        t, lines = m["talk"], m["talk"]["lines"]
+        self.assertEqual(len(lines), 20, "about twenty texts in a row")
+        shown = [ln["text"] for ln in lines]
+        self.assertEqual(sum(s in sad.values() for s in shown), 3, "the stretch holding the most of them")
+        first = next(j for j, s in enumerate(shown) if s in sad.values())
+        self.assertLessEqual(first, 5, "a few texts before the first, to follow it")
+        self.assertEqual(m["title"], "A heavy talk with Grace")
+        self.assertEqual((t["texts"], t["more"], t["from"], t["to"]), (90, 70, "2025-04-05T12:00", "2025-04-05T17:56"), "the day's talk, not only what's shown")
+        self.assertEqual(m["line"], "90 texts with Grace, 12:00 pm to 5:56 pm")
+        self.assertIn(t["rowid"], [ln["rowid"] for ln in lines], "it opens where the stretch is")
+
+    def test_it_starts_after_a_pause_not_mid_reply(self):
+        # Half an hour of other texts, a pause, the argument and the making up, then more about something else. The
+        # stretch could start a few texts before the argument; it starts after the pause.
+        rows = [("imessage", "g1", self.at("2025-04-05", 20, i, 2), i % 2 == 1, f"earlier {i}") for i in range(30)]
+        talk = ["why would you tell them before me?", "I didn't think it was a big deal", "you always do this", "that's not fair",
+                "I'm upset and I need a minute", "ok", "I'm sorry. you're right", "I'm sorry too", "we're good?", "we're good"]
+        rows += [("imessage", "g1", self.at("2025-04-05", 21, 8 + i, 3), i % 2 == 1, text) for i, text in enumerate(talk)]
+        rows += [("imessage", "g1", self.at("2025-04-05", 21, 28 + i, 2), i % 2 == 0, f"after {i}") for i in range(20)]
+        con, (m,) = self.talks(rows)
+        self.unbroken(con, m)
+        shown = [ln["text"] for ln in m["talk"]["lines"]]
+        self.assertEqual(shown[:10], talk, "from the first heated line, all of it")
+        self.assertEqual(len(shown), 20)
+        self.assertEqual((m["title"], m["talk"]["more"]), ("Talking it out with Grace", 40))
+
+    def test_one_person_in_two_chats_isnt_mixed(self):
+        heated = {10: "why would you do that", 12: "you never ask me first", 14: "I'm upset with you", 16: "that's not fair", 18: "you always do this"}
+        rows = [("imessage", "g1", self.at("2025-04-06", 20, i), i % 2 == 1, heated.get(i, f"imessage {i}")) for i in range(40)]
+        rows += [("instagram", "ig1", self.at("2025-04-06", 20, i, off=2), i % 2 == 0, {11: "how could you", 13: "I'm so mad"}.get(i, f"instagram {i}"))
+                 for i in range(30)]
+        con, (m,) = self.talks(rows)
+        src, th, chat, i = self.unbroken(con, m)
+        self.assertEqual((src, th), ("imessage", "g1"), "the chat with the most of it")
+        self.assertFalse(any(ln["text"].startswith("instagram") for ln in m["talk"]["lines"]))
+        self.assertEqual(m["talk"]["texts"], 70, "the day's texts with her, both chats")
+
+    def test_a_long_talk_isnt_called_a_fight_when_its_stretch_has_none(self):
+        para = lambda i: f"Thinking about it more ({i}): we could plan the garden, the shelves and a long weekend upstate, " * 3  # noqa: E731
+        usual = [("imessage", "g1", f"2025-03-{d:02d}T20:0{j}", j % 2 == 1, "how was the lab today") for d in range(1, 13) for j in range(4)]
+        sharp = ["whatever", "this is ridiculous", "wtf", "whatever", "so mad", "ridiculous", "stop it", "whatever"]
+
+        def day(evening):
+            rows = [("imessage", "g1", self.at("2025-04-07", 8, i, 3), i % 2 == 1, text) for i, text in enumerate(sharp)] if not evening else []
+            talk = [x for i in range(8) for x in ((i % 2 == 1, para(i)), (i % 2 == 0, sharp[i] if evening else "mm"))]
+            rows += [("imessage", "g1", self.at("2025-04-07", 21, i, 3), me, text) for i, (me, text) in enumerate(talk)]
+            con, ms = self.talks(usual + rows)
+            m = next(m for m in ms if m["start"] == "2025-04-07")
+            self.unbroken(con, m)
+            return m
+        calm = day(evening=False)  # its sharp words that morning, hours before its paragraphs
+        self.assertEqual((calm["talk"]["sub"], calm["title"], calm["feeling"]), ("serious", "A long talk with Grace", "nerves"))
+        self.assertEqual(calm["feeling_why"], "8 long texts from you both")
+        self.assertFalse(any(s in [ln["text"] for ln in calm["talk"]["lines"]] for s in sharp))
+        sharp_ = day(evening=True)  # among them: it is
+        self.assertEqual((sharp_["title"], sharp_["feeling"]), ("Talking it out with Grace", "anger"))
 
 
 class ExploreNotEnough(unittest.TestCase):
