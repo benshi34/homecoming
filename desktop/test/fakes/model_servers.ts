@@ -17,13 +17,14 @@ export interface FakeServer {
 }
 
 async function serve(handle: (body: Record<string, unknown>, res: http.ServerResponse, req: http.IncomingMessage) => Promise<void> | void,
-  models: string[]): Promise<FakeServer> {
+  models: string[], before?: () => Promise<unknown>): Promise<FakeServer> {
   const requests: Record<string, unknown>[] = [];
   const server = http.createServer((req, res) => {
     let raw = '';
     req.on('data', (d) => (raw += d));
-    req.on('end', () => {
+    req.on('end', async () => {
       if (req.method !== 'POST') { // model lists, and Claude Code's "is the API there" check (HEAD /api/hello)
+        await before?.();
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ object: 'list', data: models.map((id) => ({ id, type: 'model', object: 'model', display_name: id, created_at: '2026-01-01T00:00:00Z', created: 0, owned_by: 'x' })), has_more: false }));
         return;
@@ -86,13 +87,14 @@ export function fakeAnthropic(script: Step[]): Promise<FakeServer> {
     ev('message_delta', { delta: { stop_reason: 'text' in step ? 'end_turn' : 'tool_use', stop_sequence: null }, usage: { output_tokens: 5 } });
     ev('message_stop', {});
     res.end();
-  }, ['claude-opus-5-5', 'claude-sonnet-5-5']);
+  }, ['claude-opus-5-6', 'claude-sonnet-5-5']);
 }
 
-// A local model server (Ollama, LM Studio), as far as the app asks it anything: its list of models.
-export function fakeModelServer(models: string[]): Promise<FakeServer> {
+// A local model server (Ollama, LM Studio), as far as the app asks it anything: its list of models. before: what it
+// waits for before it answers.
+export function fakeModelServer(models: string[], before?: () => Promise<unknown>): Promise<FakeServer> {
   return serve((_b, res) => {
     res.writeHead(404);
     res.end();
-  }, models);
+  }, models, before);
 }

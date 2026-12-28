@@ -91,7 +91,7 @@ KEPT = ('ts', 'source', 'kind', 'is_me', 'thread', 'thread_name', 'id', 'categor
 # person had when the data was exported, and a position or school is dated its start but carries its end. They are known
 # from the export (the newest record of their source), never before: a past "you" in Text Yourself read people's later jobs.
 SNAPSHOTS = {'linkedin': ('contact', 'position', 'education', 'honor')}
-KNOWN_RULES = 2  # raised whenever who is known from when changes, so a lookup file made under older rules is rebuilt
+KNOWN_RULES = 3  # raised whenever who is known from when changes, so a lookup file made under older rules is rebuilt
 INDEXES = ('ts', 'source, ts', 'thread, ts', 'thread_name, ts', 'id', 'category, ts', 'ended')
 CATEGORIES, MAIL_APP = index.CATEGORIES, index.MAIL_APP  # a mail's category: index.category (Gmail's), index.mail_app_categories (the Mail app's)
 category, mail_app_db, mail_app_categories = index.category, index.mail_app_db, index.mail_app_categories
@@ -135,7 +135,7 @@ def build(corpus, out, mail=None):
     out = Path(out); out.unlink(missing_ok=True)
     db = sqlite3.connect(out)
     db.execute(f"create table known(rowid integer primary key, at text, known_from text, {', '.join(c + (' integer' if c == 'is_me' else ' text') for c in KEPT)}, "
-               "ended text, during text)")  # a connected call: when it ended, and its line until then (index.call_during)
+               "ended text, during text)")  # a connected call: when it ended, and its line until then (index.call_during); a message: when it was last edited
     exported = {}  # a snapshot source's export: its newest record
     for snap in SNAPSHOTS:
         times = [t for t in (index.canon(x) for (x,) in src.execute('select ts from records where source = ?', (snap,))) if t]
@@ -146,7 +146,7 @@ def build(corpus, out, mail=None):
         at = index.canon(ts)
         if not at: continue
         ended = during = None
-        if source in MULTI: known = at
+        if source in MULTI: known, ended = at, index.changed(meta) if kind == 'message' else None  # (its words before that: View, index.as_of)
         else:
             created, edited = index.last_edit(source, ts_end, meta, ts)
             known = index.known_from(ts, source, edited, created)
@@ -201,9 +201,10 @@ class View:
         self.con.execute('attach ? as k', (f'file:{Path(known).resolve()}?mode=ro',))
         cols = {r[1] for r in self.con.execute('pragma k.table_info(known)')}
         fast = self.fast = 'category' in cols  # a known-times file from before 2026-11-14 has only the times
-        self.ongoing = {}  # rowid -> its line, for the calls going on at the cutoff: their text stands in for the record's, whose length is not known yet
+        self.ongoing = {}  # rowid -> its line, for the calls going on at the cutoff and the messages edited since: it stands in for the record's text, whose length, or new words, are not known yet
         if 'ended' in cols:
-            self.ongoing = dict(self.con.execute('select rowid, during from k.known where ended >= ? and known_from < ?', (self.cut, self.cut)))
+            self.ongoing = {i: index.as_of(text, meta, self.cut) if during is None else during for i, during, text, meta in self.con.execute(
+                'select k.rowid, k.during, r.text, r.meta from k.known k cross join main.records r on r.rowid = k.rowid where k.ended >= ? and k.known_from < ?', (self.cut, self.cut))}
         self.con.execute("create temp table ongoing(id integer primary key, during text)")
         self.con.executemany('insert into temp.ongoing values (?, ?)', self.ongoing.items())
         self.con.execute("create virtual table temp.ongoing_fts using fts5(text, tokenize='porter unicode61 remove_diacritics 2')")
@@ -213,7 +214,7 @@ class View:
             self.con.execute(f"""create temp view records as
                 select k.rowid as _row, k.id as id, k.source as source, k.kind as kind, k.category as category, k.ts as ts, case when k.is_me then 'me' else r.author end as author, k.is_me as is_me,
                        k.thread as thread, k.thread_name as thread_name, r.participants as participants, r.title as title,
-                       {"case when k.ended >= '" + self.cut + "' then k.during else r.text end" if 'ended' in cols else 'r.text'} as text
+                       {"case when k.ended >= '" + self.cut + "' then (select during from temp.ongoing where id = k.rowid) else r.text end" if 'ended' in cols else 'r.text'} as text
                 from k.known k cross join main.records r on r.rowid = k.rowid where k.known_from < '{self.cut}'{keep.format(t='k')}""")
         else:
             self.con.execute(f"""create temp view records as
@@ -286,7 +287,7 @@ class View:
             except sqlite3.OperationalError:  # words the full-text engine rejects (lu.ma, fine-tuning, two bracketed groups side by side): read as meant
                 words = fts_words(words)
                 n = self.con.execute(put, ('{' + cols + '} : (' + words + ')',)).rowcount
-            if self.ongoing and 'text' in cols:  # a call going on is matched on its line so far, not on the length it will have
+            if self.ongoing and 'text' in cols:  # a call going on is matched on its line so far, not on the length it will have; a message edited since, on what it said
                 self.con.execute(f'delete from temp.{name} where _r in (select id from temp.ongoing)')
                 self.con.execute(f'insert or ignore into temp.{name}(_r) select rowid from temp.ongoing_fts where ongoing_fts match ?', (words,))
             # Words in few rows are the way in: those rows are fetched and the rest of the statement tested on them (the planner is told how many).
@@ -405,7 +406,7 @@ class View:
                 {{text}}, k.at, r.thread, k.rowid from main.records r join k.known k on k.rowid = r.rowid"""
             got = self.con.execute(pick.format(text="coalesce(nullif(r.text, ''), r.title)") + f" join main.fts f on f.rowid = r.rowid where f.fts match ? and {where}"
                                    " and r.rowid not in (select id from temp.ongoing) order by k.at desc limit ?", args + [self.rows + 1]).fetchall()
-            if self.ongoing:  # a call going on: matched on its line so far, which is what is shown
+            if self.ongoing:  # a call going on, a message edited since: matched on its line so far, which is what is shown
                 got = sorted(got + self.con.execute(pick.format(text='o.during') + f" join temp.ongoing o on o.id = r.rowid join temp.ongoing_fts f on f.rowid = r.rowid "
                                                     f"where f.ongoing_fts match ? and {where}", args).fetchall(), key=lambda g: g[6], reverse=True)[:self.rows + 1]
             got = [(*g[:6], g[7], g[8]) for g in got]

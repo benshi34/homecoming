@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
-import { dirSize, FolderWatcher, importDirFor, isCandidate, isPartial, looksLikeExport, moveInto, uniquePath } from '../../src/main/downloads.ts';
+import { dirSize, FolderWatcher, importDirFor, isCandidate, isPartial, looksLikeExport, moveInto, NoRoom, uniquePath } from '../../src/main/downloads.ts';
 import { mailSource } from '../../src/shared/status.ts';
 
 let tmp: string;
@@ -22,9 +22,12 @@ test('which downloads are worth identifying', () => {
   const yes: [string, boolean][] = [['takeout-1.zip', false], ['All Contacts.vcf', false], ['Inbox.mbox', true], ['Inbox.mbox', false], ['meeting.vtt', false],
     ['Timeline.json', false], ['location-history.json', false], ['takeout-20250301T120000Z-1-001', true], ['instagram-ada-2026', true], ['Export-1a2b3c4d', true],
     ['Complete_LinkedInDataExport_03-01-2025.zip.zip', false], ['takeout-20250301T120000Z-1-001.tgz', false], ['takeout-20250301T120000Z-1-001.tar.gz', false],
+    ['WhatsApp Chat with Bea.txt', false], ['Chat de WhatsApp con Luna.txt', false], // Android's Export chat, loose
     // Unzipped by Safari: the folder at the top of the zip
-    ['Takeout', true], ['Takeout 2', true], ['Spotify Account Data', true], ['Spotify Extended Streaming History', true]];
-  const no: [string, boolean][] = [['report.pdf', false], ['photo.jpg', false], ['random folder', true], ['data.json', false], ['node_modules', true],
+    ['Takeout', true], ['Takeout 2', true], ['Spotify Account Data', true], ['Spotify Extended Streaming History', true],
+    // Apple Health's, in its zip, unzipped, and its xml alone
+    ['export.zip', false], ['apple_health_export', true], ['apple_health_export 2', true], ['export.xml', false], ['Exportieren.xml', false], ['导出.xml', false]];
+  const no: [string, boolean][] = [['report.pdf', false], ['notes.txt', false], ['photo.jpg', false], ['random folder', true], ['data.json', false], ['node_modules', true], ['feed.xml', false],
     ['Homecoming Library 2026-10-15.zip', false]]; // Export Your Library's own .zip, saved in Downloads
   for (const [n, d] of yes) assert.ok(isCandidate(n, d), n);
   for (const [n, d] of no) assert.ok(!isCandidate(n, d), n);
@@ -65,6 +68,7 @@ test('where each export goes', () => {
   assert.equal(importDirFor('mailbox', 'other_mail', { name: 'Inbox.mbox' }), 'other_mail');
   assert.equal(importDirFor('discord', 'discord', { name: 'package.zip' }), 'discord');
   assert.equal(importDirFor('iphone_vcard', 'iphone_vcard', { name: 'a.vcf' }), 'iphone');
+  assert.equal(importDirFor('apple_health', 'apple_health', { name: 'export.zip' }), 'apple_health');
   assert.equal(importDirFor('claude_ai', 'claude_ai', { name: 'a.zip' }), 'claude');
 });
 
@@ -87,6 +91,26 @@ test('uniquePath keeps compound extensions', () => {
   assert.equal(uniquePath('/d/Inbox.mbox', exists), '/d/Inbox (2).mbox');
 });
 
+test('moveInto leaves one picked from outside Downloads where it was', async () => {
+  const folder = path.join(tmp, 'Documents/Takeout');
+  fs.mkdirSync(path.join(folder, 'Chat'), { recursive: true });
+  fs.writeFileSync(path.join(folder, 'Chat/messages.json'), '[]');
+  const dest = path.join(tmp, 'corpus/imports/takeout');
+  const { dest: d, copied } = await moveInto(folder, dest, undefined, undefined, true);
+  assert.ok(copied);
+  assert.equal(fs.readFileSync(path.join(d, 'Chat/messages.json'), 'utf8'), '[]');
+  assert.ok(fs.existsSync(path.join(folder, 'Chat/messages.json')), 'still there');
+  assert.deepEqual(fs.readdirSync(dest), ['Takeout'], 'nothing half made is left');
+  await assert.rejects(moveInto(path.join(tmp, 'missing.zip'), dest, undefined, undefined, true));
+  // Its copy can't share its blocks (a full disk, another kind of volume): an ordinary copy, or none, never the file itself.
+  const mine = path.join(tmp, 'mine.zip');
+  fs.writeFileSync(mine, 'mine');
+  const never = async () => assert.fail('moved');
+  await assert.rejects(moveInto(mine, dest, never, () => 3, true, async () => false), NoRoom);
+  assert.equal(fs.readFileSync((await moveInto(mine, dest, never, () => 4, true, async () => false)).dest, 'utf8'), 'mine');
+  assert.ok(fs.existsSync(mine));
+});
+
 test('moveInto moves files and folders without overwriting', async () => {
   const src = path.join(tmp, 'Downloads');
   fs.mkdirSync(src);
@@ -106,6 +130,14 @@ test('moveInto moves files and folders without overwriting', async () => {
   const { dest: m } = await moveInto(path.join(src, 'Inbox.mbox'), path.join(tmp, 'corpus/imports/hotmail'));
   assert.equal(fs.readFileSync(path.join(m, 'mbox'), 'utf8'), 'mail');
   await assert.rejects(moveInto(path.join(src, 'missing.zip'), dest));
+  // Two of one name from two folders at the same moment (one from Downloads, one dropped): both arrive.
+  const other = path.join(tmp, 'elsewhere');
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(src, 'Contacts.vcf'), 'one');
+  fs.writeFileSync(path.join(other, 'contacts.vcf'), 'two');
+  const slow = async (x: string, y: string) => (await new Promise((r) => setTimeout(r, 20)), fs.promises.rename(x, y));
+  const both = await Promise.all([moveInto(path.join(src, 'Contacts.vcf'), dest, slow), moveInto(path.join(other, 'contacts.vcf'), dest, slow)]);
+  assert.deepEqual(both.map((x) => fs.readFileSync(x.dest, 'utf8')), ['one', 'two']);
 });
 
 test('from another volume, the original stays put', async () => {
@@ -122,6 +154,22 @@ test('from another volume, the original stays put', async () => {
   assert.equal(fs.readFileSync(path.join(d.dest, 'a'), 'utf8'), '1');
   const other = async () => { throw Object.assign(new Error('nope'), { code: 'EACCES' }); };
   await assert.rejects(moveInto(path.join(ext, 'takeout-1.zip'), path.join(tmp, 'x'), other), /nope/);
+});
+
+test('room is needed for a copy from another volume, not for a move within one', async () => {
+  const src = path.join(tmp, 'Downloads');
+  const lib = path.join(tmp, 'corpus/imports/takeout');
+  fs.mkdirSync(path.join(src, 'Takeout', 'Mail'), { recursive: true });
+  fs.writeFileSync(path.join(src, 'takeout-1.zip'), '123456');
+  fs.writeFileSync(path.join(src, 'Takeout', 'Mail', 'a.mbox'), '12345678');
+  const exdev = async () => { throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' }); };
+  const room = (n: number) => () => n;
+  const tooBig = (need: number, free: number) => (e: unknown) => e instanceof NoRoom && e.need === need && e.free === free;
+  await assert.rejects(moveInto(path.join(src, 'takeout-1.zip'), lib, exdev, room(5)), tooBig(6, 5));
+  await assert.rejects(moveInto(path.join(src, 'Takeout'), lib, exdev, room(7)), tooBig(8, 7), 'a folder by what\'s in it');
+  assert.deepEqual(fs.readdirSync(lib), [], 'nothing half copied');
+  assert.equal((await moveInto(path.join(src, 'takeout-1.zip'), lib, exdev, room(6))).copied, true);
+  assert.equal((await moveInto(path.join(src, 'takeout-1.zip'), lib, undefined, room(0))).copied, false, 'within the volume: moved, however little is free');
 });
 
 test('the watcher reports a file once its size settles, and only once', async () => {

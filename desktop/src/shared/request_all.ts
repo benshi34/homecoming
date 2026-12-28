@@ -16,7 +16,7 @@ export interface RequestPlan {
 export function requestPlan(views: SourceView[]): RequestPlan {
   const plan: RequestPlan = { claude: [], signIn: [], yourself: [], email: [] };
   for (const v of views) {
-    if (!v.toRequest) continue;
+    if (!v.toRequest || v.later) continue; // not one you haven't added: it's asked for once you do
     const src = BY_ID[v.id];
     // Claude can do it (a built-in export, or a service you added with its export page): it asks, once Chrome's signed in.
     if (!src?.agentBlocked && v.actions.some((a) => a.id === 'agent-request')) (v.signIn?.state === 'out' ? plan.signIn : plan.claude).push(v);

@@ -1,5 +1,5 @@
-// Which Homecoming this is, and what's new in each version. The version is package.json's; the commit and the day it
-// was built are written into dist/build.json by build.mjs. What's new is CHANGELOG.md at the top of the repository,
+// Which Homecoming this is, and what's new in each version. The version is package.json's; the day it was built is
+// written into dist/build.json by build.mjs. What's new is CHANGELOG.md at the top of the repository,
 // copied into the app when it's built, so nothing is looked up online. Each version is a "## 0.3.0" heading, then a
 // line or two of words and "- " bullets, newest first. The first time a newer version opens, it shows what's new since
 // the one that last ran (main.ts).
@@ -9,12 +9,8 @@ import type { BuildInfo } from './types.ts';
 
 export interface Release { version: string; text: string[]; bullets: string[] }
 
-// What's said after the version, in About Homecoming and General: "a1b2c3d, built Oct 20, 2026". A copy from Download
-// ZIP has no commit; one run from Terminal says so.
-export function buildNote(b: BuildInfo): string {
-  return [b.commit && (b.modified ? `${b.commit} with changes` : b.commit), b.date && `built ${day(b.date)}`, b.source && 'run from source']
-    .filter(Boolean).join(', ');
-}
+// What's said after the version in About Homecoming: "built Oct 20, 2026", or nothing when it doesn't say.
+export const buildNote = (b: BuildInfo) => (b.date ? `built ${day(b.date)}` : '');
 
 // "0.10.0" is newer than "0.9.2": compared number by number. Negative: a is older.
 export function compareVersions(a: string, b: string): number {

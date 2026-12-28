@@ -1,14 +1,19 @@
-// Calls into desktop/py/bridge.py. One-shot commands return parsed JSON; long runs stream one event per line.
+// Calls into desktop/py/bridge.py. One-shot commands return parsed JSON, or fail with a BridgeError, which says it in plain
+// words; long runs stream one event per line.
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import { TRY_AGAIN, whyFailed } from '../shared/status.ts';
+import { logError } from './errors.ts';
 import { childEnv, type Paths } from './paths.ts';
 
 const TASKPOLICY = '/usr/sbin/taskpolicy';
 
 export type BridgeEvent =
   | { type: 'start'; connector: string }
-  | { type: 'done'; connector: string; seconds?: number }
+  | { type: 'plan'; seconds: Record<string, number> } // how long each reader takes on a recent Mac, for what's here
+  | { type: 'progress'; connector: string; done: number; total: number } // how far a long one has come
+  | { type: 'done'; connector: string; seconds?: number; records?: number }
   | { type: 'error'; connector: string; error: string }
   | { type: 'log'; connector: string; line: string }
   | { type: 'finished'; failed: string[] }
@@ -54,9 +59,13 @@ export interface StreamResult {
   errors: Record<string, string>;
 }
 
+// A one-shot command that failed, as the window says it: what it said itself is in errors.log.
+export class BridgeError extends Error {}
+
 export class Bridge {
   readonly paths: Paths;
   readonly env: NodeJS.ProcessEnv;
+  private said = new Map<string, string>(); // each command's last failure: one that keeps failing the same way is logged once
 
   constructor(paths: Paths, env: NodeJS.ProcessEnv = process.env) {
     this.paths = paths;
@@ -76,6 +85,12 @@ export class Bridge {
     });
   }
 
+  private failed(cmd: string, raw: string): BridgeError {
+    if (this.said.get(cmd) !== raw) logError(`bridge.py ${cmd}`, raw);
+    this.said.set(cmd, raw);
+    return new BridgeError(whyFailed(raw, cmd === 'identify' ? 'Couldn\'t read that file. Try again.' : TRY_AGAIN));
+  }
+
   json<T>(args: string[], stdin?: string, timeoutMs = 120_000): Promise<T> {
     return new Promise((resolve, reject) => {
       const p = this.spawn(args);
@@ -83,13 +98,14 @@ export class Bridge {
       let err = '';
       const timer = setTimeout(() => {
         p.kill('SIGKILL');
-        reject(new Error(`bridge ${args[0]} timed out`));
+        reject(this.failed(args[0], 'It timed out.'));
       }, timeoutMs);
-      p.stdout!.on('data', (d) => (out += d));
-      p.stderr!.on('data', (d) => (err += d));
+      p.stdin!.on('error', () => undefined); // ended before reading it: "close" says how
+      p.stdout!.setEncoding('utf8').on('data', (d: string) => (out += d)); // a character cut between two chunks stays whole
+      p.stderr!.setEncoding('utf8').on('data', (d: string) => (err += d));
       p.on('error', (e) => {
         clearTimeout(timer);
-        reject(new Error(`Couldn't start ${this.paths.python}: ${e.message}`));
+        reject(this.failed(args[0], `Couldn't start ${this.paths.python}: ${e.message}`));
       });
       p.on('close', (code) => {
         clearTimeout(timer);
@@ -98,7 +114,7 @@ export class Bridge {
           if (code !== 0) throw new Error();
           resolve(JSON.parse(last) as T);
         } catch {
-          reject(new Error(`bridge ${args[0]} failed (exit ${code}): ${(err || out).trim().slice(-800)}`));
+          reject(this.failed(args[0], `It failed (exit ${code}): ${(err || out).trim().slice(-2000)}`));
         }
       });
       if (stdin !== undefined) p.stdin!.write(stdin);
@@ -119,6 +135,7 @@ export class Bridge {
     };
     const so = lineSplitter(handle);
     const se = lineSplitter((line) => line.trim() && onEvent({ type: 'raw', line: line.trim() }));
+    p.stdin!.on('error', () => undefined);
     p.stdout!.setEncoding('utf8').on('data', (d: string) => so.push(d));
     p.stderr!.setEncoding('utf8').on('data', (d: string) => se.push(d));
     const done = new Promise<StreamResult>((resolve) => {

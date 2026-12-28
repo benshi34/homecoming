@@ -74,6 +74,19 @@ def linkedin_files():
     }
 
 
+# The Health app's own export: a month of days counted by an iPhone and a Watch, nights of sleep, and a run.
+HEALTH = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE HealthData [\n<!ELEMENT HealthData (ExportDate,Me,(Record|Workout)*)>\n<!ATTLIST HealthData\n  locale CDATA #REQUIRED\n>\n]>\n'
+    '<HealthData locale="en_US">\n <ExportDate value="2024-02-01 10:00:00 -0800"/>\n'
+    + "".join(f' <Record type="HKQuantityTypeIdentifierStepCount" sourceName="{who}" unit="count" startDate="2024-01-{d:02d} 09:00:00 -0800" endDate="2024-01-{d:02d} 10:30:00 -0800" value="{n}"/>\n'
+              for d in range(1, 31) for who, n in (("iPhone", 5000 + d), ("Watch", 7000 + d)))
+    + "".join(f' <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Watch" startDate="2024-01-{d:02d} 00:00:00 -0800" endDate="2024-01-{d:02d} 07:00:00 -0800" value="HKCategoryValueSleepAnalysisAsleepCore"/>\n'
+              for d in range(1, 31))
+    + ' <Workout workoutActivityType="HKWorkoutActivityTypeRunning" duration="30" durationUnit="min" sourceName="Watch" startDate="2024-01-05 07:00:00 -0800" endDate="2024-01-05 07:30:00 -0800">\n'
+      '  <WorkoutStatistics type="HKQuantityTypeIdentifierDistanceWalkingRunning" sum="3" unit="mi"/>\n'
+      '  <WorkoutRoute><FileReference path="/workout-routes/route_2024-01-05_7.30am.gpx"/></WorkoutRoute>\n </Workout>\n</HealthData>\n')
+
+
 def exports(out):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -95,6 +108,10 @@ def exports(out):
             "participants": [{"name": "Charles"}, {"name": "Ada Lovelace"}], "title": "Charles",
             "messages": [{"sender_name": "Ada Lovelace", "timestamp_ms": 1704067200000, "content": "hi"}]},
         "personal_information/personal_information/personal_information.json": {},
+    })
+    made["instagram_pages"] = _zip(out / "instagram-ada_l-2025-03-02-def.zip", {  # as Instagram makes it unless you choose JSON
+        "start_here.html": "<html><body>Your Instagram data</body></html>",
+        "your_instagram_activity/messages/inbox/charles_1/message_1.html": "<html><body>Charles <p>hi</p> Jan 01, 2024 9:00 am</body></html>",
     })
     made["facebook"] = _zip(out / "facebook-ada-2025-03-01-xyz.zip", {
         "your_facebook_activity/messages/inbox/charles_1/message_1.json": {
@@ -157,6 +174,11 @@ def exports(out):
         {"startTime": "2024-01-02T03:00:00.000-08:00", "endTime": "2024-01-02T05:00:00.000-08:00",
          "visit": {"topCandidate": {"placeId": "p1", "semanticType": "HOME", "placeLocation": {"latLng": "37.4°, -122.1°"}}}}]}))
     made["maps_timeline"] = out / "Timeline.json"
+    made["apple_health"] = _zip(out / "export.zip", {
+        "apple_health_export/export.xml": HEALTH, "apple_health_export/export_cda.xml": '<?xml version="1.0"?>\n<ClinicalDocument xmlns="urn:hl7-org:v3"/>',
+        "apple_health_export/workout-routes/route_2024-01-05_7.30am.gpx": '<?xml version="1.0"?>\n<gpx version="1.1"><trk><trkseg>'
+        '<trkpt lon="-122.40" lat="37.70"><time>2024-01-05T15:00:02Z</time></trkpt><trkpt lon="-122.40" lat="37.72"><time>2024-01-05T15:30:00Z</time></trkpt></trkseg></trk></gpx>',
+    })
     made["unknown"] = _zip(out / "holiday-photos.zip", {"IMG_0001.txt": "not an export"})
     good = _zip(out / "_tmp.zip", discord_files())
     (out / "package-broken.zip").write_bytes(good.read_bytes()[: good.stat().st_size // 2])
@@ -954,7 +976,7 @@ def edge_corpus(corpus, case):
                 msg(f"{day}T19:30:00Z", "me", False, "m1", name="me")
                 for i, who in enumerate(("Alan Turing", "Katherine Johnson", "Ada Lovelace")):
                     msg(f"{day}T2{i}:00:00Z", who, False, "club", name="Dinner club", group=True, text=f"croissant time {y} 🥐")
-                photo(f"{day}T15:00:00Z", *home)
+                photo(f"{day}T15:00:00Z", *home, timezone="America/Los_Angeles")
                 add("google_activity", kind="search", ts=f"{day}T09:00:00Z", title=f"Searched for sourdough starter {y}", is_me=True)
                 add("spotify", kind="media", ts=f"{day}T08:00:00Z", title=f"Song {y % 5}", meta={"artist": f"Artist {y % 3}", "seconds": 200})
                 add("google_activity", kind="media", ts=f"{day}T22:00:00Z", title=f"How engines work {y}", text=f"How engines work {y}\nEngine Lab",

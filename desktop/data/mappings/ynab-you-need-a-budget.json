@@ -1,0 +1,13 @@
+{
+  "service": "YNAB",
+  "version": 1,
+  "items": [
+    {"describe": "Your transactions", "file": "*Register.[ct]sv", "needs": ["Date", "Account"], "kind": "transaction", "time": "Date",
+     "formats": ["%m/%d/%Y", "%d/%m/%Y", "%d.%m.%Y", "%d-%m-%Y", "%Y/%m/%d"], "title": ["Payee", "Category"],
+     "text": ["Payee", "Category Group/Category", "Memo", "Outflow", "Inflow"], "thread": "Account", "thread_name": "Account", "omit": ["Cleared"], "author": "me"},
+    {"describe": "Your budget, by month", "file": "*Budget.[ct]sv", "needs": ["Month"], "kind": "record", "time": "Month", "formats": ["%b %Y", "%B %Y"],
+     "title": "Category Group/Category", "author": "me"},
+    {"describe": "Your plan, by month", "file": "*Plan.[ct]sv", "needs": ["Month"], "kind": "record", "time": "Month", "formats": ["%b %Y", "%B %Y"],
+     "title": "Category Group/Category", "author": "me"}
+  ]
+}

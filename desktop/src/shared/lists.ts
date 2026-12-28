@@ -12,6 +12,9 @@ export const IN_GENERAL = new Set(['identity']);
 const SETUP_ORDER = ['identity', 'fda', 'python_env', 'corpus_location', 'disk_space', 'retention_messages', 'retention_safari', 'retention_claude',
   'retention_codex', 'retention_shell', 'retention_iphone_messages', 'retention_maps', 'retention_google', 'iphone_notifications'];
 
+// Checks only seen when something's wrong with them: Python, which macOS comes with, has nothing to say when it's fine.
+export const quietCheck = (v: SourceView) => v.id === 'python_env' && v.section === 'done' && !v.warnings?.length;
+
 // A section's rows, in groups. Sources has three tabs: Collected; In Progress, your queue: everything you've added that
 // isn't in yet, in one list, by the step it's on; and Add More, for what you could add (and every other source, by
 // searching its catalog). Add puts a source in the queue. A row that needs you has a dot in any list. Each setup check
@@ -23,23 +26,29 @@ export interface ListGroup { title?: string; rows: SourceView[] }
 // count these, sources and checks.
 export const needsYou = (v: SourceView) => !!v.needsYou && !v.blockedBy && !v.optional;
 
-// In your queue (In Progress): what you've added and isn't in your library yet. An account on your list is (you picked
-// it, in the Setup Assistant or with Add) unless it's still to be decided; a source on this Mac or the iPhone once you've
+// In your queue (In Progress): what you've added and isn't in your library yet. An account you've added is; a source on this Mac or the iPhone once you've
 // added it or it's started; and anything that needs you, is on its way, or waits on a setup check.
-export const inQueue = (v: SourceView) => v.group !== 'setup' && !IN_GENERAL.has(v.id) && v.section !== 'done' && v.section !== 'unavailable'
+export const inQueue = (v: SourceView) => v.group !== 'setup' && !IN_GENERAL.has(v.id) && v.section !== 'done' && v.section !== 'unavailable' && !v.deferred
   && (needsYou(v) || v.section === 'working' || !!v.blockedBy || !!v.queued || !!v.requestedAt || (isAccount(v) && !v.later && !v.optional));
+
+// What waits on a check (Full Disk Access, say), Messages first: it's the one people know they want.
+export const waitsOn = (sources: SourceView[], check: string) => sources.filter((v) => v.blockedBy === check && v.group !== 'setup')
+  .sort((a, b) => Number(b.id === 'imessage') - Number(a.id === 'imessage'));
 
 // How far a source has come: added, asked for, ready (its export can be downloaded, or is here), read. 1..4 steps done;
 // half a step more while it's being read. One on this Mac or the iPhone has no asking: it's added, then read.
 export const STEPS = ['Added', 'Asked for', 'Ready', 'Read'] as const;
 const READY_ACTIONS = new Set(['open-ready', 'agent-download']); // getting it, as what to do next
+// Claude is still asking for it (its turn, or at it): asked for only once that's done.
+export const claudeAsking = (v: SourceView) => !v.requestedAt && !!v.actions?.some((a) => a.id === 'agent-stop');
 export function stepsDone(v: SourceView, reading = false): number {
   if (v.section === 'done') return 4;
   if (reading) return 3.5;
   if (!isAccount(v)) return v.section === 'working' && !v.waiting && !needsYou(v) ? 3.5 : 1;
   // Found in Downloads, or said to be ready. One on its way offers to look for it early, which doesn't make it ready.
   if (v.actions?.some((a) => a.id === 'import-found' || (a.primary && !v.onTheWay && READY_ACTIONS.has(a.id))) || v.onTheWay === 'ready') return 3;
-  if (v.requestedAt || v.waiting || v.section === 'working') return 2;
+  // Claude at it, or stopped on the way to asking (a sign-in): not asked for yet.
+  if (v.requestedAt || v.onTheWay || (!claudeAsking(v) && !needsYou(v) && (v.waiting || v.section === 'working'))) return 2;
   return 1;
 }
 export const stepWord = (n: number) => (n > 3 && n < 4 ? 'Reading' : STEPS[Math.floor(n) - 1]);
@@ -50,9 +59,9 @@ export const byStep = (rows: SourceView[], reading: (id: string) => boolean = ()
 
 export function listFor(nav: Nav, all: SourceView[]): ListGroup[] {
   // Setup Checks: what's to do (what holds the rest up first, with a dot, and what's being checked), what's yours to
-  // choose (optional, or not come to yet in the Setup Assistant), and what's set (or isn't on this Mac).
+  // choose (optional, or only for keeping future history), and what's set (or isn't on this Mac).
   if (nav === 'setup') {
-    const setup = all.filter((s) => s.group === 'setup' && !IN_GENERAL.has(s.id)).sort((a, b) => SETUP_ORDER.indexOf(a.id) - SETUP_ORDER.indexOf(b.id));
+    const setup = all.filter((s) => s.group === 'setup' && !IN_GENERAL.has(s.id) && !quietCheck(s)).sort((a, b) => SETUP_ORDER.indexOf(a.id) - SETUP_ORDER.indexOf(b.id));
     const at = (section: SourceView['section'], extra: boolean) => setup.filter((s) => s.section === section && !!(s.optional || s.later) === extra);
     const todo = at('todo', false);
     return [

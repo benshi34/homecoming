@@ -12,6 +12,7 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 DESKTOP = Path(__file__).resolve().parents[2]
 SCRIPT = DESKTOP / "py" / "export_library.py"
@@ -73,6 +74,30 @@ class ExportLibrary(unittest.TestCase):
         self.assertEqual(s["estimate"]["media"], 50_000, "a photo takes as much in the zip")
         self.assertLess(s["estimate"]["records"], s["records"], "records shrink")
         self.assertTrue(s["phone_backup"], "there's a decrypted iPhone backup it leaves out")
+
+    def test_what_a_stopped_read_left_half_written_stays_out(self):
+        (self.corpus / "normalized/imessage.jsonl.tmp").write_text('{"text": "half a re')
+        (self.corpus / "stream/2026-10.jsonl.tmp").write_text("{")
+        (self.corpus / "imports/x/notes.tmp").write_text("a file of the download's own")
+        dest = self.out / "l.zip"
+        r, _ = run("write", str(self.corpus), str(dest), "records,originals")
+        self.assertTrue(r["ok"], r)
+        with zipfile.ZipFile(dest) as z:
+            self.assertEqual([n for n in z.namelist() if n.endswith(".tmp")], ["l/imports/x/notes.tmp"])
+
+    def test_an_export_waits_for_a_read_that_isnt_the_apps(self):
+        """run_all.py in Terminal, say: its records and its manifest are both in the zip, or neither."""
+        reading = subprocess.Popen([sys.executable, "-c", "import common, time\nwith common.library_lock():\n  print('reading', flush=True); time.sleep(1.5)\n"
+                                    "  (common.NORM / 'calls.jsonl').write_text('{}')"],
+                                   cwd=DESKTOP.parent / "connectors", env={**os.environ, "CORPUS_DIR": str(self.corpus)}, stdout=subprocess.PIPE, text=True)
+        self.assertEqual(reading.stdout.readline(), "reading\n")
+        dest = self.out / "l.zip"
+        r, _ = run("write", str(self.corpus), str(dest), "records")
+        self.assertEqual(reading.wait(), 0)
+        reading.stdout.close()
+        self.assertTrue(r["ok"], r)
+        with zipfile.ZipFile(dest) as z:
+            self.assertIn("l/normalized/calls.jsonl", z.namelist())
 
     def test_everything_in_one_zip_under_one_folder(self):
         dest = self.out / "Homecoming Library 2026-10-15.zip"
@@ -136,6 +161,27 @@ class ExportLibrary(unittest.TestCase):
         out, _ = p.communicate(timeout=60)
         self.assertEqual(json.loads(out.strip().splitlines()[-1]), {"ok": False, "error": "stopped"})
         self.assertEqual(list(self.out.iterdir()), [], "neither the zip nor its temporary file")
+
+    def test_stopped_at_any_instant(self):
+        # Just as a file in the zip is opened, and once the zip is saved: an answer either time, and nothing half made.
+        sys.path.insert(0, str(SCRIPT.parent))
+        import export_library
+        was = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, was)
+        opened, replaced = zipfile.ZipFile.open, os.replace
+
+        def stop_after(real):
+            def then(*a, **kw):
+                r = real(*a, **kw)
+                os.kill(os.getpid(), signal.SIGTERM)
+                return r
+            return then
+        with mock.patch.object(zipfile.ZipFile, "open", stop_after(opened)):
+            self.assertEqual(export_library.write(self.corpus, self.out / "a.zip", ["media"]), {"ok": False, "error": "stopped"})
+        self.assertEqual(list(self.out.iterdir()), [])
+        with mock.patch.object(export_library.os, "replace", stop_after(replaced)):
+            self.assertTrue(export_library.write(self.corpus, self.out / "b.zip", ["media"])["ok"], "saved before it was asked")
+        self.assertEqual([x.name for x in self.out.iterdir()], ["b.zip"])
 
     def test_a_write_waits_while_the_database_is_copied(self):
         sys.path.insert(0, str(SCRIPT.parent))

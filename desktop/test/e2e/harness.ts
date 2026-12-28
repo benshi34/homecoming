@@ -5,17 +5,18 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import electronPath from 'electron';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
 import { navOf } from '../../src/shared/lists.ts';
 import type { Snapshot, SourceView } from '../../src/shared/types.ts';
+import { PY } from '../python.ts';
 
 export const DESKTOP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const REPO = path.dirname(DESKTOP);
 export const RESULTS = path.join(DESKTOP, 'test-results');
 fs.mkdirSync(RESULTS, { recursive: true });
-const PY = process.env.UMP_PYTHON || '/usr/local/bin/python3';
 
 export interface Sandbox {
   root: string;
@@ -42,7 +43,9 @@ export function sandbox(opts: { identity?: boolean } = {}): Sandbox {
   return {
     root, home, corpus, userData, downloads: path.join(home, 'Downloads'), exports,
     cleanup() {
-      execFileSync('chmod', ['-R', 'u+rwx', root]);
+      try {
+        execFileSync('chmod', ['-R', 'u+rwx', root], { stdio: 'ignore' });
+      } catch { /* a file went as it was looked at: what can't be removed says so below */ }
       // Retried: a stand-in the app just stopped can still be writing its last line here.
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     },
@@ -57,7 +60,7 @@ export interface Running {
 }
 
 // Tests start in the main window unless they ask for the Setup Assistant (assistant: true), on a library set up in
-// the past: both of its parts gone through, so the accounts count as they did (moreDone). The pages' start pages have
+// the past, when it asked for your accounts too, so they count as they did (moreDone). The pages' start pages have
 // been gone past too (intro.tsx), and Core Memories' roll-in played, in a state file a test wrote as well, unless it
 // asks to see them (intros: true).
 export const INTROS = ['yourself', 'ask', 'core'];
@@ -74,7 +77,7 @@ export async function launch(env: Record<string, string>, opts: { assistant?: bo
     // UMP_APP: a packaged Homecoming.app's executable, to run the same tests against the build testers download.
     executablePath: process.env.UMP_APP || (electronPath as unknown as string),
     args: process.env.UMP_APP ? [] : [DESKTOP],
-    env: { ...base, UMP_SETTLE_MS: '300', UMP_POLL_MS: '250', UMP_HIDDEN: '1', UMP_PLAIN_KEYS: '1', ...env }, // off screen, and off the Keychain (it asks first), so a test run doesn't take over the Mac
+    env: { ...base, UMP_PYTHON: PY, UMP_SETUP_SYSTEM: '0', UMP_SETTLE_MS: '300', UMP_POLL_MS: '250', UMP_HIDDEN: '1', UMP_PLAIN_KEYS: '1', UMP_MAC_NAME: 'Test Mac', ...env }, // off screen, and off the Keychain (it asks first), so a test run doesn't take over the Mac
     timeout: 60_000,
   });
   const page = await app.firstWindow();
@@ -85,10 +88,76 @@ export async function launch(env: Record<string, string>, opts: { assistant?: bo
   return { app, page, errors, close: () => app.close() };
 }
 
+// The welcome page: its words first, then its demos (Next), then on (Get Started).
+export async function pastWelcome(p: Page): Promise<void> {
+  const go = p.locator('button[data-action=assistant-continue]');
+  await go.filter({ hasText: 'Next' }).click();
+  await go.filter({ hasText: 'Get Started' }).click();
+}
+// The iPhone's page, gone on from as it is: with neither its backup nor its contacts, Later says first what's missing without them.
+export async function pastIphone(p: Page): Promise<void> {
+  await p.locator('[data-testid=assistant][data-step=iphone]').waitFor({ timeout: 30_000 });
+  await p.waitForFunction(() => !document.documentElement.dataset.nav); // still moving in, a press counts at once, and the click waiting for it to stop is a second
+  await p.locator('button[data-action=assistant-continue]').click();
+  const left = () => p.waitForFunction(() => document.querySelector('[data-testid=no-contacts]') || document.querySelector('[data-testid=assistant]')?.getAttribute('data-step') !== 'iphone');
+  await left();
+  const later = p.locator('[data-testid=no-contacts] button[data-action=iphone-later]');
+  if (await later.count()) await later.click();
+  await p.waitForFunction(() => document.querySelector('[data-testid=assistant]')?.getAttribute('data-step') !== 'iphone');
+}
+// The tutorial that follows setting up, skipped: everything's open.
+export const skipTutorial = (p: Page) => p.evaluate(() => (window as unknown as { api: { onboarding(o: object): Promise<unknown> } }).api.onboarding({ tutorial: { done: [], skippedAt: new Date().toISOString() } }));
+// Setting up can't be left the first time. This is someone who left it when it could be (before 0.6).
+export const leftSetup = (p: Page) => p.evaluate(() => (window as unknown as { api: { onboarding(o: object): Promise<unknown> } }).api.onboarding({ skippedAt: new Date().toISOString() }));
+
 export function sandboxEnv(sb: Sandbox, extra: Record<string, string> = {}): Record<string, string> {
   return { HOME: sb.home, CORPUS_DIR: sb.corpus, UMP_DOWNLOADS: sb.downloads, UMP_USER_DATA: sb.userData,
     UMP_EXTERNAL_LOG: path.join(sb.userData, 'opened.txt'), UMP_APPLICATIONS: path.join(sb.home, 'Applications'),
     UMP_MAPPING_LIBRARY: path.join(sb.home, 'mapping-library'), UMP_EXPLORE_WARM: '0', ...extra };
+}
+
+// The app's Python (UMP_PYTHON), held at one of bridge.py's commands: while it is, a call to it waits, so a test can
+// change something meanwhile. waiting: one is. says: what the command answers, in place of running (null: it runs again).
+// plays: what it says first, a line at a time, until over(): then it runs.
+export function heldPython(sb: Sandbox) {
+  const dir = path.join(sb.root, 'held');
+  fs.mkdirSync(dir);
+  const python = path.join(dir, 'python3');
+  fs.writeFileSync(python, `#!/bin/sh
+for a in "$@"; do
+  if [ -e "${dir}/$a.hold" ]; then
+    : > "${dir}/$a.waiting"
+    while [ -e "${dir}/$a.hold" ]; do sleep 0.1; done
+  fi
+  if [ -e "${dir}/$a.plays" ]; then
+    : > "${dir}/$a.waiting"
+    n=1
+    while [ -e "${dir}/$a.plays" ]; do
+      while line=$(sed -n "\${n}p" "${dir}/$a.plays" 2>/dev/null) && [ -n "$line" ]; do printf '%s\\n' "$line"; n=$((n+1)); done
+      sleep 0.1
+    done
+  fi
+  if [ -e "${dir}/$a.says" ]; then cat > /dev/null; cat "${dir}/$a.says"; exit; fi
+done
+exec "${PY}" "$@"
+`, { mode: 0o755 });
+  const f = (cmd: string, what: string) => path.join(dir, `${cmd}.${what}`);
+  return {
+    python,
+    hold(cmd: string) {
+      fs.rmSync(f(cmd, 'waiting'), { force: true });
+      fs.writeFileSync(f(cmd, 'hold'), '');
+    },
+    async waiting(cmd: string) {
+      for (const end = Date.now() + 30_000; !fs.existsSync(f(cmd, 'waiting')); await new Promise((r) => setTimeout(r, 50))) {
+        if (Date.now() > end) throw new Error(`the app never ran ${cmd}`);
+      }
+    },
+    release: (cmd: string) => fs.rmSync(f(cmd, 'hold'), { force: true }),
+    plays: (cmd: string, ...events: object[]) => fs.appendFileSync(f(cmd, 'plays'), events.map((e) => `${JSON.stringify(e)}\n`).join('')),
+    over: (cmd: string) => fs.rmSync(f(cmd, 'plays'), { force: true }),
+    says: (cmd: string, answer: unknown) => (answer === null ? fs.rmSync(f(cmd, 'says'), { force: true }) : fs.writeFileSync(f(cmd, 'says'), JSON.stringify(answer))),
+  };
 }
 
 export function snap(page: Page): Promise<Snapshot> {
@@ -199,4 +268,45 @@ export async function clickAction(page: Page, action: string) {
 
 export function readJson(p: string) {
   return JSON.parse(fs.readFileSync(p, 'utf8'));
+}
+
+// Apple Mail's index with one message, and the message itself, as Mail keeps them (UMP_MAIL_DB:
+// Mail/V10/MailData/Envelope Index in the home).
+export function mailComes(home: string, from: string, name: string, subject: string, html: string) {
+  const root = path.join(home, 'Mail/V10');
+  fs.mkdirSync(path.join(root, 'MailData'), { recursive: true });
+  const db = new DatabaseSync(path.join(root, 'MailData/Envelope Index'));
+  db.exec(`create table if not exists messages (ROWID integer primary key, sender integer, subject integer, summary integer, date_received integer, mailbox integer, deleted integer default 0);
+    create table if not exists addresses (ROWID integer primary key, address text, comment text);
+    create table if not exists subjects (ROWID integer primary key, subject text);
+    create table if not exists summaries (ROWID integer primary key, summary text);
+    create table if not exists mailboxes (ROWID integer primary key, url text);
+    insert or ignore into mailboxes values (1, 'imap://ACCOUNT-1/INBOX');`);
+  const id = ((db.prepare('select max(ROWID) as n from messages').get() as { n: number | null }).n ?? 0) + 1;
+  db.prepare('insert into addresses (ROWID, address, comment) values (?, ?, ?)').run(id, from, name);
+  db.prepare('insert into subjects (ROWID, subject) values (?, ?)').run(id, subject);
+  db.prepare('insert into summaries (ROWID, summary) values (?, ?)').run(id, subject);
+  db.prepare('insert into messages (ROWID, sender, subject, summary, date_received, mailbox) values (?, ?, ?, ?, ?, 1)').run(id, id, id, id, Math.floor(Date.now() / 1000) + 2); // Mail keeps whole seconds: after the request, as it would be
+  db.close();
+  const box = path.join(root, 'ACCOUNT-1/INBOX.mbox/0A1B/Data/Messages');
+  fs.mkdirSync(box, { recursive: true });
+  const msg = Buffer.from(`From: ${name} <${from}>\r\nSubject: ${subject}\r\nContent-Type: text/html; charset=utf-8\r\n\r\n${html}\r\n`);
+  fs.writeFileSync(path.join(box, `${id}.emlx`), Buffer.concat([Buffer.from(`${msg.length}\n`), msg, Buffer.from('<?xml version="1.0"?><plist version="1.0"><dict/></plist>')]));
+}
+
+// A notification as macOS stores it: an app, when, and a plist with the title, subtitle and body
+// (file: UMP_NOTIFICATIONS_DB).
+export function notificationComes(file: string, app: string, title: string, subtitle: string, body: string) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec('create table if not exists app (app_id integer primary key, identifier text, badge integer); '
+    + 'create table if not exists record (rec_id integer primary key, app_id integer, uuid blob, data blob, request_date real, request_last_date real, '
+    + 'delivered_date real, presented integer, style integer, snooze_fire_date real)');
+  db.prepare('insert into app (identifier, badge) values (?, 0)').run(app);
+  const id = (db.prepare('select max(app_id) as id from app').get() as { id: number }).id;
+  const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const plist = `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>app</key><string>${esc(app)}</string><key>req</key><dict>`
+    + `<key>titl</key><string>${esc(title)}</string><key>subt</key><string>${esc(subtitle)}</string><key>body</key><string>${esc(body)}</string></dict></dict></plist>`;
+  db.prepare('insert into record (app_id, data, delivered_date) values (?, ?, ?)').run(id, Buffer.from(plist), Date.now() / 1000 - 978307200);
+  db.close();
 }

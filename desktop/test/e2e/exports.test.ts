@@ -6,12 +6,13 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
-import { act, clickAction, find, launch, readJson, type Running, type Sandbox, sandbox, sandboxEnv, selectSource, shot, snap, until, openSources } from './harness.ts';
+import { act, clickAction, DESKTOP, find, heldPython, launch, notificationComes, readJson, type Running, type Sandbox, sandbox, sandboxEnv, selectSource, shot, snap, until, openSources } from './harness.ts';
+import { PY } from '../python.ts';
 
 let sb: Sandbox;
 let run: Running;
+let py: ReturnType<typeof heldPython>;
 
 before(async () => {
   sb = sandbox({ identity: true });
@@ -22,8 +23,9 @@ before(async () => {
   const mapping = { service: 'Wattpad', items: [{ describe: 'Stories you wrote', file: 'wattpad-export.json', path: 'stories', kind: 'post',
     time: 'created', title: 'title', author: 'me' }] };
   fs.writeFileSync(path.join(sb.home, 'reply.json'), JSON.stringify({ type: 'result', is_error: false, result: `Here it is:\n\`\`\`json\n${JSON.stringify(mapping)}\n\`\`\`` }));
+  py = heldPython(sb);
   run = await launch(sandboxEnv(sb, {
-    UMP_NO_AUTORUN: '1', UMP_CLAUDE_CMD: fakeClaude, UMP_NOTIFICATIONS_DB: notificationDb(), UMP_SIGNAL_MS: '500',
+    UMP_PYTHON: py.python, UMP_NO_AUTORUN: '1', UMP_CLAUDE_CMD: fakeClaude, UMP_NOTIFICATIONS_DB: notificationDb(), UMP_SIGNAL_MS: '500',
     UMP_URLS: JSON.stringify({
       discord: 'https://discord.example/export', google_takeout: 'https://takeout.example/', 'google_takeout:download': 'https://takeout.example/manage',
     }),
@@ -39,21 +41,7 @@ after(async () => {
 function notificationDb() {
   return path.join(sb.home, 'notifications/db');
 }
-// A notification as macOS stores it: an app, when, and a plist with the title, subtitle and body.
-function notifyOnThisMac(app: string, title: string, subtitle: string, body: string) {
-  fs.mkdirSync(path.dirname(notificationDb()), { recursive: true });
-  const db = new DatabaseSync(notificationDb());
-  db.exec('create table if not exists app (app_id integer primary key, identifier text, badge integer); '
-    + 'create table if not exists record (rec_id integer primary key, app_id integer, uuid blob, data blob, request_date real, request_last_date real, '
-    + 'delivered_date real, presented integer, style integer, snooze_fire_date real)');
-  db.prepare('insert into app (identifier, badge) values (?, 0)').run(app);
-  const id = (db.prepare('select max(app_id) as id from app').get() as { id: number }).id;
-  const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-  const plist = `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>app</key><string>${esc(app)}</string><key>req</key><dict>`
-    + `<key>titl</key><string>${esc(title)}</string><key>subt</key><string>${esc(subtitle)}</string><key>body</key><string>${esc(body)}</string></dict></dict></plist>`;
-  db.prepare('insert into record (app_id, data, delivered_date) values (?, ?, ?)').run(id, Buffer.from(plist), Date.now() / 1000 - 978307200);
-  db.close();
-}
+const notifyOnThisMac = (...n: [app: string, title: string, subtitle: string, body: string]) => notificationComes(notificationDb(), ...n);
 
 const opened = () => (fs.existsSync(path.join(sb.userData, 'opened.txt')) ? fs.readFileSync(path.join(sb.userData, 'opened.txt'), 'utf8').trim().split('\n') : []);
 
@@ -101,7 +89,7 @@ test('Takeout: once requested, its download page opens, and the parts that arriv
   const part2 = path.join(sb.downloads, 'takeout-20250301T120000Z-1-002.zip');
   const tasks = { kind: 'tasks#taskLists', items: [{ kind: 'tasks#tasks', id: 'L2', title: 'Errands', items: [
     { kind: 'tasks#task', id: 't2', title: 'Post the letter', status: 'needsAction', created: '2024-01-04T09:00:00.000Z' }] }] };
-  execFileSync(process.env.UMP_PYTHON || '/usr/local/bin/python3', ['-c', 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w"); z.writestr("Takeout/Tasks/Tasks.json", sys.argv[2]); z.close()',
+  execFileSync(PY, ['-c', 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w"); z.writestr("Takeout/Tasks/Tasks.json", sys.argv[2]); z.close()',
     part2, JSON.stringify(tasks)]);
   await until(run.page, 'second part in', () => fs.existsSync(path.join(sb.corpus, 'imports/takeout-20250301/takeout-20250301T120000Z-1-002.zip')), 90_000);
   const s2 = await until(run.page, 'both parts read', (x) => !x.jobs.length && readJson(path.join(sb.corpus, 'manifest.json')).google_tasks?.count === 2, 90_000);
@@ -244,6 +232,20 @@ test('adding files by hand, and the mistakes people make', async () => {
   assert.equal(find(s, 'maps_timeline').records, 1);
 });
 
+test('Apple Health\'s own export, from the iPhone\'s Health app, is read and says what it holds', async () => {
+  let s = await until(run.page, 'its page', (x) => !!find(x, 'apple_health'));
+  assert.ok(find(s, 'apple_health').steps!.some((x) => /Export All Health Data/.test(x.text)));
+  await selectSource(run.page, 'apple_health');
+  await shot(run.page, 'apple-health');
+  await act(run.page, 'apple_health', 'add-file', { paths: [sb.exports.apple_health] });
+  s = await until(run.page, 'health imported', (x) => find(x, 'apple_health').section === 'done' && !x.jobs.length, 90_000);
+  const kinds = JSON.parse(fs.readFileSync(path.join(sb.corpus, 'manifest.json'), 'utf8')).health_export.kinds;
+  assert.deepEqual(kinds, { health_day: 30, sleep: 30, workout: 1 });
+  await selectSource(run.page, 'apple_health');
+  await run.page.waitForFunction(() => /Nights of sleep/.test(document.body.innerText));
+  await shot(run.page, 'apple-health-read');
+});
+
 test('another service: add it by name, drop its download in any format, and everything in it is kept', async () => {
   const r = await act(run.page, '*', 'add-service', { name: 'Wattpad', url: 'wattpad.com' });
   assert.ok(r.ok && r.id, r.error ?? 'no id');
@@ -273,7 +275,7 @@ test('another service: add it by name, drop its download in any format, and ever
   await selectSource(run.page, id);
   await run.page.click('[data-action=open-mapping]');
   const sheet = run.page.locator('[data-testid=mapping-sheet]');
-  assert.match(await sheet.locator('p').first().innerText(), /^Claude reads how the download is laid out/, 'the agent that will answer, by name');
+  assert.match(await sheet.locator('p').first().innerText(), /^The names of its files and fields go to Anthropic, not what's in them\./, 'what goes to whom');
   // What's sent is there to open, not in the way.
   assert.equal(await run.page.locator('[data-testid=mapping-prompt]').count(), 0);
   await sheet.locator('[data-testid=mapping-sent] .disclose-btn').click();
@@ -295,7 +297,7 @@ test('another service: add it by name, drop its download in any format, and ever
   await retention.locator('input[type=checkbox]').check();
   await retention.locator('button[data-action=confirm-retention]').click();
   await run.page.locator('[data-testid=mapping-preview]', { hasText: 'Stories you wrote' }).waitFor({ timeout: 30_000 });
-  assert.match(await run.page.locator('[data-testid=mapping-preview]').innerText(), /2 found, 100% with a time/);
+  assert.match(await run.page.locator('[data-testid=mapping-preview]').innerText(), /Stories you wrote\s*post\s*2$/i, 'what it found, and how many');
   assert.doesNotMatch(fs.readFileSync(path.join(sb.home, 'asked.txt'), 'utf8'), /Difference Engine/, 'what was sent had no content');
   await shot(run.page, 'mapping-preview');
   await run.page.click('[data-action=use-mapping]');
@@ -306,7 +308,7 @@ test('another service: add it by name, drop its download in any format, and ever
   assert.ok(!fs.existsSync(path.join(sb.corpus, 'normalized/wattpad_other.jsonl')), 'the catch-all no longer keeps them too');
   // A reply that isn't a mapping is caught before anything is saved.
   const bad = await act(run.page, id, 'try-mapping', { text: 'Sorry, I can\'t help with that.' });
-  assert.deepEqual(bad, { ok: false, error: 'There\'s no mapping in that reply.' });
+  assert.deepEqual(bad, { ok: false, error: 'That reply can\'t be used. Paste all of it, from the first { to the last }, or ask again.' });
 
   // Kept on this Mac, never written into the app's own mappings. One the app ships starts the next Wattpad off,
   // and the same name gets its own folder.
@@ -400,12 +402,13 @@ test('a malformed export fails on its own row and blocks nothing else', async ()
   await act(run.page, 'x', 'add-file', { paths: [sb.exports.x_malformed] });
   await act(run.page, 'spotify', 'add-file', { paths: [sb.exports.spotify] });
   const s = await until(run.page, 'imports settled', (x) => !x.jobs.length && !!find(x, 'x').needsYou && find(x, 'spotify').section === 'done', 90_000);
-  assert.equal(find(s, 'x').status, 'The import failed');
-  assert.match(find(s, 'x').detail!, /Couldn't read this export/, 'in plain words on its page');
-  assert.ok(s.log.some((l) => /KeyError/.test(l.line)), 'what went wrong, in the Progress log');
+  assert.equal(find(s, 'x').status, 'Couldn\'t read the download');
+  assert.match(find(s, 'x').detail!, /Try again, or add a new download/, 'and what to do');
+  assert.match(fs.readFileSync(path.join(sb.userData, 'errors.log'), 'utf8'), /KeyError/, 'what went wrong is kept');
   assert.equal(find(s, 'spotify').records, 1);
   assert.equal(find(s, 'discord').section, 'done', 'earlier imports are unaffected');
   await selectSource(run.page, 'x');
+  assert.doesNotMatch(await run.page.locator('[data-testid=detail]').innerText(), /KeyError|Progress|\.py/, 'and none of it is on the page');
   await shot(run.page, 'import-failed');
   // Replace the bad file with a good one and retry
   fs.rmSync(path.join(sb.corpus, 'imports/x/twitter-2025-03-02-old.zip'));
@@ -417,7 +420,7 @@ test('a malformed export fails on its own row and blocks nothing else', async ()
 test('an export with nothing usable in it is flagged, not silently dropped', async () => {
   fs.rmSync(path.join(sb.corpus, 'imports/spotify'), { recursive: true });
   await act(run.page, 'spotify', 'add-file', { paths: [sb.exports.spotify_empty] });
-  const s = await until(run.page, 'empty export flagged', (x) => find(x, 'spotify').status === 'The export had nothing the app could read' && !x.jobs.length, 90_000);
+  const s = await until(run.page, 'empty export flagged', (x) => find(x, 'spotify').status === 'There was nothing in it' && !x.jobs.length, 90_000);
   assert.match(find(s, 'spotify').detail!, /Extended streaming history/);
 });
 
@@ -429,7 +432,7 @@ test('a notification on this Mac that sounds like Spotify saying it is ready: "l
   const s = await until(run.page, 'looks ready', (x) => find(x, 'spotify').status.startsWith('Looks ready'), 30_000);
   assert.match(find(s, 'spotify').status, /^Looks ready: a notification from Mail/);
   assert.match(find(s, 'spotify').detail!, /"Spotify Your Spotify data is ready to download/);
-  assert.match(find(s, 'spotify').detail!, /check your email or Spotify to be sure/);
+  assert.match(find(s, 'spotify').detail!, /Check your email or Spotify to be sure/);
   assert.ok(opened().includes('notify: Your Spotify data looks ready → spotify'), 'and clicking it opens Spotify');
   await selectSource(run.page, 'spotify');
   await shot(run.page, 'looks-ready');
@@ -437,6 +440,19 @@ test('a notification on this Mac that sounds like Spotify saying it is ready: "l
   assert.equal(find(s, 'iphone_notifications').section, 'todo');
   await act(run.page, 'iphone_notifications', 'open-notification-settings');
   assert.ok(opened().includes('x-apple.systempreferences:com.apple.Notifications-Settings.extension'));
+});
+
+test('hardly any room left: an export already on this disk is moved in all the same', async () => {
+  const p = run.page;
+  const real = JSON.parse(execFileSync(PY, [path.join(DESKTOP, 'py/bridge.py'), 'probe'], { env: { ...process.env, HOME: sb.home, CORPUS_DIR: sb.corpus, UMP_SETUP_SYSTEM: '0' } }).toString());
+  py.says('probe', { ...real, corpus: { ...real.corpus, free_bytes: 10 } });
+  await act(p, 'disk_space', 'recheck');
+  await until(p, 'low on space', (x) => find(x, 'disk_space').status === 'Only 10 B free');
+  const r = await act(p, 'slack', 'add-file', { paths: [sb.exports.slack] });
+  assert.equal(r.ok, true);
+  assert.ok(fs.existsSync(sb.exports.slack), 'picked from outside Downloads: still there, and the copy shares its room');
+  py.says('probe', null);
+  await until(p, 'read', (x) => find(x, 'slack').section === 'done' && !x.jobs.length, 90_000);
 });
 
 test('no real site is opened in tests, and the UI stayed error-free', async () => {

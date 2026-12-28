@@ -15,7 +15,8 @@ const opened = () => (fs.existsSync(path.join(sb.userData, 'opened.txt')) ? fs.r
 
 before(async () => {
   sb = sandbox({ identity: true });
-  run = await launch(sandboxEnv(sb, { UMP_NO_AUTORUN: '1', UMP_BACKGROUND: '1', UMP_NOTIFICATIONS_DB: path.join(sb.home, 'n/db'), UMP_MAIL_DB: path.join(sb.home, 'm/db') }));
+  run = await launch(sandboxEnv(sb, { UMP_NO_AUTORUN: '1', UMP_BACKGROUND: '1', UMP_NOTIFICATIONS_DB: path.join(sb.home, 'n/db'), UMP_MAIL_DB: path.join(sb.home, 'm/db'),
+    UMP_LOGIN_OFF: path.join(sb.home, 'login-off') }));
   await until(run.page, 'first probe', (x) => !!x.probeTime);
 });
 after(async () => {
@@ -76,4 +77,21 @@ test('General: keeping working in the background and opening at login are two ch
   await until(p, 'login off on its own', (x) => x.settings.openAtLogin === false && x.settings.background === true);
   if (SHOTS) await p.screenshot({ path: path.join(SHOTS, 'settings.png') });
   assert.equal(await p.locator('button[aria-label=Settings]').count(), 0, 'no separate Settings button or sheet');
+});
+
+test('turned off in System Settings\' Login Items: General says so while it\'s on, with the way there', async () => {
+  const p = run.page;
+  const row = p.locator('[data-testid=general-login]');
+  const back = () => run.app.evaluate(({ BrowserWindow }) => void BrowserWindow.getAllWindows()[0].emit('focus')); // coming back to the window
+  await row.locator('[data-testid=toggle-login]').click();
+  await until(p, 'on', (x) => x.settings.openAtLogin === true && !x.loginOff);
+  assert.equal((await row.innerText()).trim(), 'Open at login');
+  fs.writeFileSync(path.join(sb.home, 'login-off'), '');
+  await back();
+  await row.getByText('Turned off in System Settings, under Login Items.').waitFor({ timeout: 20_000 });
+  await row.locator('button[data-action=open-login-items]').click();
+  await until(p, 'opened', () => opened().includes('com.apple.LoginItems-Settings.extension'), 10_000);
+  fs.rmSync(path.join(sb.home, 'login-off'));
+  await back();
+  await row.locator('button[data-action=open-login-items]').waitFor({ state: 'detached', timeout: 20_000 });
 });

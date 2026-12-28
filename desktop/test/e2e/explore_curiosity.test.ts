@@ -7,10 +7,10 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { DESKTOP, launch, type Running, type Sandbox, sandbox, sandboxEnv, shot } from './harness.ts';
+import { PY } from '../python.ts';
 
 let sb: Sandbox;
 let run: Running;
-const PY = process.env.UMP_PYTHON || '/usr/local/bin/python3';
 
 before(async () => {
   sb = sandbox();
@@ -55,6 +55,12 @@ test('curiosity: the year\'s words, questions, rabbit holes, the run-up to a tri
     await p.locator(`[data-testid=curiosity-bubbles] .cu-bubble[data-word="${w}"]`).waitFor();
     assert.ok((await words()).includes(w), `${w} in ${y}`);
     assert.equal(await p.locator('[data-testid=curiosity-bubbles]').count(), 1);
+    // Its words are inside their bubbles, not over the ones next to them.
+    const out = await p.locator('[data-testid=curiosity-bubbles] .cu-bubble').evaluateAll((els) => els.flatMap((e) => {
+      const room = 2 * (e.querySelector('circle') as SVGCircleElement).r.baseVal.value;
+      return [...e.querySelectorAll('tspan')].filter((t) => t.getComputedTextLength() > room).map((t) => `${t.textContent}: ${Math.round(t.getComputedTextLength())} in ${Math.round(room)}`);
+    }));
+    assert.deepEqual(out, []);
   }
   // A bubble picked shows its months and its searches; one of them opens.
   await p.locator('[data-testid=curiosity-bubbles] .cu-bubble[data-word=tokyo]').click();
@@ -98,7 +104,7 @@ test('curiosity: the year\'s words, questions, rabbit holes, the run-up to a tri
   await p.locator('[data-testid=curiosity-clock]').hover();
   assert.match(await p.locator('[data-testid=curiosity-clock]').innerText(), /your busiest hour/);
   await p.locator('[data-testid=curiosity-river] [data-year="2024"] text').click();
-  assert.equal(await p.inputValue('[data-testid=curiosity-year]'), '2024');
+  await p.waitForFunction((y) => document.querySelector<HTMLSelectElement>('[data-testid=curiosity-year]')?.value === y, '2024');
   assert.equal(await p.locator('[data-testid=hole]').count(), 0);
   assert.match(await p.locator('[data-testid=curiosity-holes]').innerText(), /No runs of searches/);
   await shot(p, 'explore-curiosity');
@@ -115,7 +121,7 @@ test('what you made: a calendar by kind, projects, a shelf of writing, AI by app
   await p.selectOption('[data-testid=made-year]', '2025');
   // Everything: each part there, the days colored by what you made most.
   for (const id of ['made-projects-panel', 'made-writing-panel', 'made-ai-panel', 'made-years']) assert.equal(await p.locator(`[data-testid=${id}]`).count(), 1, id);
-  assert.ok(await p.locator('[data-testid=calendar] rect.day-link[data-day="2025-07-01"]').count());
+  await p.locator('[data-testid=calendar] rect.day-link[data-day="2025-07-01"]').waitFor();
 
   // Code: its projects only, the engine once though it was in two folders.
   await p.click('[data-testid=made-code]');
@@ -129,7 +135,7 @@ test('what you made: a calendar by kind, projects, a shelf of writing, AI by app
   // Writing: every piece of 2025 on the shelf; the longest named until another is pointed at.
   await p.click('[data-testid=made-writing]');
   assert.equal(await p.locator('[data-testid=made-projects-panel]').count(), 0);
-  assert.equal(await p.locator('[data-testid=sheet]').count(), 4);
+  await p.waitForFunction(() => document.querySelectorAll('[data-testid=sheet]').length === 4);
   assert.match(await p.locator('[data-testid=writing-shelf]').innerText(), /1,383\s+words in 4 pieces/);
   assert.match(await p.locator('[data-testid=sheet-card]').innerText(), /Longest: On weaving[\s\S]*1,200 words · Notes/);
   await p.locator('[data-testid=sheet]').last().hover();
@@ -144,7 +150,7 @@ test('what you made: a calendar by kind, projects, a shelf of writing, AI by app
   // Back to everything; a year picked from its bar, then back again, the shelf following.
   await p.click('[data-testid=made-all]');
   await p.locator('[data-testid=made-years] [data-year="2024"]').click();
-  assert.equal(await p.inputValue('[data-testid=made-year]'), '2024');
+  await p.waitForFunction((y) => document.querySelector<HTMLSelectElement>('[data-testid=made-year]')?.value === y, '2024');
   assert.equal(await p.locator('[data-testid=sheet]').count(), 1);
   assert.equal(await p.locator('[data-testid=made-ai-panel]').count(), 0, 'no AI in 2024');
   await p.locator('[data-testid=made-years] [data-year="2025"]').click();

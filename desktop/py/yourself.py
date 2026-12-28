@@ -27,7 +27,8 @@ no Codex, no draft, no rewrite. Tinker is asked from here (inkling.py). Only a s
         {"type": "draft", "text"}                            the reply before it was rewritten
         {"type": "partner", "text"}                          the simulated incoming text, before the reply
         {"type": "stage", "stage"}                           your own model: "writing", or "waiting" when Tinker is slow
-        {"type": "reply", "text"} or {"type": "error", "text", "why", "detail"}   (why: inkling.Trouble's kind)
+        {"type": "reply", "text"} or {"type": "error", "text", "why", "detail", "raw"}   (why: inkling.Trouble's kind;
+                                                             raw: what Python said, for errors.log and not the window)
 
 A job: {"name", "zone", "person": {"name", "source", "thread", "chat"}, "since", "at", "turns", "revise"}. `since` is
 when the conversation began (the thread is the real messages before it), `at` the time of this reply, and `turns` what
@@ -51,6 +52,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import traceback
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -351,6 +353,8 @@ def history(con, person, at, zone, name):
         "select id, source, thread, thread_name, participants, author, case lower(is_me) when 'true' then '1' when 'false' then '0' else is_me end, ts, text, meta "
         "from records where kind = 'message' and source = ? and thread = ? and julianday(ts) < julianday(?) "
         "order by julianday(ts) desc, rowid desc limit ?", (person["source"], person["thread"], at, SHOWN)).fetchall()
+    cut = index.canon(at)
+    rows = [(*r[:8], index.as_of(r[8], r[9], cut), r[9]) for r in rows]  # one edited since: what it said then
     threads, _ = build_sft.load(con, name, rows=reversed(rows))
     msgs = threads.get((person["source"], person["thread"]), [])
     days, starts = build_sft.zones_by_day(con)
@@ -529,7 +533,7 @@ def reply(job, known):
         return self_reply(job, known)
     name, person, k = job["name"], job["person"], SETUP
     if status(known) != "ready":
-        raise Problem("Your library changed since it was last made ready for lookups. Try again.")
+        raise Problem("Your library just changed. Try again.")
     write = trained(job["mine"]) if job.get("mine") else None  # first: it connects while the library is read
     # The thread and the real messages are read from the library itself: on the lookup connection `records` is the cut view.
     with closing(ro(DB)) as con:
@@ -602,10 +606,11 @@ def style(known, version, since, zone, name):
         days, starts = build_sft.zones_by_day(con)
         items = selves.sample(con, build_sft.Zones(days, zone, starts), chats, before, name)
     f.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = f.with_name(f.name + ".tmp")
-    tmp.write_text(json.dumps(dict(key=key, items=items), ensure_ascii=False))
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, f)
+    with tempfile.TemporaryDirectory(dir=f.parent) as tmp:  # whole, or not there: two chats making it at once is fine
+        new = Path(tmp) / f.name
+        new.write_text(json.dumps(dict(key=key, items=items), ensure_ascii=False))
+        os.chmod(new, 0o600)
+        os.replace(new, f)
     return items
 
 
@@ -614,7 +619,7 @@ def self_reply(job, known):
     things up in its own library, cut at its own clock, and is put in your words as you texted by its own day."""
     name, k = job["name"], SETUP
     if status(known) != "ready":
-        raise Problem("Your library changed since it was last made ready for lookups. Try again.")
+        raise Problem("Your library just changed. Try again.")
     zone = ZoneInfo(job["zone"])
     mine, theirs = selves.clocks(job)
     clock = {"me": mine, "other": theirs}
@@ -679,11 +684,11 @@ def main():
             emit(type="reply", text=reply(json.loads(sys.stdin.readline()), a.known))
         except Problem as e:
             emit(type="error", text=str(e))
-        except Exception as e:  # said in the window, with what it was
+        except Exception as e:
             if hasattr(e, "kind"):  # inkling.Trouble, in plain words already
                 emit(type="error", text=str(e), why=e.kind, detail=e.detail)
                 return
-            emit(type="error", text=f"The reply couldn't be made ({type(e).__name__}: {str(e)[:200]}).")
+            emit(type="error", text="The reply couldn't be made. Try Again.", raw=traceback.format_exc()[-2000:])
         return
     try:
         if a.step == "status":

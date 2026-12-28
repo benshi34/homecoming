@@ -78,7 +78,7 @@ export async function readMoments(moments: CoreMoment[], complete: (prompt: stri
     const prompt = corePrompt(part);
     let got = parseCoreReply(await complete(prompt), ids);
     if (!got) got = parseCoreReply(await complete(`${prompt}\n\n${CORE_AGAIN}`), ids);
-    if (!got) throw new Error('The assistant didn’t answer in a form this can read. Try again.');
+    if (!got) throw Object.assign(new Error('That didn’t work. Try again.'), { detail: 'two replies with no JSON object in them' });
     keep(Object.fromEntries(Object.entries(got).map(([id, v]) => [id, { ...v, read: coreRead(part.find((m) => m.id === id)!) }])));
     n += Object.keys(got).length;
   }
@@ -135,12 +135,6 @@ export class CoreFeelingsFile {
       else now.delete(id);
     }
     this.state = { ...this.state, hidden: [...now] };
-    this.save();
-  }
-
-  // Forget what the assistant read (your own colors stay).
-  clearAi() {
-    this.state = { ...this.state, ai: {}, by: null, at: null };
     this.save();
   }
 

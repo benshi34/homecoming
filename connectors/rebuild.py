@@ -15,9 +15,10 @@ import time
 import traceback
 
 import run_all
-from common import LeftOut
+from common import LeftOut, library_lock
 
 
+@library_lock()
 def main(only=()):
     steps = [(name, lambda n=name: importlib.import_module(n).main()) for name in run_all.CONNECTORS]
     steps.append(("ileapp", lambda: importlib.import_module("ileapp").import_latest()))

@@ -1,0 +1,17 @@
+{
+  "service": "WHOOP",
+  "version": 1,
+  "items": [
+    {"describe": "Your workouts", "file": "workouts.csv", "needs": ["Workout start time"], "kind": "activity",
+     "time": ["Workout start time + Cycle timezone", "Workout start time"], "formats": ["%Y-%m-%d %H:%M:%S UTC%z"], "title": "Activity name",
+     "id": "Workout start time", "overlap": true, "author": "me"},
+    {"describe": "How you slept", "file": "sleeps.csv", "needs": ["Sleep onset"], "kind": "activity",
+     "time": ["Sleep onset + Cycle timezone", "Sleep onset"], "formats": ["%Y-%m-%d %H:%M:%S UTC%z"],
+     "id": "Sleep onset", "overlap": true, "author": "me"},
+    {"describe": "Your days: recovery, strain, heart rate", "file": "physiological_cycles.csv", "needs": ["Cycle start time"], "kind": "activity",
+     "time": ["Cycle start time + Cycle timezone", "Cycle start time"], "formats": ["%Y-%m-%d %H:%M:%S UTC%z"],
+     "id": "Cycle start time", "overlap": true, "author": "me"},
+    {"describe": "Your journal", "file": "journal_entries.csv", "needs": ["Question text"], "kind": "activity",
+     "time": ["Cycle start time + Cycle timezone", "Cycle start time"], "formats": ["%Y-%m-%d %H:%M:%S UTC%z"], "author": "me"}
+  ]
+}

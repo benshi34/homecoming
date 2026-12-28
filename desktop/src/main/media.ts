@@ -7,6 +7,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { protocol } from 'electron';
+import { logError } from './errors.ts';
 import { fileResponse } from './file_response.ts';
 
 export const MEDIA_SCHEME = 'hc-media';
@@ -45,8 +46,11 @@ end run`;
   return new Promise((resolve) => execFile('osascript', ['-e', script, photosId], { timeout: 30_000 }, (e, _o, err) => {
     if (!e) return resolve(null);
     const said = String(err).trim();
-    resolve(/-1743|not allowed|Not authorized/i.test(said)
-      ? 'Homecoming isn’t allowed to control Photos. Turn it on in System Settings, Privacy & Security, Automation.'
-      : /-1728|Can’t get|Can't get/i.test(said) ? 'Photos doesn’t have it any more.' : said || e.message);
+    if (/-1743|not allowed|Not authorized/i.test(said)) {
+      return resolve('Homecoming isn’t allowed to control Photos. Turn it on in System Settings, Privacy & Security, Automation.');
+    }
+    if (/-1728|Can’t get|Can't get/i.test(said)) return resolve('Photos doesn’t have it any more.');
+    logError('Open in Photos', said || e.message);
+    resolve('Photos couldn’t show it. Try again.');
   }));
 }

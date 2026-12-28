@@ -116,6 +116,10 @@ class Trouble(unittest.TestCase):
         self.assertEqual((t.kind, str(t)), ("other", inkling.SAID["other"]))
         self.assertNotIn("abc123", t.detail)
 
+    def test_a_refusal_isnt_taken_for_gone(self):
+        for status, kind in ((403, "refused"), (404, "gone"), (410, "other")):
+            self.assertEqual(inkling.trouble(type("APIStatusError", (Exception,), dict(status_code=status))("no")).kind, kind)
+
     def test_without_the_packages(self):
         out = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path[:0] = [sys.argv[1]]; sys.modules['tml_renderers'] = None; import inkling\n"
                               "try: inkling.Writer('tinker://x')\nexcept inkling.Trouble as e: print(e.kind)", str(DESKTOP / "py")],

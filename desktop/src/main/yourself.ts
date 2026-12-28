@@ -10,6 +10,7 @@ import path from 'node:path';
 import type { AskFix, AskProvider } from '../shared/ask.ts';
 import { bubbles, clockAt, conversationId, DEFAULT_EXCHANGES, lastAt, selfIdeas, validExchangeCount, type YConversation, type YEvent, type YFaceless, type YIdea, type YInput, type YLookup, type YMine, type YOpened, type YPerson, type YPortrait, type YPortraits, type YStage, type YTurn, versionsOf } from '../shared/yourself.ts';
 import { lineSplitter } from './bridge.ts';
+import { logError } from './errors.ts';
 import { childEnv, type Paths } from './paths.ts';
 import { tieToApp } from './tied.ts';
 
@@ -30,16 +31,19 @@ export interface YourselfHost {
 
 const LIMIT = 10 * 60_000; // a reply has ten minutes, as an answer in Ask does
 const CHANGED = 'The selected AI changed. Try Again to continue with it.';
+// What went wrong in the Python itself, said plainly; its own words go to errors.log.
+const NOT_MADE = 'The reply couldn\'t be made. Try Again.';
+const NOT_READ = 'Your library couldn\'t be read. Try again, or see Setup Checks.';
 export const NO_TINKER_KEY = 'Your own model answers with your Tinker key. Add it in AI Settings.';
 // What to do about something wrong at Tinker (py/inkling.py's Trouble), where there's something to do in AI Settings.
-const TINKER_FIX: Record<string, AskFix> = { key: 'key', gone: 'model' };
+const TINKER_FIX: Record<string, AskFix> = { key: 'key', refused: 'key', gone: 'model' };
 type Writer = Pick<YTurn, 'provider' | 'model' | 'trainedAt'>;
 const found = (l: YLookup[] = []) => l.filter((x) => !x.error).map(({ tool, arg, result }) => ({ tool, arg, result }));
 const CALL = 5 * 60_000; // and each model call five
 
 export class Yourself {
   private host: YourselfHost;
-  private running = new Map<string, { stop: AbortController; stage: YStage }>();
+  private running = new Map<string, { stop: AbortController; stage: YStage; exchanges: number }>();
 
   constructor(host: YourselfHost) {
     this.host = host;
@@ -69,23 +73,28 @@ export class Yourself {
       let out = '';
       let err = '';
       const timer = setTimeout(() => p.kill('SIGKILL'), timeoutMs);
+      const failed = (raw: string) => {
+        logError(`Query a Past You (${args[0]})`, raw);
+        reject(new Error(NOT_READ));
+      };
       p.stdin.on('error', () => undefined); // a process that ended before reading it: "close" says how
-      p.stdout.on('data', (d) => (out += d));
-      p.stderr.on('data', (d) => (err = (err + d).slice(-2000)));
+      p.stdout.setEncoding('utf8').on('data', (d: string) => (out += d));
+      p.stderr.setEncoding('utf8').on('data', (d: string) => (err = (err + d).slice(-2000)));
       p.on('error', (e) => {
         clearTimeout(timer);
-        reject(e);
+        failed(e.message);
       });
       p.on('close', (code) => {
         clearTimeout(timer);
+        if (code !== 0) return failed(err.trim() || `exit ${code}`);
+        let said: T & { error?: string };
         try {
-          if (code !== 0) throw new Error(err.trim().split('\n').at(-1) || `exit ${code}`);
-          const said = JSON.parse(out) as T & { error?: string };
-          if (said.error) throw new Error(said.error);
-          resolve(said);
+          said = JSON.parse(out) as T & { error?: string };
         } catch (e) {
-          reject(e as Error);
+          return failed(`${(e as Error).message}\n${err}`);
         }
+        if (said.error) reject(new Error(said.error)); // in plain words already
+        else resolve(said);
       });
       p.stdin.end(stdin ?? '');
     });
@@ -211,7 +220,10 @@ export class Yourself {
     try {
       const conv = JSON.parse(fs.readFileSync(this.file(id), 'utf8')) as YConversation;
       const last = conv.turns.at(-1);
-      if (last && !last.endedAt && !this.running.has(id)) last.stopped = true; // app closed mid-turn
+      if (last && !last.endedAt && !this.running.has(id)) { // app closed mid-turn
+        if (last.kept) conv.turns[conv.turns.length - 1] = last.kept;
+        else last.stopped = true;
+      }
       return conv;
     } catch {
       return null;
@@ -259,7 +271,7 @@ export class Yourself {
     const id = conversationId(person.id, version);
     if (person.self) { // two yous: no real thread between them
       const active = this.running.get(id);
-      return { conversation: this.get(id), messages: [], running: !!active, stage: active?.stage };
+      return { conversation: this.get(id), messages: [], running: !!active, stage: active?.stage, exchanges: active?.exchanges };
     }
     const conversation = this.get(id);
     const at = conversation?.since ?? clockAt(version, now).toISOString();
@@ -267,7 +279,7 @@ export class Yourself {
     // Model turns may advance while the real thread is loading.
     const latest = this.get(id);
     const active = this.running.get(id);
-    return { conversation: latest, messages, running: !!active, stage: active?.stage };
+    return { conversation: latest, messages, running: !!active, stage: active?.stage, exchanges: active?.exchanges };
   }
 
   // Ideas for what to text as them (desktop/py/ideas.py), as of when the conversation began (or now on that you's
@@ -353,20 +365,25 @@ export class Yourself {
     const last = conv?.turns.at(-1);
     if (!conv || !last) throw new Error('There\'s nothing to try again.');
     if (this.running.has(id)) throw new Error('Still writing the last reply.');
+    const { missed: _, ...had } = last;
     // Their text stays when it was written (only the reply is made again), and with it what the other you looked up.
     conv.turns[conv.turns.length - 1] = { texts: last.texts, partner: last.partner, ...(last.texts.length && last.theirs && { theirs: last.theirs }), at: last.at, otherAt: last.otherAt,
-      startedAt: now.toISOString(), ...this.writer(conv.person), lookups: [] };
-    this.go(conv, true);
+      startedAt: now.toISOString(), ...this.writer(conv.person), lookups: [], ...(last.reply && { kept: had }) };
+    // One of several asked for that didn't come: it, and the rest after it.
+    const left = last.reply ? 1 : last.partner?.left ?? 1;
+    this.go(conv, true, left);
     return conv;
   }
 
-  private go(conv: YConversation, again = false, remaining = 1) {
+  // exchanges: how many were asked for in all, of which remaining are still to write, this one with them.
+  private go(conv: YConversation, again = false, exchanges = 1, remaining = exchanges) {
     const index = conv.turns.length - 1;
     const turn = conv.turns[index];
+    if (turn.partner) turn.partner = { topic: turn.partner.topic, ...(remaining > 1 && { left: remaining }) };
     conv.updatedAt = turn.startedAt;
     this.save(conv);
     const stop = new AbortController();
-    const state = { stop, stage: 'writing' as YStage };
+    const state = { stop, stage: 'writing' as YStage, exchanges };
     this.running.set(conv.id, state);
     const emit = (event: YEvent, snapshot = false) => {
       if (this.running.get(conv.id) !== state || stop.signal.aborted) return;
@@ -394,9 +411,13 @@ export class Yourself {
       this.logTurn(conv, index, again);
       if (this.running.get(conv.id) !== state) return; // Start Over archived this run.
       this.running.delete(conv.id);
+      // Another reply that didn't come: the one there was stays.
+      const kept = turn.kept;
+      delete turn.kept;
+      if (kept && !turn.reply) conv.turns[index] = { ...kept, ...(turn.error && { missed: { error: turn.error, errorDetail: turn.errorDetail, fix: turn.fix } }) };
       if (turn.partner && turn.reply && remaining > 1) {
-        this.append(conv, turn.partner, turn, new Date());
-        this.go(conv, false, remaining - 1);
+        this.append(conv, { topic: turn.partner.topic }, turn, new Date());
+        this.go(conv, false, exchanges, remaining - 1);
         return;
       }
       this.save(conv);
@@ -449,7 +470,7 @@ export class Yourself {
         if (!signal.aborted && p.exitCode === null && p.stdin.writable) p.stdin.write(`${JSON.stringify(o)}\n`);
       };
       const split = lineSplitter((line) => {
-        let e: { type?: string; id?: number; stage?: string; system?: string; user?: string; parts?: unknown; text?: string; side?: string; why?: string; detail?: string } & Partial<YLookup>;
+        let e: { type?: string; id?: number; stage?: string; system?: string; user?: string; parts?: unknown; text?: string; side?: string; why?: string; detail?: string; raw?: string } & Partial<YLookup>;
         try {
           e = JSON.parse(line);
         } catch {
@@ -489,17 +510,22 @@ export class Yourself {
         } else if (e.type === 'reply') got.said = String(e.text ?? '');
         else if (e.type === 'error') {
           got.problem = String(e.text ?? '');
+          if (e.raw) logError('Query a Past You (reply)', e.raw);
           if (e.why) got.failed = Object.assign(new Error(got.problem), { detail: e.detail ?? undefined, fix: TINKER_FIX[e.why] });
         }
       });
       p.stdout.setEncoding('utf8').on('data', (d: string) => split.push(d));
       p.stderr.setEncoding('utf8').on('data', (d: string) => (err = (err + d).slice(-2000)));
-      p.on('error', (e) => reject(new Error(`Couldn't start the reply: ${e.message}`)));
+      const failed = (raw: string) => {
+        logError('Query a Past You (reply)', raw);
+        reject(new Error(NOT_MADE));
+      };
+      p.on('error', (e) => failed(e.message));
       p.on('close', (code) => {
         split.end();
         signal.removeEventListener('abort', kill);
         if (code === 0 || signal.aborted || got.problem !== null) resolve();
-        else reject(new Error(err.trim().split('\n').at(-1) || `The reply stopped (exit ${code}).`));
+        else failed(err.trim() || `exit ${code}`);
       });
       p.stdin.write(`${JSON.stringify(job)}\n`);
     });

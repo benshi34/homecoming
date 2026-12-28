@@ -1,6 +1,5 @@
 // The Setup Assistant as a new person would go through it, on this Mac's real sources: off screen, into a throwaway
-// corpus and state folder that are deleted afterwards. Export pages are logged rather than opened, no setting is
-// changed (Keep is never clicked), and the iPhone step is passed over (it needs the backup password).
+// corpus and state folder that are deleted afterwards. No setting is changed.
 // Every connection the app and its child processes open is sampled with lsof: nothing may leave this Mac.
 // Opt-in, like real_data.test.ts: npm run test:real (UMP_REAL=1).
 
@@ -10,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { launch, shot, snap } from './harness.ts';
+import { launch, pastWelcome, shot, snap } from './harness.ts';
 
 // A packaged app (UMP_APP) is its own app to macOS: until you've turned on Full Disk Access for that build by hand,
 // reading ~/Documents waits on a permission prompt, so it runs only when you say you have (UMP_APP_FDA=1).
@@ -49,12 +48,9 @@ test('a new person on this Mac: welcome to the end, then Explore, and nothing le
     const steps: string[] = [];
     for (let s = await page.locator('[data-testid=assistant]').getAttribute('data-step'); s; s = await page.locator('[data-testid=assistant]').getAttribute('data-step').catch(() => null)) {
       steps.push(s);
-      await page.waitForTimeout(s === 'mac' ? 3000 : 800);
-      await shot(page, `walk-${String(steps.length).padStart(2, '0')}-${s.replace(':', '-')}`);
-      // An export page's main button can be Do It for Me (Claude Code is on this Mac): that would start Claude on your
-      // real accounts, so it's set aside for now instead, as you can on any of them.
-      const skip = page.locator('button[data-action=skip-export]');
-      if (s.startsWith('export:') && await skip.count()) await skip.click();
+      await page.waitForTimeout(800);
+      await shot(page, `walk-${String(steps.length).padStart(2, '0')}-${s}`);
+      if (s === 'welcome') await pastWelcome(page);
       else await page.locator('button[data-action=assistant-continue]').click();
       if (s === 'done') break;
       await page.waitForFunction((b) => document.querySelector('[data-testid=assistant]')?.getAttribute('data-step') !== b, s, { timeout: 15_000 });

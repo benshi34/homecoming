@@ -1,20 +1,22 @@
 // Add: a source goes into your queue (In Progress) and you stay where you are. Its icon flies up and drops into a
-// little box over the In Progress tab; the flaps close, and the box goes into the tab. Not with Reduce Motion, nor in a
-// window out of sight (nothing's watching, and animations there don't run).
+// little box over the In Progress tab (from Home, by Sources in the sidebar); the flaps close, and the box goes into the
+// tab. Not with Reduce Motion, nor in a window out of sight (nothing's watching, and animations there don't run).
 
 import { api } from './api.ts';
 
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches || document.visibilityState !== 'visible';
 
 // Several at once say so once: the last one's note counts them all. added: just added from the directory (Undo takes
-// it out again).
-export async function addToQueue(ids: string[], from?: Element | null, added = false) {
-  if (!ids.length) return;
+// it out again). Whether they all went in.
+export async function addToQueue(ids: string[], from?: Element | null, added = false): Promise<boolean> {
+  if (!ids.length) return false;
   dropInBox(from);
+  let ok = true;
   for (const [i, id] of ids.entries()) {
     const last = i === ids.length - 1;
-    await api.action(id, 'queue', { added, ...(last ? { count: ids.length } : { quiet: true }) });
+    ok = (await api.action(id, 'queue', { added, ...(last ? { count: ids.length } : { quiet: true }) })).ok && ok;
   }
+  return ok;
 }
 
 const W = 40; // the box
@@ -22,7 +24,8 @@ const H = 30;
 let boxes = 0; // each box's own view-transition name: no two the same, or a transition while both are up is refused
 
 export function dropInBox(from?: Element | null) {
-  const tab = document.querySelector('[data-testid=sources-tab-progress]');
+  const onTab = document.querySelector('[data-testid=sources-tab-progress]');
+  const tab = onTab ?? document.querySelector('[data-testid=nav-sources]');
   if (!from || !tab || calm()) return;
   const a = from.getBoundingClientRect();
   const t = tab.getBoundingClientRect();
@@ -36,7 +39,7 @@ export function dropInBox(from?: Element | null) {
   const bx = t.left + t.width / 2 - W / 2;
   // Under the tab, and clear of the search bar under that (not sitting on its edge).
   const bar = document.querySelector('.sources-tab.shown [data-testid=hub-search]')?.closest('.search')?.getBoundingClientRect();
-  const by = bar && bar.top < t.bottom + 26 + H + 4 ? Math.max(t.bottom + 4, bar.top - H - 5) : t.bottom + 26;
+  const by = !onTab ? t.bottom + 12 : bar && bar.top < t.bottom + 26 + H + 4 ? Math.max(t.bottom + 4, bar.top - H - 5) : t.bottom + 26;
   const part = (html: string) => {
     const el = document.createElement('div');
     el.className = 'qbox';

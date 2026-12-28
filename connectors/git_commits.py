@@ -3,6 +3,7 @@ marked is_me. Nothing is dropped for not matching identity.json, so an address t
 label (fixed by re-running after identity changes), not the commit."""
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -20,6 +21,11 @@ ROOTS = [HOME / "Documents", HOME / "Desktop", HOME / "Library/Mobile Documents/
          *(HOME / d for d in CODE_DIRS)]
 SKIP = {"node_modules", ".venv", "venv", "site-packages", "Library"}
 SEP = "\x1f"
+# A repository's own settings can name programs for git to run (one that checks signatures, one that fetches what a
+# partial clone left out), and a folder unzipped from anywhere can hold a repository. Only its history is read: nothing
+# of its is run, nothing is fetched, and nothing in it changes.
+GIT = ["-c", "i18n.logOutputEncoding=UTF-8", "-c", "log.showSignature=false", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never"]
+GIT_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
 
 
 def mine(name, email):
@@ -82,7 +88,7 @@ def main():
             # In UTF-8 whatever the person's git config asks for (i18n.logOutputEncoding), and a byte that isn't
             # replaced rather than stopping every repository's read.
             try:
-                log = subprocess.run([git, "-C", str(repo), "-c", "i18n.logOutputEncoding=UTF-8", "log", "--all", f"--format={fmt}"],
+                log = subprocess.run([git, "-C", str(repo), *GIT, "log", "--all", "--no-show-signature", f"--format={fmt}"], env={**os.environ, **GIT_ENV},
                                      capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
                 out = log.stdout
             except subprocess.TimeoutExpired:
@@ -90,8 +96,9 @@ def main():
                 continue
             if log.returncode and not out.strip():  # not a repository git can read (a broken one, another user's)
                 w.left_out("could_not_be_read", repo, detail=f"git log failed ({log.returncode})")
-            remote = subprocess.run([git, "-C", str(repo), "config", "--get", "remote.origin.url"],
+            remote = subprocess.run([git, "-C", str(repo), "config", "--get", "remote.origin.url"], env={**os.environ, **GIT_ENV},
                                     capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip() or None
+            remote = remote and re.sub(r"(?<=://)[^/@]*@", "", remote)  # not the password or token some have in them
             for chunk in out.split("\x1e"):
                 chunk = chunk.strip("\n")
                 if SEP not in chunk:

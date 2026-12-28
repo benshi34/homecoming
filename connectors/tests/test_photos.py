@@ -148,6 +148,15 @@ class PhotosTests(unittest.TestCase):
         self.assertNotIn("2", mine)
         self.assertIn("2", shared)
 
+    def test_one_hidden_since_is_taken_out_and_one_deleted_since_stays(self):
+        self.run_photos()
+        con = sqlite3.connect(self.home / "Pictures/Photos Library.photoslibrary/database/Photos.sqlite")
+        con.executescript("""update ZASSET set ZHIDDEN = 1 where Z_PK in (1, 2); update ZASSET set ZTRASHEDSTATE = 1 where Z_PK = 3;
+                             delete from ZASSET where Z_PK = 5;""")
+        con.close()
+        mine, shared = self.run_photos()
+        self.assertEqual((set(mine), set(shared)), ({"5"}, {"3", "4", "6"}), "one of yours and one shared with you, hidden: gone")
+
     def test_a_library_from_before_sharing(self):
         db = self.home / "Pictures/Photos Library.photoslibrary/database/Photos.sqlite"
         con = sqlite3.connect(db)

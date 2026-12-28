@@ -620,6 +620,21 @@ class RunTests(unittest.TestCase):
         self.assertEqual(out.strip().splitlines()[-1], "['g-deal', 'g-old', 'g-sent']")
         self.assertEqual(self.records()["<old@example.test>"]["meta"]["route"], "graph")
 
+    def test_an_export_whose_reading_was_cut_off_is_read_again(self):
+        self.run_py(self.FAKE + "\nEXTRA = []\nmail_sync.run()")
+        box = self.corpus / "imports/hotmail/Inbox.mbox"
+        box.parent.mkdir(parents=True)
+        box.write_bytes(b"From x@example.test Mon Jan  1 00:00:00 2024\nFrom: Grace <grace@example.test>\nTo: Ada <ada@outlook.test>\n"
+                        b"Message-ID: <old@example.test>\nSubject: old\nDate: Mon, 01 Jan 2015 00:00:00 +0000\n\nFrom long ago.\n")
+        # Homecoming quit once the mail was saved, before it was written into the library.
+        self.run_py("""
+            import os, imports, mail_sync
+            mail_sync.write_records = lambda *a, **k: os._exit(0)
+            imports.main()""")
+        self.assertNotIn("<old@example.test>", self.records())
+        self.run_py("import imports; imports.main()")
+        self.assertIn("<old@example.test>", self.records())
+
     def test_records_read_before_arent_read_again(self):
         self.run_py(self.FAKE + "\nEXTRA = []\nmail_sync.run()")
         before = (self.corpus / "normalized/hotmail.jsonl").read_text()

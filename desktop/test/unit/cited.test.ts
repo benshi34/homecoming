@@ -13,12 +13,15 @@ test('an event from a calendar, not one a chat app writes itself', () => {
 
 test('when an event is: from and to, all day by its date, and no made-up time', () => {
   const timed = eventSpan({ ts: '2026-03-06T19:30:00Z', ts_end: '2026-03-06T21:30:00Z' })!;
-  assert.deepEqual([timed.start.toISOString(), timed.end?.toISOString(), timed.allDay], ['2026-03-06T19:30:00.000Z', '2026-03-06T21:30:00.000Z', false]);
+  assert.deepEqual([timed.start, timed.end, timed.allDay], ['2026-03-06T19:30:00Z', '2026-03-06T21:30:00Z', false]);
   // A calendar keeps the start of the day after an all-day event's last.
   const birthday = eventSpan({ ts: '2026-03-22T00:00:00Z', ts_end: '2026-03-23T00:00:00Z', meta: { all_day: true } })!;
-  assert.deepEqual([birthday.start.toDateString(), birthday.end?.toDateString(), birthday.allDay, birthday.oneDay], ['Sun Mar 22 2026', 'Sun Mar 22 2026', true, true]);
+  assert.deepEqual([birthday.start, birthday.end, birthday.allDay, birthday.oneDay], ['2026-03-22', '2026-03-22', true, true]);
   const trip = eventSpan({ ts: '2026-04-10T00:00:00Z', ts_end: '2026-04-13T00:00:00Z', meta: { all_day: true } })!;
-  assert.deepEqual([trip.start.toDateString(), trip.end?.toDateString(), trip.oneDay], ['Fri Apr 10 2026', 'Sun Apr 12 2026', false]);
+  assert.deepEqual([trip.start, trip.end, trip.oneDay], ['2026-04-10', '2026-04-12', false]);
+  const late = eventSpan({ ts: '2026-03-06T19:30:00-06:00', ts_end: '2026-03-06T23:30:00-06:00' })!; // the 7th at Greenwich
+  assert.equal(late.oneDay, true, 'one evening, by the clock there');
+  assert.equal(eventSpan({ ts: '2026-03-06T23:30:00-06:00', ts_end: '2026-03-07T00:30:00-06:00' })!.oneDay, false);
   assert.equal(eventSpan({ ts: '2026-03-06T19:30:00Z', ts_end: 'never' })!.end, null, 'an end that isn\'t a time');
   assert.equal(eventSpan({ ts: '2026-03-06T19:30:00Z', ts_end: '2026-03-06T18:00:00Z' })!.end, null, 'nor one before it starts');
   assert.equal(eventSpan({ ts: null }), null);

@@ -5,11 +5,12 @@ Thanks for trying Homecoming. This is the order that finds the most problems. Wh
 ## Day 1: set up (about an hour, most of it waiting)
 
 1. **Install it** as the [README](README.md#install) says. If any step fails or isn't clear, that's the first thing to report.
-2. **Go through the Setup Assistant** from the welcome page to the end. Turn on Full Disk Access when it asks.
-3. **Request at least three exports:** Google, plus the two services you use most. Try **Do It for Me** on at least one (it needs Claude Code signed in with a paid claude.ai plan, and the Claude in Chrome extension in Chrome, Edge, Brave, Arc, Vivaldi or Opera): say where it got stuck, or picked the wrong options. For the others, the app opens each download page in your browser and shows the steps beside it. Note any step that didn't match what you saw.
-4. **Your iPhone**, if you have one: make the encrypted backup when the app asks. Say how long it took.
-5. **"Which of these are you?"**: check that the names, emails and usernames it found are really yours.
-6. **Your Setup** (under Settings in the sidebar): check what it found. Are your browsers, Mail's accounts and your phone region right? Change one, and say whether the app did what you expected.
+2. **Go through the Setup Assistant** from the welcome page to the end. It needs Full Disk Access to go on, and asks for your iPhone, or just its contacts, so your messages have names. It ends once your Mac is read: say how long that took, and how long it said it would.
+3. **"Which of these are you?"**: check that the names, emails and usernames it found are really yours.
+4. **Do the tutorial** that opens next: it asks for your Google export with you, one press at a time. Say where you weren't sure what to press. Then look around Explore (and Ask, with AI on) before adding anything else, and say whether it was enough to start with.
+5. **Request two more exports,** from **Add More** in Sources: the services you use most. Try **Do It for Me** on at least one (it needs Claude Code signed in with a paid claude.ai plan, and the Claude in Chrome extension in Chrome, Edge, Brave, Arc, Vivaldi or Opera): say where it got stuck, or picked the wrong options. For the others, the app opens each download page in your browser and shows the steps beside it. Note any step that didn't match what you saw.
+6. **Your iPhone**, if you have one and only sent its contacts: open iPhone in Sources and make the encrypted backup. Say how long it took.
+7. **General** (under Settings in the sidebar): check what it found. Are your browsers, Mail's accounts, your iPhone and the country for your phone numbers right? Change one, and say whether the app did what you expected.
 
 ## While you wait for exports (a few days)
 
@@ -25,7 +26,7 @@ Thanks for trying Homecoming. This is the order that finds the most problems. Wh
 ## Try to break it
 
 - Quit the app while it's reading something, then open it again.
-- Say no to Full Disk Access at first, then turn it on later.
+- Turn Full Disk Access off after setup, then on again.
 - Type the wrong iPhone backup password.
 - Drop a file the app shouldn't know onto the window.
 
@@ -33,7 +34,7 @@ Thanks for trying Homecoming. This is the order that finds the most problems. Wh
 
 - Any step where you didn't know what to do next.
 - Anything that took much longer than the app said it would.
-- Any service you use that isn't in All Sources, or whose export didn't work.
+- Any service you use that isn't in Add More, or whose export didn't work.
 - Anything that felt like it was doing more with your data than you expected.
 
 ## Before a release: a clean-Mac install

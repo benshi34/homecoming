@@ -14,7 +14,7 @@ test('a past you is named by its day in full, and says what it does not know', (
   assert.equal(versionLabel(NOW), 'You now');
   assert.equal(versionLabel('2025'), 'You on December 15, 2025');
   assert.equal(versionNote(NOW), null);
-  assert.equal(versionNote('2019'), 'This is you on December 15, 2019. Nothing after that day is known: not in this chat, not in your library.');
+  assert.equal(versionNote('2019'), 'You on December 15, 2019. Knows nothing after that day.');
   // On the slider: the year under its picture, and the year as it's said where there's no photo of you for it.
   assert.deepEqual([versionShort(NOW), versionShort('2019')], ['Now', '2019']);
   assert.deepEqual([versionMark(NOW), versionMark('2019')], ['', '\u201919']);
@@ -46,7 +46,7 @@ test('one conversation per person and you; a reply is a text a line', () => {
 });
 
 test('ideas three at a time: Other Ideas shows the next three, and after the last, the first again', () => {
-  const idea = (i: number): YIdea => ({ text: `idea ${i}`, why: 'Everyday prompt · People', kind: 'everyday' });
+  const idea = (i: number): YIdea => ({ text: `idea ${i}`, why: '', kind: 'everyday' });
   const seven = Array.from({ length: 7 }, (_, i) => idea(i));
   const texts = (page: number) => ideasPage(seven, page).map((x) => x.text);
   assert.deepEqual(texts(0), ['idea 0', 'idea 1', 'idea 2']);
@@ -70,7 +70,7 @@ test('another you: someone to text, named by its day, said in a sentence by its 
   ], ['four years', 'a year', 'almost five years', 'almost a year', 'five months', 'over a year', 'almost five years']);
   const now = new Date(2026, 11, 10, 15);
   assert.deepEqual([selfGap(NOW, '2021', now), selfGap('2021', NOW, now), selfGap('2025', '2024', now)], ['Almost five years earlier', 'Almost five years later', 'A year earlier']);
-  assert.equal(selvesNote(NOW, '2021'), 'You now and you on December 15, 2021. Each knows their life only up to their own day, and what the other tells them.');
+  assert.equal(selvesNote(NOW, '2021'), 'You now and you on December 15, 2021. Each knows only their own life so far.');
 });
 
 test('ideas for another you to bring up: from before, what came since; from after, what is now', () => {

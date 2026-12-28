@@ -20,12 +20,16 @@ mapping that names a few lists loses nothing it doesn't name.
 
 For CSV exports whose rows aren't all alike (the mappings the app ships, data/mappings/, use these):
   time: a list of fields, the first one filled in ("Date Read", then "Date Added"; a date of zeros, 0000-00-00, or with
-    an unknown month or day, 2023-00-00, isn't). formats: strptime formats
+    an unknown month or day, 2023-00-00, isn't). "Date + Time + TimeZone" is one time written in three columns. formats: strptime formats
     the time is in when it isn't ISO ("%Y/%m/%d"; Strava's "Jan 5, 2024, 3:12:45 PM"). One with no hour, minute or
-    second reads a day ("%a %b %d 00:00:00 %Y": IMDb's old ctime is a date padded with midnight).
+    second reads a day ("%a %b %d 00:00:00 %Y": IMDb's old ctime is a date padded with midnight). One ending " %Z" has a
+    zone's name last (PST, America/New_York). Numbers that could be either order (3/4/2024) are read in the order the rest of
+    their column shows (a 17 is no month), else as the first of the formats that fits.
   where / unless: {field: [values]}: only the rows whose field is (or isn't) one of them ("" for empty: Netflix's
     viewing that isn't a trailer). A file read without a
     path is taken whole, so the rules on it should leave no row out between them.
+  A CSV's cells may be split by commas, semicolons, tabs or bars, in UTF-8, UTF-16 or Windows-1252; a second column of the
+    same name is "Distance (2)", and a table with no header has "Column 1", "Column 2"... (tables.py).
   header: the start of the line a CSV's header is on, quoted or not, for a file with more than one table (a
     Letterboxd list: the list, a blank line, then its films) or with lines before it (Venmo's statement). The table
     runs to the next blank line.
@@ -41,7 +45,8 @@ For CSV exports whose rows aren't all alike (the mappings the app ships, data/ma
   deleted (on the mapping): globs of the paths whose items you deleted (Letterboxd's deleted/): meta.tier.
   overlap: true when the files can hold the same items (a bank's downloads, Jan-Mar then Feb-Apr). An item's id is then
     its rule's, its thread's and its id field's, not its file's (FITID is unique in its account), so one in two files
-    is kept once (notes.in_another_file); a second in one file is another item (a bank that gave two one FITID).
+    is kept once, as the newest file has it (notes.in_another_file); a second in one file is another item (a bank that gave
+    two one FITID).
 
 XML files (MyAnimeList's list, Evernote's .enex) are read as JSON would be: an element is a dict of its children, a child's text as
 the value, a tag that repeats a list ({"myinfo": {...}, "anime": [{...}, ...]}, so path "anime"). A .gz is read
@@ -56,21 +61,26 @@ and "account", the account number's last four digits (the rest isn't kept). So p
 import collections
 import csv
 import gzip
+import hashlib
 import html
 import io
 import json
 import re
 import xml.etree.ElementTree as ET
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatch
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import common
 from common import CORPUS
+from tables import COPY, Repeats, names_of, table, under_header
+from tables import text_of as table_text
 
+TABLES = (".csv", ".tsv", ".tab")
 MAPPINGS = CORPUS / "mappings"
-MAPPED = {}  # export path -> dot paths of the lists a mapping read there (the catch-all leaves those out)
+MAPPED = {}  # export path -> dot paths of the lists a mapping read there (the catch-all leaves those out: was_mapped)
 SOURCES = set()  # the sources this run's mappings wrote: one whose mapping was taken out is removed (imports.py)
 KINDS = {"post", "message", "comment", "note", "event", "reminder", "visit", "search", "purchase", "transaction",
          "trip", "media", "listen", "watch", "read", "review", "contact", "follow", "like", "photo", "document",
@@ -79,6 +89,16 @@ FIELDS = ("time", "title", "text", "author", "thread", "thread_name", "url", "id
 MAX_TITLE = 300  # characters of a title
 MAX_FIELDS = 40  # of an item's fields kept with it (meta.fields)
 MAX_VALUES = 30  # of a field's values, when it's a list of them
+MAX_JSON_DEPTH = 100  # exports are trees of records; deeper input is left to the catch-all
+
+
+def was_mapped(file, keys):
+    """Whether a mapping read the list at these keys of a file. A path may name any key: "ChatHistory.*" is each chat."""
+    def under(path):
+        parts = path.split(".")
+        return len(parts) == len(keys) and all(a in ("*", b) for a, b in zip(parts, keys))
+    paths = MAPPED.get(file, ())
+    return ".".join(keys) in paths or any(under(p) for p in paths if "*" in p)
 
 
 def folder_key(folder):
@@ -117,9 +137,9 @@ def validate(m):
         for k in ("formats", "not", "needs", "html", "omit"):
             if strings(r.get(k)):
                 clean[k] = strings(r[k])
+        vals = lambda v: [x for x in ([v] if isinstance(v, str) else v if isinstance(v, list) else []) if isinstance(x, str)]  # noqa: E731
         for k in ("where", "unless"):  # (and "mine", below); "" is a value: the field left empty
             if isinstance(r.get(k), dict):
-                vals = lambda v: [x for x in ([v] if isinstance(v, str) else v if isinstance(v, list) else []) if isinstance(x, str)]
                 cond = {f: vals(v) for f, v in r[k].items() if isinstance(f, str) and vals(v)}
                 if cond:
                     clean[k] = cond
@@ -136,7 +156,7 @@ def validate(m):
             elif strings(v):  # a field, or a list of them: the first one filled in
                 clean[k] = strings(v)[0] if len(strings(v)) == 1 else strings(v)
         if isinstance(r.get("mine"), dict):
-            cond = {f: strings(v) for f, v in r["mine"].items() if isinstance(f, str) and strings(v)}
+            cond = {f: vals(v) for f, v in r["mine"].items() if isinstance(f, str) and vals(v)}  # ("": yours when no one is named)
             if cond:
                 clean["mine"] = cond
         items.append(clean)
@@ -165,17 +185,6 @@ def get(obj, path):
         else:
             return None
     return obj
-
-
-def csv_text(e):
-    """A CSV's text: UTF-8, else Windows-1252 (IMDb wrote that from 2018 to 2023)."""
-    if not hasattr(e, "read"):
-        return e.text()
-    raw = e.read()
-    try:
-        return raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return raw.decode("cp1252", "replace")
 
 
 def unpacked(e):
@@ -311,8 +320,25 @@ def ofx_data(text, left=None):
     return out
 
 
-def parse(e, header=None, left=None, tables=None):
-    """An export file as data. left(reason, ...): told what of the file isn't read. tables: a dict that gets, for a CSV
+def json_data(text):
+    """JSON with a fixed nesting limit, independent of the Python decoder's recursion limit."""
+    data = json.loads(text)
+    stack = [iter((data,))]
+    while stack:
+        try:
+            value = next(stack[-1])
+        except StopIteration:
+            stack.pop()
+            continue
+        if isinstance(value, (dict, list)):
+            if len(stack) > MAX_JSON_DEPTH:
+                raise ValueError("JSON is nested too deeply")
+            stack.append(iter(value.values() if isinstance(value, dict) else value))
+    return data
+
+
+def parse(e, header=None, left=None, tables=None, fields=()):
+    """An export file as data. fields: the columns a rule reads (tables.py's table). left(reason, ...): told what of the file isn't read. tables: a dict that gets, for a CSV
     read by its header, its lines and the places of the ones read (so the lines in no table can be counted)."""
     name = e.path.lower()
     text = None
@@ -322,27 +348,30 @@ def parse(e, header=None, left=None, tables=None):
         return ofx_data(text if text is not None else ofx_text(e), left)
     if name.endswith((".xml", ".enex")):
         return xml_data(text if text is not None else e.text(), left)
-    if name.endswith(".csv"):
-        text = (text if text is not None else csv_text(e)).lstrip("\ufeff")
+    if name.endswith(TABLES):
+        text = (text if text is not None else table_text(e)).lstrip("\ufeff").replace("\x00", "")
         if header:  # one table of several: from its header line to the next blank line
-            lines = text.splitlines()
-            start = next((i for i, x in enumerate(lines) if x.replace('"', "").lstrip().startswith(header.replace('"', "").lstrip())), None)
             if tables is not None:
-                tables.setdefault("lines", lines)
+                tables.setdefault("lines", text.splitlines())
                 tables.setdefault("read", set())
-            if start is None:
+            got = under_header(text, header)
+            if got is None:
                 return []
-            end = next((i for i in range(start + 1, len(lines)) if not lines[i].strip()), len(lines))
+            rows, lines = got
             if tables is not None:
-                tables["read"].update(range(start, end))
-            text = "\n".join(lines[start:end])
-        elif tables is not None:
+                tables["read"].update(lines)
+            names = names_of(rows[0], len(rows[0]))
+            return [{**dict.fromkeys(names), **dict(zip(names, r)), **({None: r[len(names):]} if len(r) > len(names) else {})} for r in rows[1:]]
+        rows, before, _ = table(text, fields)
+        if tables is not None:
             tables["whole"] = True
-        return list(csv.DictReader(io.StringIO(text)))
+        if before and left:
+            left("lines_above_the_table_not_read", cut=True, rows=len(before))
+        return rows
     text = text if text is not None else e.text()
     if name.endswith(".js"):  # window.YTD.x.part0 = [...] and friends
         text = text[text.find("=") + 1:] if re.match(r"^\s*[\w.$\[\]'\"]+\s*=", text) else text
-    return json.loads(text)
+    return json_data(text)
 
 
 def scalar(v):
@@ -438,27 +467,79 @@ def picked(rule, it, path, ctx=None, keys=("needs", "where", "unless")):
         not any(norm(f) in v for f, v in rule.get("unless", {}).items())
 
 
-def time_of(rule, it, path, ctx=None):
+def zone_named(name):
+    """A zone by its name (America/New_York) or its short one (PST), else None."""
+    from imports import ZONES
+    if name.upper() in ZONES:
+        return timezone(timedelta(minutes=ZONES[name.upper()]))
+    try:
+        return ZoneInfo(name) if "/" in name else None
+    except (ValueError, KeyError, ZoneInfoNotFoundError, OSError):
+        return None
+
+
+def day_orders(rule, rows):
+    """{time field: whether its column writes 17/03/2024, the day first (True), or 3/17/2024 (False)}, for those that show it."""
+    from imports import day_first
+    out = {}
+    for f in strings(rule.get("time")):
+        order = day_first(v for it in rows if isinstance(it, dict) for v in [str(it.get(f) or "").strip().split(" ")[0]] if v)
+        if order is not None:
+            out[f] = order
+    return out
+
+
+def time_of(rule, it, path, ctx=None, orders=None):
     """The first of the rule's time fields filled in, in the rule's formats when it isn't ISO, marked UTC if the
-    export's times are."""
+    export's times are. orders: day_orders'."""
+    from imports import numbers_time
     for f in ([rule["time"]] if isinstance(rule["time"], str) else rule["time"]):
         v = field(it, f, path, ctx)
+        if v is None and " + " in f:
+            v = " ".join(str(x).strip() for x in (field(it, k, path, ctx) for k in f.split(" + ")) if x not in (None, ""))
         if v in (None, "") or re.fullmatch(r"\d{4}-\d\d-00|\d{4}-00-\d\d|0000-.*", str(v).strip()):  # MyAnimeList's unset or partial dates
             continue
+        order, read = (orders or {}).get(f), False
         for fmt in rule.get("formats", []):
+            if order is not None and re.match(r"%m[/.-]%d" if order else r"%d[/.-]%m", fmt):  # the other order: 3/4 would read, wrongly
+                continue
+            said, zone = re.sub(r"\s+", " ", str(v)).strip(), None  # Strava's narrow space before PM too
+            if fmt.endswith(" %Z"):  # PST, America/New_York: strptime knows only this Mac's own
+                said, _, name = said.rpartition(" ")
+                fmt, zone = fmt[:-3], zone_named(name)
+                if not zone:
+                    continue
             try:
-                t = datetime.strptime(re.sub(r"\s+", " ", str(v)).strip(), fmt)  # Strava's narrow space before PM too
+                t = datetime.strptime(said, fmt)
             except ValueError:
                 continue
-            v = t.isoformat() if re.search(r"%[HIMSp]", fmt) else t.date().isoformat()
+            t = t.replace(tzinfo=zone) if zone else t
+            v, read = t.isoformat() if re.search(r"%[HIMSp]", fmt) else t.date().isoformat(), True
             break
+        if not read and order is not None and rule.get("zone") != "UTC":
+            v = numbers_time(v, order) or v
         return utc(v) if rule.get("zone") == "UTC" else v
     return None
 
 
+def columns(rules):
+    """The names every rule reads a row's cells by: a table's first row that has one is its header."""
+    return {x.strip() for r in rules for k in (*FIELDS, "needs", "omit") for f in strings(r.get(k)) for x in [f, *f.split(" + ")]} - {"me"} | \
+        {f for r in rules for k in ("where", "unless", "mine") for f in r.get(k) or {}}
+
+
 def matches(rule, path):
+    """Whether a rule reads a file: by its glob, on its path or its name. A second download's "result (1).json" is result.json."""
+    path = re.sub(r" ?\(\d+\)(?=(\.\w+)+$)", "", path)
     return (fnmatch(path, rule["file"]) or fnmatch(PurePosixPath(path).name, rule["file"]) or fnmatch(path, f"*/{rule['file']}")) \
         and not any(fnmatch(path, g) or fnmatch(path, f"*/{g}") for g in rule.get("not", []))
+
+
+def first_name(path):
+    """A file's path without the number or "copy" a second download's name gets: "library (1).csv" is library.csv."""
+    folder, _, name = path.rpartition("/")
+    stem, dot, ext = name.rpartition(".") if "." in name[1:] else (name, "", "")
+    return f"{folder}/" * bool(folder) + COPY.sub("", stem) + dot + ext
 
 
 def utc(v):
@@ -488,7 +569,7 @@ def records(mapping, entries, when=None, is_me=None, left=None):
         for i, r in rules:
             try:
                 if r.get("header") not in parsed:
-                    parsed[r.get("header")] = parse(e, r.get("header"), tables=tables,
+                    parsed[r.get("header")] = parse(e, r.get("header"), tables=tables, fields=columns(mapping["items"]),
                                                     left=lambda reason, **how: left(e.path, reason, e.path, **how))
             except Exception as x:  # noqa: BLE001 - not what its name says, damaged, too deep (RecursionError) or a CSV field
                 # too long (csv.Error): the catch-all has it, and no other export is stopped by it
@@ -498,6 +579,7 @@ def records(mapping, entries, when=None, is_me=None, left=None):
             here = {}  # (overlap) how many items this file has given each id so far
             part = r["path"] or r.get("header", "")
             seen = lists.setdefault((r["path"], r.get("header")), [0, set()])
+            orders = day_orders(r, data) if isinstance(data, list) else {}
             named = {f.split(".")[0] for k in FIELDS for f in strings(r.get(k))}  # the fields its rule reads into (a.b reads a)
             for n, (it, ctx) in enumerate(items_at(data, r["path"])):
                 seen[0] = max(seen[0], n + 1)
@@ -508,14 +590,18 @@ def records(mapping, entries, when=None, is_me=None, left=None):
                 one = lambda k: first(it, r.get(k), e.path, ctx, r)
                 text = "\n".join(str(v) for f in r.get("text", []) for v in [value(it, f, e.path, ctx, r)] if v not in (None, ""))
                 title, ident = one("title"), one("id")
-                rid = f"{e.path}#{r['path'] or r.get('header', '')}#{ident if ident not in (None, '') else n}"
-                if r.get("overlap") and ident not in (None, ""):
-                    rid = f"{r['path'] or r.get('header', '')}#{one('thread') or ''}#{ident}"
+                known = ident not in (None, "")
+                rid = f"{first_name(e.path) if known else e.path}#{r['path'] or r.get('header', '')}#{ident if known else n}"
+                if r.get("overlap") and known:  # (a chat's messages are its messages, in the whole export or on its own)
+                    rid = f"{r['path'].split('*.')[-1] or r.get('header') or r['file']}#{one('thread') or ''}#{ident}"
                     here[rid] = here.get(rid, 0) + 1
                     rid += f"#{here[rid]}" if here[rid] > 1 else ""
                 author = "me" if r.get("author") == "me" else one("author")
+                if isinstance(author, str):  # Todoist's "Ada Lovelace (45612378)": the name, without the account's number
+                    author = re.sub(r"(?<=\S) \(\d{3,}\)$", "", author)
+                yours = picked(r, it, e.path, ctx, ("mine",))
                 fields = {k: scalar(v) for k, v in it.items() if k is not None and k not in r.get("omit", ()) and scalar(v) not in (None, "")}
-                ts = when(time_of(r, it, e.path, ctx)) if r.get("time") else None
+                ts = when(time_of(r, it, e.path, ctx, orders)) if r.get("time") else None
                 # What of this item isn't kept. By the thousand, so counted by file and field, not listed by item.
                 for k, v in it.items():
                     if k is None:  # a CSV row with more cells than its header has columns
@@ -539,8 +625,8 @@ def records(mapping, entries, when=None, is_me=None, left=None):
                        "ts": ts,
                        "title": str(title)[:MAX_TITLE] if title not in (None, "") else None,
                        "text": text or (str(title) if title else "; ".join(f"{k}: {v}" for k, v in list(fields.items())[:20])),
-                       "author": str(author) if author not in (None, "") else None,
-                       "is_me": author == "me" or picked(r, it, e.path, ctx, ("mine",)) or (author is not None and is_me(str(author))),
+                       "author": str(author) if author not in (None, "") else "me" if yours else None,
+                       "is_me": author == "me" or yours or (author is not None and is_me(str(author))),
                        "thread": str(one("thread")) if one("thread") is not None else None,
                        "thread_name": str(one("thread_name")) if one("thread_name") is not None else None,
                        "url": str(one("url")) if one("url") else None,
@@ -559,17 +645,25 @@ def records(mapping, entries, when=None, is_me=None, left=None):
 def mapped_exports(es, W, used):
     """imports.py parser: every corpus/imports/<folder>/ with a mapping -> source <folder>. An item whose id another
     one has already (a mapping that names a field that isn't unique) is skipped and counted, not a failure: one
-    mapping's mistake mustn't stop the others. With overlap, that's the same item in another file: counted apart."""
+    mapping's mistake mustn't stop the others. In another file, that's the same item: counted apart, and kept as the newest
+    export has it (a book read since, a task done), so files whose items have ids are read newest first."""
     SOURCES.clear()
     maps = load()
     if not maps:
         return
+    repeats, now = Repeats(), None
     from identity import is_me_email, is_me_name
-    from imports import AV, DROP, leftover_time
+    from imports import AV, DROP, export_of, leftover_time, made
     for folder, m in maps.items():
         mine = [e for e in es if e.path not in used and (PurePosixPath(e.origin).parts[:1] == (folder,) if e.origin else False)]
+        ids = [any(r.get("id") and matches(r, e.path) for r in m["items"]) for e in mine]
+        if len({e.origin for e in mine}) > 1 or sum(ids) > 1:
+            when = {}  # an export (or a loose file) -> when it was made
+            age = [when.setdefault(export_of(e), made(e)) if export_of(e) not in when else when[export_of(e)] for e in mine]
+            mine = [mine[n] for n in sorted(range(len(mine)), key=lambda n: ids[n] and age[n] or ("", 0), reverse=True)]
         source = folder_key(folder)
         SOURCES.add(source)
+        kept_in = {}  # id -> the file it was kept from
         AV.setdefault(source, f"The {m['service'] or folder} export in corpus/imports/{folder}/, read with the mapping in "
                               f"corpus/mappings/{folder}.json. {DROP}")
         # What the rules leave out of a file is lost only once the mapping has taken the file (a record came of it:
@@ -589,8 +683,20 @@ def mapped_exports(es, W, used):
                                  left=lambda file, *a, **k: waiting.append((file, a, k))):
             w = W(source)
             path = m["items"][i]["path"].split("*")[0].rstrip(".")  # chats.list.*.messages: the catch-all leaves chats.list
-            if w.has(rec["id"]):
-                note = "in_another_file" if m["items"][i].get("overlap") else "same_id_as_another"
+            if now != (e.origin, e.path):
+                now = (e.origin, e.path)
+                repeats.start(e)
+            said = json.dumps([rec.get("ts"), rec.get("author"), rec.get("text"), rec.get("title"), rec["meta"]["fields"]], ensure_ascii=False, sort_keys=True, default=str)
+            part = rec.get("thread") or ""
+            if m["items"][i].get("thread") == "@file":  # a statement by its account: Chase1234_Activity_20240101_20240331
+                part = re.sub(r"\d{6,}", "#", COPY.sub("", part))
+            if repeats.again(f"{i}:{part}", said):  # a row an earlier export had
+                w.notes["in_another_file"] = w.notes.get("in_another_file", 0) + 1
+                tell(w, "same_as_another", e.path, tally=True, detail=m["items"][i]["path"] or m["items"][i].get("header", ""))
+            elif w.has(rec["id"]) and not m["items"][i].get("id"):  # known by its place in the file: another export has something else there
+                w.add(**{**rec, "id": f"{rec['id']}~{hashlib.sha1((e.origin + said).encode('utf-8', 'surrogatepass')).hexdigest()[:12]}"})
+            elif w.has(rec["id"]):
+                note = "in_another_file" if m["items"][i].get("overlap") or kept_in.get(rec["id"]) != now else "same_id_as_another"
                 w.notes[note] = w.notes.get(note, 0) + 1
                 # in_another_file: the same item, kept once. same_id_as_another: the mapping's id field isn't unique,
                 # so this is another item, and it's lost.
@@ -598,8 +704,9 @@ def mapped_exports(es, W, used):
                      detail=m["items"][i]["path"] or m["items"][i].get("header", ""))
             else:
                 w.add(**rec)
+                kept_in[rec["id"]] = now
             if path and e.path.lower().endswith((".json", ".csv", ".js")):
-                MAPPED.setdefault(e.path, set()).add(path)
+                MAPPED.setdefault(e.path, set()).update({path, m["items"][i]["path"]})
             else:  # the whole file ("", or "*": every list in it), or one the catch-all can't read (XML)
                 used.add(e.path)
                 if path and (e.path, path) not in whole:  # an XML or OFX file: the rest of it is read by nothing

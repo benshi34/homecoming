@@ -80,6 +80,11 @@ export function claudeInboxes(emails: string[], off: string[] = [], to?: string)
   return { inboxes: said && !on.some((e) => e.toLowerCase() === said.toLowerCase()) ? [...on, said] : on, to: said };
 }
 
+// Whether a session of Claude's can be carried on: the inboxes off now are the ones it was told are off (told; none kept
+// when it isn't to look in your email).
+export const sameInboxes = (told: string[] | undefined, off: string[] = []): boolean =>
+  !told || (told.length === off.length && off.every((e) => told.includes(e)));
+
 // What General tells the connectors (connectors/browsers.py, phones.py, documents.py) and bridge.py's ready checks.
 export function setupEnv(s: { historyOff?: string[]; phoneRegion?: string; mailChecks?: boolean; notificationChecks?: boolean; cloudFiles?: boolean }): Record<string, string> {
   return {

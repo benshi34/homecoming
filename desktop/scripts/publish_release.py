@@ -36,11 +36,12 @@ PUBLIC = "https://github.com/benshi34/homecoming.git"
 ALLOW = ["benshi34", "Instagram User", "Facebook user"]
 
 
-def git(cwd: Path, *args: str, check=True) -> str:
-    r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+def git(cwd: Path, *args: str, check=True, strip=True) -> str:
+    # git cuts a diff's @@ lines to a length in bytes, which can split a letter: such bytes go through as they are.
+    r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, errors="surrogateescape")
     if check and r.returncode:
         stop(f"git {' '.join(args)} didn't work:\n{r.stderr.strip()}")
-    return r.stdout.strip()
+    return r.stdout.strip() if strip else r.stdout
 
 
 def stop(why: str):
@@ -90,24 +91,38 @@ def release_notes(changelog: str, v: str) -> tuple[list[str], list[str]] | None:
 RELEASE = re.compile(r"^Homecoming \d+(\.\d+)*$")  # a release's title, as commit_message writes it
 
 
+def merge_wrote(clone: Path, h: str) -> bool:
+    """Whether a merge has lines (or a binary file) that neither side had, or took out ones both did: a fix made in it."""
+    inside = False
+    for line in git(clone, "show", "--cc", "--format=", h, strip=False).splitlines():
+        if line.startswith("diff --"):
+            inside = False
+        elif line.startswith("@@@"):
+            inside = True
+        elif line.startswith("Binary files") or (inside and line[:2] in ("++", "--")):
+            return True
+    return False
+
+
 def public_only(clone: Path, copy: Path, private_log: str, skip: list[str]) -> tuple[str | None, list[str], list[str]]:
     """The public repository's last release, and its commits since then that the copy would undo, as "sha author:
     subject": those private main hasn't, and those --skip-public leaves out. Private main has one when it cherry-picked
-    it with -x (its log names it), or when its change is in the copy already (it comes off in reverse). Merges are
-    left out: one brings its commits' changes, and a conflict it resolved only puts both sides together."""
+    it with -x (its log names it), or when its change is in the copy already (it comes off in reverse). A merge counts
+    only for what it wrote itself (merge_wrote): it brings its commits' changes, and most conflicts put both together."""
     last = next((h for h, s in (l.split("\t", 1) for l in git(clone, "log", "--first-parent", "--format=%H\t%s").splitlines())
                  if RELEASE.match(s)), None)
     if not last:
         return None, [], []
     picked = set(re.findall(r"cherry picked from commit ([0-9a-f]{40})", private_log))
     missing, skipped = [], []
-    for line in git(clone, "log", "--no-merges", "--reverse", "--format=%H\t%h %an: %s", f"{last}..HEAD").splitlines():
-        h, what = line.split("\t", 1)
-        if h in picked:
+    for line in git(clone, "log", "--reverse", "--format=%H\t%P\t%h %an: %s", f"{last}..HEAD").splitlines():
+        h, parents, what = line.split("\t", 2)
+        if h in picked or (" " in parents and not merge_wrote(clone, h)):
             continue
-        patch = subprocess.run(["git", "-C", str(clone), "show", "--format=", "--binary", h], capture_output=True, text=True).stdout
+        # --remerge-diff: a merge against what merging the same two again gives by itself. No effect on other commits.
+        patch = git(clone, "show", "--remerge-diff", "--format=", "--binary", h, strip=False)
         if not patch.strip() or not subprocess.run(["git", "apply", "--reverse", "--check", "-"], cwd=copy, input=patch,
-                                                   capture_output=True, text=True).returncode:
+                                                   capture_output=True, text=True, errors="surrogateescape").returncode:
             continue
         (skipped if any(h.startswith(s.lower()) for s in skip) else missing).append(what)
     return last, missing, skipped
@@ -229,6 +244,9 @@ Ready: Homecoming {v} (from private {commit}), one commit on top of {a.public} {
 It isn't pushed. Look it over (git -C {shlex.quote(str(clone))} show --stat), then push it yourself:
 
   git -C {shlex.quote(str(clone))} push origin {branch}
+
+Offering the .dmg too? Build it here and draft its GitHub release before the push, then publish the draft right after:
+desktop/RELEASING.md, from step 2.
 
 Never force-push it: every tester's npm run update (git pull --ff-only) would stop working.""")
 

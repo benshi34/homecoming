@@ -6,13 +6,12 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
-import { act, confirmClaude, DESKTOP, find, launch, type Running, type Sandbox, sandbox, sandboxEnv, selectSource, snap, until } from './harness.ts';
+import { act, confirmClaude, DESKTOP, find, launch, mailComes, type Running, type Sandbox, sandbox, sandboxEnv, selectSource, snap, until } from './harness.ts';
+import { PY } from '../python.ts';
 
 let sb: Sandbox;
 let run: Running;
-const PY = process.env.UMP_PYTHON || '/usr/local/bin/python3';
 const file = (n: string) => path.join(sb.home, n);
 const opened = () => (fs.existsSync(path.join(sb.userData, 'opened.txt')) ? fs.readFileSync(path.join(sb.userData, 'opened.txt'), 'utf8') : '');
 const runs = () => (fs.existsSync(file('agent.log')) ? fs.readFileSync(file('agent.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
@@ -195,24 +194,4 @@ test('turning AI off stops an answer under way in Ask', async () => {
   assert.match(r.error ?? '', /AI is off/);
 });
 
-// Apple Mail's index with one message, and the message itself, as Mail keeps them.
-function mailArrives(from: string, name: string, subject: string, html: string) {
-  const root = path.join(sb.home, 'Mail/V10');
-  fs.mkdirSync(path.join(root, 'MailData'), { recursive: true });
-  const db = new DatabaseSync(path.join(root, 'MailData/Envelope Index'));
-  db.exec(`create table if not exists messages (ROWID integer primary key, sender integer, subject integer, summary integer, date_received integer, mailbox integer, deleted integer default 0);
-    create table if not exists addresses (ROWID integer primary key, address text, comment text);
-    create table if not exists subjects (ROWID integer primary key, subject text);
-    create table if not exists summaries (ROWID integer primary key, summary text);
-    create table if not exists mailboxes (ROWID integer primary key, url text);
-    insert or ignore into mailboxes values (1, 'imap://ACCOUNT-1/INBOX');`);
-  db.prepare('insert into addresses (ROWID, address, comment) values (1, ?, ?)').run(from, name);
-  db.prepare('insert into subjects (ROWID, subject) values (1, ?)').run(subject);
-  db.prepare('insert into summaries (ROWID, summary) values (1, ?)').run(subject);
-  db.prepare('insert into messages (ROWID, sender, subject, summary, date_received, mailbox) values (1, 1, 1, 1, ?, 1)').run(Math.floor(Date.now() / 1000) + 2);
-  db.close();
-  const box = path.join(root, 'ACCOUNT-1/INBOX.mbox/0A1B/Data/Messages');
-  fs.mkdirSync(box, { recursive: true });
-  const msg = Buffer.from(`From: ${name} <${from}>\r\nSubject: ${subject}\r\nContent-Type: text/html; charset=utf-8\r\n\r\n${html}\r\n`);
-  fs.writeFileSync(path.join(box, '1.emlx'), Buffer.concat([Buffer.from(`${msg.length}\n`), msg, Buffer.from('<?xml version="1.0"?><plist version="1.0"><dict/></plist>')]));
-}
+const mailArrives = (...m: [from: string, name: string, subject: string, html: string]) => mailComes(sb.home, ...m);

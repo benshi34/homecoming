@@ -1,7 +1,8 @@
+import { quietCheck } from '../../src/shared/lists.ts';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { CATALOG } from '../../src/shared/catalog.ts';
-import { computeSources, fdaLost, gapYears, LAW_HINT, latestBackup, mirrorIsCurrent, nextUp, otherPhoneRead, phoneDevices, READ_ONLY_OK, robustFirst, summarize, totals } from '../../src/shared/status.ts';
+import { computeSources, fdaLost, gapYears, LAW_HINT, latestBackup, mirrorIsCurrent, nextUp, otherPhoneRead, phoneDevices, READ_ONLY_OK, robustFirst, summarize, totals, whyFailed } from '../../src/shared/status.ts';
 import type { Backup, JobView } from '../../src/shared/types.ts';
 import { actionIds, H, hoursAgo, input, NOW, probe, state, stats, view, views } from './helpers.ts';
 // Where it lives (its stage), and whether it needs you there.
@@ -57,20 +58,20 @@ describe('setup', () => {
     assert.deepEqual(place(no), ['todo', true]);
     assert.equal(no.status, 'Needed for 3 sources on this Mac', 'and the iPhone backup it can\'t see yet');
     assert.equal(view('fda', { probe: probe({ fda: false, backups: [backup()], sources: { imessage: 'blocked', photos: 'blocked', ai_coding: 'ok' } }) }).status, 'Needed for 2 sources on this Mac');
-    assert.deepEqual(actionIds(no), ['open-fda-settings', 'recheck']);
+    assert.deepEqual(actionIds(no), ['open-fda-settings', 'recheck', 'relaunch']);
     assert.equal(view('fda', { probe: probe({ fda: null }) }).section, 'unavailable');
     assert.equal(view('fda').section, 'done');
   });
 
-  test('Full Disk Access turned off by an update says so', () => {
+  test('Full Disk Access turned off since says so, and what to do', () => {
     const off = probe({ fda: false, sources: { imessage: 'blocked', photos: 'blocked', ai_coding: 'ok' } });
     // Seen on before (the app remembers), or Messages read before and closed now: macOS dropped it when the app was rebuilt.
     for (const inp of [{ state: state((s) => (s.fdaOnAt = hoursAgo(30))) }, { stats: stats({ imessage: { count: 12 } }) }]) {
       const v = view('fda', { probe: off, ...inp });
       assert.deepEqual(place(v), ['todo', true]);
-      assert.equal(v.status, 'Turned off after the update');
-      assert.match(v.detail!, /turn it off and on again in System Settings/);
-      assert.deepEqual(actionIds(v), ['open-fda-settings', 'recheck']);
+      assert.equal(v.status, 'Turned off');
+      assert.match(v.detail!, /Turn it on again in System Settings: if it looks on there, turn it off, then on/);
+      assert.deepEqual(actionIds(v), ['open-fda-settings', 'recheck', 'relaunch']);
       assert.ok(fdaLost(off, inp.stats ?? stats(), inp.state ?? state()));
     }
     // A first run without it, or something read without it (Claude Code's transcripts): only "needed".
@@ -81,9 +82,27 @@ describe('setup', () => {
   test('Python packages', () => {
     const v = view('python_env', { probe: probe({ python: { path: '/usr/local/bin/python3', version: '3.14', cryptography: false, pypdf: false } }) });
     assert.deepEqual(place(v), ['todo', true]);
-    assert.equal(v.status, 'Missing cryptography and pypdf');
-    assert.match(v.detail!, /\/usr\/local\/bin\/python3 -m pip install cryptography pypdf/);
+    assert.equal(v.status, 'One more step to read your iPhone');
+    assert.match(v.detail!, /^Open Terminal, paste this line[^\n]*\n\/usr\/local\/bin\/python3 -m pip install cryptography pypdf$/);
     assert.equal(view('python_env').section, 'done');
+  });
+
+  test('older Python needs an upgrade even when both packages are installed', () => {
+    for (const version of ['3.9.6', '3.13.12']) {
+      const v = view('python_env', { probe: probe({ python: { path: '/usr/local/bin/python3', version, cryptography: true, pypdf: true } }) });
+      assert.deepEqual(place(v), ['todo', true]);
+      assert.equal(v.status, `Python ${version} is too old`);
+      assert.match(v.detail!, /needs Python 3\.14\. Install it from python\.org\/downloads\/macos\//);
+      assert.match(v.detail!, /UMP_PYTHON/);
+      assert.deepEqual(actionIds(v), ['recheck']);
+    }
+  });
+
+  test('a newer Python reads everything but warns the iPhone step needs 3.14', () => {
+    const v = view('python_env', { probe: probe({ python: { path: '/opt/homebrew/bin/python3', version: '3.15.2', cryptography: true, pypdf: true } }) });
+    assert.equal(v.section, 'done', 'nothing else waits on it');
+    assert.equal(quietCheck(v), false, 'shown, for its warning');
+    assert.match(v.warnings.join(' '), /iPhone backup needs Python 3\.14/);
   });
 
   test('corpus in iCloud asks before moving anything', () => {
@@ -92,7 +111,7 @@ describe('setup', () => {
     const v = view('corpus_location', { probe: p });
     assert.deepEqual(place(v), ['todo', true]);
     const a = v.actions.find((x) => x.id === 'exclude-icloud')!;
-    assert.match(a.confirm!, /corpus\.nosync/);
+    assert.match(a.confirm!, /stops syncing to iCloud Drive[\s\S]*Nothing in it is changed or deleted/);
     assert.equal(view('corpus_location').section, 'done');
   });
 
@@ -104,6 +123,23 @@ describe('setup', () => {
     assert.equal(ok.section, 'done');
     assert.equal(ok.warnings.length, 1);
     assert.equal(view('disk_space').status, '100 GB free');
+  });
+
+  test('disk space: search not updated for want of room', () => {
+    const p = probe();
+    p.corpus.free_bytes = 30e9;  // over the usual floor, but under what the rebuild needs
+    const held = stats({ index: { count: 0, not_rebuilt: { free_bytes: 30e9, need_bytes: 42e9, at: hoursAgo(1) } } as never });
+    const done = state((s) => (s.sources.disk_space = { doneAt: hoursAgo(5) }));  // "Continue Anyway" before: this is new
+    const v = view('disk_space', { probe: p, stats: held, state: done });
+    assert.deepEqual(place(v), ['todo', false]);
+    assert.match(v.detail!, /Search isn't up to date: updating it needs about 42 GB free/);
+    // Never made yet, on a nearly full new Mac, or not since a phone was taken out: nothing that was read can be shown, so it needs you.
+    const first = view('disk_space', { probe: p, stats: { ...held, db_mtime: null } });
+    assert.deepEqual(place(first), ['todo', true]);
+    assert.equal(first.status, 'Only 30 GB free: it needs about 42 GB');
+    assert.match(first.detail!, /can't be shown or searched until there's room/);
+    p.corpus.free_bytes = 50e9;  // room again: the next read rebuilds, nothing to say
+    assert.equal(view('disk_space', { probe: p, stats: held }).section, 'done');
   });
 
   test('Claude Code retention', () => {
@@ -127,6 +163,8 @@ describe('setup', () => {
     assert.equal(view('retention_shell', { probe: shell({ shell: 'zsh', savehist: 1000000, extended: true }) }).section, 'done');
     assert.equal(view('retention_shell', { probe: shell({ shell: 'fish' }) }).section, 'unavailable');
     assert.equal(view('retention_shell', { probe: shell(undefined) }).section, 'unavailable');
+    const never = { ...shell({ shell: 'zsh', savehist: 1000, extended: false }), sources: { ...probe().sources, shell_history: 'absent' as const } };
+    assert.deepEqual([view('retention_shell', { probe: never }).section, view('retention_shell', { probe: never }).status], ['unavailable', 'No Terminal history to keep'], 'Terminal never used');
   });
 
   test('Messages retention', () => {
@@ -146,7 +184,7 @@ describe('setup', () => {
     assert.deepEqual(place(short), ['todo', false]);
     assert.equal(short.status, 'The iPhone deletes messages after 365 days');
     const unknown = view('retention_iphone_messages', { probe: with_(undefined) });
-    assert.match(unknown.detail!, /once one has been read/);
+    assert.equal(unknown.status, 'Check that the iPhone keeps messages forever');
     assert.equal(view('retention_iphone_messages', { probe: with_(undefined), state: state((s) => (s.sources.retention_iphone_messages = { doneAt: hoursAgo(1) })) }).section, 'done');
     assert.equal(view('retention_iphone_messages', { probe: with_(undefined), state: state((s) => (s.sources.iphone_backup = { skipped: 'No iPhone' })) }).section, 'unavailable');
   });
@@ -159,6 +197,7 @@ describe('setup', () => {
     assert.deepEqual(place(g), ['todo', false]);
     assert.deepEqual(actionIds(g), ['open-external', 'mark-done', 'skip'], 'with "I Don\'t Use Google"');
     assert.equal(view('retention_google', { state: state((s) => (s.sources.google_takeout = { skipped: 'I don\'t use it' })) }).section, 'unavailable');
+    assert.equal(view('retention_google', { state: state((s) => (s.sources.google_takeout = { skipped: 'Not now' })) }).section, 'todo', 'set aside isn\'t not using Google');
     assert.equal(view('retention_maps').status, 'Timeline deletes visits older than 3 months by default');
     assert.equal(view('retention_maps', { state: state((s) => (s.sources.retention_maps = { doneAt: hoursAgo(1) })) }).section, 'done');
   });
@@ -251,9 +290,24 @@ describe('Mac sources', () => {
     const err = state((s) => (s.sources.calls = { lastError: 'database is locked', lastErrorAt: hoursAgo(0.5) }));
     const failed = view('calls', { state: err, stats: stats({ calls: { count: 3, ran_at: hoursAgo(5) } }) });
     assert.deepEqual(place(failed), ['done', true], 'read before: still collected, and the failed read needs you');
-    assert.equal(failed.detail, 'database is locked');
+    assert.equal(failed.detail, 'It was in use. Try again in a minute.');
     const recovered = view('calls', { state: err, stats: stats({ calls: { count: 3, ran_at: hoursAgo(0.1) } }) });
     assert.equal(recovered.section, 'done');
+  });
+
+  test('what a reader said is never shown: why it failed, in one plain sentence', () => {
+    const TRACE = 'Traceback (most recent call last):\n  File "/x/connectors/calls.py", line 12\nKeyError: \'ZDATE\'';
+    assert.equal(whyFailed(TRACE), 'Something went wrong. Try again.');
+    assert.equal(whyFailed('OSError: [Errno 28] No space left on device'), 'Your Mac is out of space. Free some up, then try again.');
+    assert.equal(whyFailed('FileExistsError: [Errno 17] File exists: \'/Users/ada/Homecoming\''), 'Your library is on a disk that isn\'t connected. Plug it in, then try again.');
+    assert.match(whyFailed('sqlite3.OperationalError: authorization denied'), /Full Disk Access in Setup Checks/);
+    for (const id of ['calls', 'discord', 'iphone_backup']) {
+      const v = view(id, { state: state((s) => (s.sources[id] = { lastError: TRACE, lastErrorAt: hoursAgo(0.1) })), probe: probe({ backups: [backup()] }) });
+      assert.equal(v.needsYou, true, id);
+      const said = JSON.stringify(v);
+      assert.doesNotMatch(said, /Traceback|KeyError|calls\.py/, id);
+      assert.match(said, /[Tt]ry again/, `${id}: says what to do`);
+    }
   });
 
   test('running and queued jobs', () => {
@@ -262,11 +316,11 @@ describe('Mac sources', () => {
     const running = view('imessage', { jobs: [all] });
     assert.equal(running.section, 'working');
     assert.match(running.status, /^Reading… \(started/);
-    assert.equal(running.detail, undefined, 'its own log line ("[imessage] 400k records") is for the Progress log, not the page');
+    assert.equal(running.detail, undefined, 'its own line ("[imessage] 400k records") isn\'t for the page');
     assert.equal(view('photos', { jobs: [all] }).status, 'Waiting its turn');
     assert.equal(view('contacts', { jobs: [all] }).status, 'Read; the others are still being read');
     const indexing = { ...all, current: 'build_index', finished: ['contacts', 'imessage', 'photos'] };
-    assert.equal(view('photos', { jobs: [indexing] }).status, 'Read; making it searchable');
+    assert.equal(view('photos', { jobs: [indexing] }).status, 'Almost done');
     for (const id of ['contacts', 'imessage', 'photos']) assert.equal(view(id, { jobs: [all] }).section, 'working');
     assert.deepEqual(['contacts', 'imessage', 'photos'].map((id) => view(id, { jobs: [all] }).stage), ['read', 'reading', 'waiting']);
     const queued = view('photos', { jobs: [job({ state: 'queued', sourceIds: ['photos'], connectors: ['photos'] })] });
@@ -282,7 +336,7 @@ describe('Mac sources', () => {
     const years = { '2019': 5000, '2020': 30000, '2021': 900, '2022': 31000, '2023': 29000, '2024': 30000, '2025': 1000, '2026': 20000 };
     const s = stats({ imessage: { count: 1, ran_at: hoursAgo(1) }, photos: { count: 1, ran_at: hoursAgo(1) } }, { imessage: years, photos: years });
     const msg = view('imessage', { stats: s });
-    assert.deepEqual(msg.warnings, ['2021 and 2025 look thin: 900 and 1,000 records against about 30,000 in a typical year.']);
+    assert.deepEqual(msg.warnings, ['2021 and 2025 look incomplete.']);
     assert.deepEqual(view('photos', { stats: s }).warnings, []);
   });
 });
@@ -293,6 +347,12 @@ describe('iPhone backup', () => {
     assert.deepEqual(place(v), ['todo', false]);
     assert.equal(v.status, 'No backup on this Mac yet');
     assert.equal(v.steps!.length, 5);
+  });
+
+  test('its backup gone from this Mac: what was read is still collected', () => {
+    const v = view('iphone_backup', { stats: stats({ health: { count: 18, first: '2024-03-01T00:00:00Z', last: '2024-03-18T00:00:00Z', ran_at: hoursAgo(900) } }) });
+    assert.deepEqual([v.section, v.records], ['done', 18]);
+    assert.match(v.status, /^18 records, /);
   });
 
   test('backup in progress', () => {
@@ -340,6 +400,17 @@ describe('iPhone backup', () => {
     assert.deepEqual(v.parts!.map((p) => [p.name, !!p.device]), [['phone_filesapp', true], ['health', false], ['phone_whatsapp', false]]);
   });
 
+  test('what Browse All lists, and what it doesn\'t, add up to every record', () => {
+    const phone = view('iphone_backup', { probe: probe({ backups: [backup()], mirror: { backup: '00008120-TEST', backed_up: '2026-09-01 10:00:00' } }),
+      stats: { ...stats({ phone_whatsapp: { count: 50 }, phone_filesapp: { count: 900 }, health: { count: 70 }, health_samples: { count: 4000 } }), device: ['phone_filesapp'] } });
+    assert.deepEqual([phone.records, phone.listed, phone.unlisted], [5020, 120, '4,000 Health readings and 900 phone details']);
+    const health = view('apple_health', { stats: stats({ health_export: { count: 61 }, health_export_samples: { count: 90 } }) });
+    assert.deepEqual([health.records, health.listed, health.unlisted], [151, 61, '90 Health readings']);
+    assert.equal(view('apple_health', { stats: stats({ health_export: { count: 61 }, health_export_samples: { count: 1 } }) }).unlisted, '1 Health reading');
+    const chats = view('discord', { stats: stats({ discord: { count: 12 } }) });
+    assert.deepEqual([chats.records, chats.listed, chats.unlisted], [12, undefined, undefined], 'all of them');
+  });
+
   test('a newer backup than the mirror', () => {
     const s = stats({ phone_whatsapp: { count: 50 } });
     const v = view('iphone_backup', { probe: probe({ backups: [backup({ date: '2026-10-09T10:00:00+00:00' })], mirror: { backup: '00008120-TEST', backed_up: '2026-09-01 10:00:00' } }), stats: s });
@@ -362,7 +433,18 @@ describe('iPhone backup', () => {
   test('running', () => {
     const v = view('iphone_backup', { probe: probe({ backups: [backup()] }), jobs: [job({ kind: 'iphone', sourceIds: ['iphone_backup'], connectors: ['iphone'] })] });
     assert.equal(v.section, 'working');
-    assert.match(v.status, /^Decrypting and reading…/);
+    assert.match(v.status, /^Reading…/);
+    assert.ok(v.notes!.some((n) => /20 to 40 minutes/.test(n)), 'how long to allow');
+  });
+
+  test('how far a long read has come, from what the reader prints', () => {
+    const at = (lastLine: string, over = {}) => view('iphone_backup', { probe: probe({ backups: [backup()] }),
+      jobs: [job({ kind: 'iphone', sourceIds: ['iphone_backup'], connectors: ['iphone'], lastLine, ...over })] }).detail;
+    assert.equal(at(''), undefined, 'just started');
+    assert.equal(at('  45,000 files, 21.3 GB, 210s'), 'Getting your backup ready: 45,000 files so far');
+    assert.equal(at('[phone_messages] 120,000 records'), 'Reading your messages, calls and Health');
+    assert.equal(at('[ileapp] iLEAPP 2.3, 412 plugins, into /x/y'), 'Reading your apps. This part takes a while.');
+    assert.equal(at('[imports] 12 records', { current: 'build_index' }), 'Almost done');
   });
 
   test('latestBackup and mirrorIsCurrent', () => {
@@ -406,6 +488,31 @@ describe('iPhone backup', () => {
     assert.deepEqual(mixed.actions.map((a) => a.id), ['forget-phone', 'iphone-run', 'show-setup', 'skip']);
     assert.match(mixed.actions[0].confirm ?? '', /^Take out what was read from Ada's iPhone\?/);
     assert.match(mixed.actions[1].confirm ?? '', /stays in your library, mixed in with Sam's iPhone's: once it's read, it can't be taken out by itself/);
+    // After a wrong password for Sam's, Try Again still asks first (without its answer, nothing is read).
+    const wrong = view('iphone_backup', { probe: probe({ backups: all, mirror: { backup: 'ada', udid: 'U-ADA', device: "Ada's iPhone" } }),
+      stats: stats({ phone_whatsapp: { count: 120 } }), state: state((st) => {
+        st.settings.iphoneDevice = 'U-SAM';
+        st.sources.iphone_backup = { lastError: 'Wrong password: the backup\'s keys didn\'t unwrap. Nothing was written.', lastErrorAt: hoursAgo(0.01) };
+      }) });
+    assert.equal(wrong.status, 'That password didn\'t work');
+    assert.deepEqual(wrong.actions.map((a) => [a.id, a.label]), [['forget-phone', 'Take It Out'], ['iphone-run', 'Try Again'], ['skip', 'Skip']]);
+    assert.equal(wrong.actions[1].confirm, mixed.actions[1].confirm);
+    assert.deepEqual(wrong.notes, mixed.notes);
+  });
+
+  test('what was read from a phone can be taken out whatever is backed up here', () => {
+    const sam = backup({ id: 'sam', udid: 'U-SAM', device: "Sam's iPhone" });
+    const mirror = { backup: 'sam', udid: 'U-SAM', device: "Sam's iPhone", backed_up: '2026-09-01 10:00:00' };
+    const read = stats({ phone_whatsapp: { count: 120 } });
+    const mine = (over: Parameters<typeof view>[1]) => view('iphone_backup', { stats: read, ...over }).actions.find((a) => a.id === 'forget-phone');
+    assert.match(mine({ probe: probe({ backups: [sam], mirror }) })?.confirm ?? '', /^Take out what was read from Sam's iPhone\?/, 'the only one here, so the one picked');
+    assert.ok(mine({ probe: probe({ backups: [], mirror }) }), 'its backup deleted in Finder');
+    assert.ok(mine({ probe: probe({ backups: [{ ...sam, date: '2026-10-01T10:00:00+00:00' }], mirror }) }), 'a newer backup of it');
+    assert.ok(mine({ probe: probe({ backups: [], mirror }), state: state((s) => (s.sources.iphone_backup = { skipped: 'Not mine' })) }), 'skipped');
+    assert.ok(mine({ probe: probe({ backups: [], mirror }), stats: { ...stats(), copies: { imessage: { iphone: 3 } } } }), 'only its messages');
+    assert.ok(!mine({ probe: probe({ backups: [sam], mirror }), stats: stats({ imessage: { count: 9 } }) }), 'nothing of a phone\'s');
+    const job = { id: 'j', kind: 'iphone' as const, label: '', sourceIds: ['iphone_backup'], connectors: ['iphone'], state: 'running' as const, finished: [] };
+    assert.ok(!mine({ probe: probe({ backups: [sam], mirror }), jobs: [job as never] }), 'not while it\'s being read');
   });
 });
 
@@ -451,16 +558,29 @@ describe('web exports', () => {
     assert.deepEqual(place(v), ['working', true]);
     assert.equal(v.status, 'Looks ready: a notification from Mail 1 h ago');
     assert.match(v.detail!, /"Your Spotify data is ready to download"/);
-    assert.match(v.detail!, /check your email or Spotify to be sure/);
+    assert.match(v.detail!, /Check your email or Spotify to be sure/);
     assert.deepEqual(actionIds(v).slice(0, 2), ['agent-download', 'open-ready'], 'Claude downloads it, or its page');
     const stale = view('spotify', { state: asked(hoursAgo(9)) });
     assert.equal(stale.section, 'working', 'a notification from before the request means nothing');
-    assert.ok(stale.notes!.some((n) => /watches Apple Mail and this Mac's notifications.*can miss one/.test(n)), 'and it says it can miss one');
+    assert.ok(stale.notes!.some((n) => /^We'll tell you when it's ready\. Keep an eye on your email too\.$/.test(n)), 'and to check for yourself too');
     // An email from the service itself is surer: "Ready", and its link.
     const mailed = view('spotify', { state: state((s) => (s.sources.spotify = { requestedAt: hoursAgo(5),
       readySignal: { at: hoursAgo(1), via: 'Mail', sender: 'Spotify', text: 'Your Spotify data is ready to download', link: 'https://www.spotify.com/account/privacy/download' } })) });
     assert.equal(mailed.status, 'Ready: Spotify emailed you 1 h ago');
     assert.equal(mailed.actions.find((a) => a.id === 'open-ready')?.label, 'Open the Download Link');
+  });
+
+  test('one that comes again by itself (Google, every month): ready while its link lasts, then collected as before', () => {
+    const day = 24;
+    const at = (ready: number, repeats = true) => view('google_takeout', {
+      stats: stats({ gmail: { count: 5, ran_at: hoursAgo(30 * day) } }),
+      state: state((s) => (s.sources.google_takeout = { importedAt: hoursAgo(30 * day), requestedAt: hoursAgo(ready * day + 0.01), ...(repeats ? { repeatsFrom: hoursAgo(31 * day) } : {}),
+        readySignal: { at: hoursAgo(ready * day), via: 'Mail', sender: 'Google', text: 'Your Google data is ready to download' } })),
+    });
+    assert.equal(at(1).section, 'working');
+    assert.match(at(1).status, /^Ready/);
+    assert.deepEqual(place(at(8)), ['done', false], 'its link ran out: the next one comes');
+    assert.equal(at(8, false).section, 'working', 'asked for once: it waits on you still');
   });
 
   test('iPhone notifications on this Mac: why to turn them on, and whether they are', () => {
@@ -641,7 +761,7 @@ describe('web exports', () => {
     assert.equal(mine.status, 'Claude couldn\'t finish: Gmail wouldn\'t load.', 'one you asked for is');
     const stopped = view('discord', { state: on({ requestedAt: hoursAgo(30), noChecks: hoursAgo(1) }) });
     assert.ok(!actionIds(stopped).includes('agent-no-checks'));
-    assert.ok(stopped.notes!.some((n) => /you chose Stop Checking\. Look for It turns that back on/.test(n)));
+    assert.ok(stopped.notes!.some((n) => /You told Claude to stop checking\. Look for It starts it again/.test(n)));
     const off = view('discord', { state: state((s) => {
       Object.assign(s.settings, { aiOn: true, agentExports: true, agentDownloads: true, agentChecks: false });
       s.sources.discord = { requestedAt: hoursAgo(30) };
@@ -671,7 +791,7 @@ describe('web exports', () => {
     const tired = view('discord', { state: on({ requestedAt: r, looks: { since: r, n: 6 } }) });
     assert.ok(!actionIds(tired).includes('agent-no-checks'));
     assert.equal(tired.needsYou, true);
-    assert.ok(tired.notes!.some((n) => /^Claude looked for it 6 times and didn't find it, so it stopped looking by itself\. Look for It asks it again\./.test(n)));
+    assert.ok(tired.notes!.some((n) => /^Claude couldn't find it\. Look for It tries again\./.test(n)));
     assert.ok(actionIds(view('discord', { state: on({ requestedAt: r, looks: { since: hoursAgo(24 * 40), n: 6 } }) })).includes('agent-no-checks'), 'counted for an older request: not this one');
   });
 
@@ -680,10 +800,10 @@ describe('web exports', () => {
       s.settings.watchDownloads = false;
       s.sources.google_takeout = { requestedAt: hoursAgo(10) };
     });
-    assert.match(view('google_takeout', { state: st }).detail!, /download it, then add it here \(Watch Downloads is off in Settings\)/);
+    assert.match(view('google_takeout', { state: st }).detail!, /download it, then add it here\.$/);
     const tl = view('maps_timeline', { state: state((s) => (s.settings.watchDownloads = false)) });
-    assert.ok(!tl.steps!.some((x) => /picks it up from Downloads/.test(x.text)), tl.steps!.map((x) => x.text).join('\n'));
-    assert.ok(view('maps_timeline').steps!.some((x) => /picks it up from Downloads/.test(x.text)), 'on, it does');
+    assert.ok(!tl.steps!.some((x) => /pick it up from Downloads/.test(x.text)), tl.steps!.map((x) => x.text).join('\n'));
+    assert.ok(view('maps_timeline').steps!.some((x) => /pick it up from Downloads/.test(x.text)), 'on, it does');
   });
 
   test('once it\'s ready, the page stops saying what it watches for', () => {
@@ -702,11 +822,12 @@ describe('web exports', () => {
     assert.equal(waiting.section, 'working');
     assert.equal(waiting.status, 'Requested 1 h ago. Usually ready in 8 hours to 2 days.');
     assert.equal(waiting.waiting, true, 'waiting on the service: its clock shows, not a progress bar');
+    for (const h of [1, 10, 60]) assert.deepEqual(view('google_takeout', { state: at(h) }).actions.map((a) => [a.id, !!a.primary]).slice(0, 3),
+      [['add-file', true], ['open-download', false], ['agent-download', false]], 'asked for: adding what came is first, and the only blue one');
     const ready = view('google_takeout', { state: at(10) });
     assert.deepEqual(place(ready), ['working', true], 'still in progress; looking for it is yours (Claude doesn\'t check)');
     assert.equal(ready.waiting, undefined);
     assert.equal(ready.status, 'Requested 10 h ago. It should be ready.');
-    assert.equal(ready.actions[0].id, 'open-download');
     assert.ok(ready.notes!.includes('The download link stays valid for 7 days.'));
     const late = view('google_takeout', { state: at(60) });
     assert.match(late.status, /taking longer than usual/);
@@ -782,7 +903,8 @@ describe('web exports', () => {
     assert.ok(done.notes!.some((n) => n.includes('only your own messages')));
     const err = view('discord', { stats: s, state: state((x) => (x.sources.discord = { lastError: 'BadZipFile', lastErrorAt: hoursAgo(0.5) })) });
     assert.deepEqual(place(err), ['done', true], 'imported before: still collected, and the failed import needs you');
-    assert.equal(err.status, 'The import failed');
+    assert.equal(err.status, 'Couldn\'t read the download');
+    assert.equal(err.detail, 'The download is damaged. Download it again, then add it here.');
   });
 
   test('an import finishing in the same second as the request counts as done', () => {
@@ -794,18 +916,95 @@ describe('web exports', () => {
     assert.equal(view('discord', { stats: s, state: cli }).section, 'done', 'imported from the command line within the same second');
     // An error right after a run in the same second still shows: the app clears errors itself on success.
     const err = state((x) => (x.sources.discord = { lastError: 'not a Discord export', lastErrorAt: '2026-10-08T11:59:59.800Z' }));
-    assert.equal(view('discord', { stats: s, state: err }).status, 'The import failed');
+    assert.equal(view('discord', { stats: s, state: err }).status, 'Couldn\'t read the download');
     assert.equal(view('discord', { stats: stats({ discord: { count: 3, ran_at: '2026-10-08T12:00:00+00:00' } }), state: err }).section, 'done',
       'a run in a later second clears it');
+  });
+
+  test('on the Setup Assistant\'s last page, the iPhone, accounts and history settings are for later already: the page counts none of them', () => {
+    const at = (step: string) => views({ state: state((x) => (x.onboarding = { done: false, step })) });
+    for (const id of ['iphone_backup', 'spotify', 'retention_claude']) {
+      const v = at('done').find((x) => x.id === id)!;
+      if (v.section === 'todo') assert.equal(v.later, true, id);
+    }
+    assert.ok(!at('ai').find((x) => x.id === 'spotify')!.later, 'before it, as it was');
+  });
+
+  test('why Claude can\'t ask on a site is said with AI on only', () => {
+    const blocked = CATALOG.find((c) => c.agentBlocked)!;
+    const notes = (aiOn: boolean) => (view(blocked.id, { state: state((s) => (s.settings.aiOn = aiOn)) }).notes ?? []).join(' ');
+    assert.ok(notes(true).includes(blocked.agentBlocked!));
+    assert.ok(!notes(false).includes(blocked.agentBlocked!));
+  });
+
+  test('an account you didn\'t pick is one to add: not in your queue, not counted, not what\'s next; asked for, it\'s yours', () => {
+    const un = view('reddit', { state: state((x) => (x.sources.reddit = { unpicked: true })) });
+    assert.deepEqual([un.section, un.later, un.unpicked], ['todo', true, true]);
+    const all = views({ state: state((x) => { for (const c of CATALOG) if (c.group === 'web') x.sources[c.id] = { unpicked: true }; }) });
+    assert.ok(!all.find((v) => v.id === nextUp(all))?.unpicked);
+    assert.ok(!view('reddit', { state: state((x) => (x.sources.reddit = { unpicked: true, requestedAt: hoursAgo(1) })) }).later);
+  });
+
+  test('while it\'s asked for, a file with nothing in it that came after says so; one that came before doesn\'t', () => {
+    const nothing = stats({ spotify: { count: 0, ran_at: hoursAgo(0.1) } });
+    const v = view('spotify', { stats: nothing, state: state((x) => (x.sources.spotify = { requestedAt: hoursAgo(5), lastFileAt: hoursAgo(0.2), importedAt: hoursAgo(0.1) })) });
+    assert.deepEqual([...place(v), v.status], ['working', true, 'There was nothing in it']);
+    const again = view('spotify', { stats: nothing, state: state((x) => (x.sources.spotify = { requestedAt: hoursAgo(0.05), lastFileAt: hoursAgo(0.2), importedAt: hoursAgo(0.1) })) });
+    assert.match(again.status, /^Requested/);
   });
 
   test('an export that imports to nothing says so', () => {
     const st = state((x) => (x.sources.spotify = { lastFileAt: hoursAgo(0.2), importedAt: hoursAgo(0.1) }));
     const v = view('spotify', { stats: stats({ spotify: { count: 0, ran_at: hoursAgo(0.1) } }), state: st });
     assert.deepEqual(place(v), ['working', true]);
-    assert.equal(v.status, 'The export had nothing the app could read');
+    assert.equal(v.status, 'There was nothing in it');
     assert.match(v.detail!, /Extended streaming history/);
     assert.equal(view('spotify', { stats: stats({ spotify: { count: 0, ran_at: hoursAgo(0.1) } }) }).status, 'Not requested yet', 'no file added: nothing to report');
+  });
+
+  test('a damaged file in a download is named, and what can\'t be read yet is said', () => {
+    const unread = (g: object) => ({ manifest: { ...stats({ spotify: { count: 9, ran_at: hoursAgo(0.1) } }).manifest, _imports_unclaimed: [g] } });
+    const st = state((x) => (x.sources.spotify = { lastFileAt: hoursAgo(0.2), importedAt: hoursAgo(0.1) }));
+    const one = { ...stats({}), ...unread({ group: 'spotify :: ', files: 2, examples: ['a.json', 'readme.pdf'], damaged: ['a.json'], damaged_files: 1 }) } as never;
+    const v = view('spotify', { stats: one, state: st });
+    assert.equal(v.section, 'done', 'what could be read is home');
+    assert.match(v.warnings[0], /^Couldn't read a\.json\. It looks damaged/);
+    const other = { ...stats({}), ...unread({ group: 'discord :: ', files: 1, examples: ['b.json'], damaged: ['b.json'], damaged_files: 1 }) } as never;
+    assert.deepEqual(view('spotify', { stats: other, state: st }).warnings, [], 'another source\'s');
+    const cut = { ...stats({}), manifest: { _imports_unclaimed: [{ group: 'spotify :: ', files: 1, examples: ['a.json'], damaged: ['a.json'], damaged_files: 1 }] } } as never;
+    assert.deepEqual([...place(view('spotify', { stats: cut, state: st })), view('spotify', { stats: cut, state: st }).status], ['working', true, 'That download is damaged']);
+    const html = view('instagram', { stats: stats({}), state: state((x) => (x.sources.instagram = { requestedAt: hoursAgo(9), lastFileAt: hoursAgo(0.2), importedAt: hoursAgo(0.1) })) });
+    assert.deepEqual([html.status, /JSON, not HTML/.test(html.detail!)], ['There was nothing in it', true], 'not back to waiting for it');
+    const part = view('google_photos_drive', { stats: stats({}), state: state((x) => (x.sources.google_photos_drive = { requestedAt: hoursAgo(9), lastFileAt: hoursAgo(0.2), importedAt: hoursAgo(0.1) })) });
+    assert.equal(part.status, 'Part of it has arrived');
+  });
+
+  test('a download that\'s web pages, and one with files that couldn\'t be read, say so', () => {
+    const added = state((x) => (x.sources.instagram = { lastFileAt: hoursAgo(0.2), importedAt: hoursAgo(0.1) }));
+    const read = (count: number, notes: Record<string, unknown>) => view('instagram', { state: added,
+      stats: stats({ instagram: { count, ...(count ? { first: '2025-01-15T00:00:00Z', last: '2025-01-15T18:00:00Z' } : {}), ran_at: hoursAgo(0.1), notes } }) });
+    const pages = read(0, { web_pages: 4 });
+    assert.deepEqual([...place(pages), pages.status], ['working', true, 'That download is web pages']);
+    assert.match(pages.detail!, /choose JSON/);
+    const cut = read(0, { unread_files: 1 });
+    assert.deepEqual([...place(cut), cut.status, cut.actions[0].id], ['working', true, 'That download couldn\'t be read', 'add-file']);
+    assert.equal(read(0, {}).status, 'There was nothing in it');
+    assert.deepEqual(read(3, { unread_files: 1 }).warnings, ['A file couldn\'t be read, so some of it is missing. Download it again, then add it here.']);
+    assert.match(read(3, { unread_files: 2 }).warnings[0], /^2 files couldn't/);
+    assert.match(read(3, { web_pages: 4 }).warnings[0], /web pages/);
+    assert.deepEqual(read(3, {}).warnings, []);
+  });
+
+  test('messages at midnight at Greenwich are on this Mac\'s day; a history that starts at a year still says that year', () => {
+    const zone = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      const at = (first: string, last: string, years = {}) => view('instagram', { stats: stats({ instagram: { count: 3, first, last, ran_at: hoursAgo(1) } }, years) }).status;
+      assert.equal(at('2025-01-15T00:00:00Z', '2025-01-15T00:00:00.002Z'), '3 records, Jan 14, 2025');
+      assert.equal(at('1970-01-01T00:00:00Z', '2025-06-15T00:00:00Z', { instagram: { 1970: 1, 2014: 5000, 2025: 6000 } }), '3 records, 2014 to Jun 14, 2025');
+    } finally {
+      if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
+    }
   });
 
   test('requesting again after an import goes back to waiting', () => {
@@ -839,6 +1038,8 @@ describe('guided sources', () => {
     const both = view('other_mail', { probe: p, stats: s, state: state((x) => (x.sources.other_mail = { accountName: 'Work Mail' })) });
     assert.equal(both.records, 4331);
     assert.equal(both.accountName, 'Work Mail');
+    const unnamed = view('other_mail', { stats: stats({ other_mail: { count: 2, first: '2024-01-15T18:00:00Z', last: hoursAgo(1) } }), state: state((x) => (x.sources.other_mail = { lastFileAt: hoursAgo(1), importedAt: hoursAgo(1) })) });
+    assert.deepEqual([unnamed.section, unnamed.records], ['done', 2], 'a folder of messages added with no account named');
     assert.ok(actionIds(view('other_mail')).includes('open-internet-accounts'));
   });
 
@@ -935,7 +1136,7 @@ describe('ways back and plain next steps (the UX audit)', () => {
   test('changing a settings file asks first, and says what it changes', () => {
     const retention = (claude: object) => ({ ...probe().retention, claude: claude as never });
     const fix = view('retention_claude', { probe: probe({ retention: retention({ present: true, days: 7 }) }) }).actions[0];
-    assert.match(fix.confirm ?? '', /cleanupPeriodDays in ~\/\.claude\/settings\.json/);
+    assert.match(fix.confirm ?? '', /one setting in ~\/\.claude\/settings\.json, and you can change it back/);
     assert.equal(view('retention_claude', { probe: probe({ retention: retention({ present: true, days: 100000 }) }) }).status, 'Kept forever');
   });
 
@@ -968,7 +1169,7 @@ describe('ways back and plain next steps (the UX audit)', () => {
     assert.ok(bad.actions[0].primary);
     assert.ok(!actionIds(bad).includes('reimport'));
     const failed = view('discord', { state: state((s) => (s.sources.discord = { lastError: 'The importer couldn\'t read this export', lastErrorAt: hoursAgo(0.1) })) });
-    assert.equal(failed.status, 'The import failed');
+    assert.equal(failed.status, 'Couldn\'t read the download');
     assert.equal(failed.actions[0].id, 'reimport');
   });
 

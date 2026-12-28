@@ -10,6 +10,7 @@ export interface Step {
   text: string;
   detail?: string;
   app?: boolean; // about this app (drop the download here), not the service: Do It for Me isn't told it
+  everything?: boolean; // Google's: all of it, less what this Mac has no room for (guides.ts stepsFor)
 }
 
 export interface Source {
@@ -30,7 +31,8 @@ export interface Source {
   waitHours?: [number, number];
   // Days the download link stays valid once it's ready.
   expiresDays?: number;
-  fileHint?: string;
+  // Asked for once, it makes a new export by itself every so often, for this many days (its steps say to pick that).
+  repeats?: number;
   // Folder under corpus/imports/ the download goes in.
   importDir?: string;
   optional?: boolean;
@@ -64,7 +66,7 @@ export interface Source {
 }
 
 const GOOGLE_CORE = ['gmail', 'google_activity', 'google_calendar', 'google_contacts', 'chrome_synced', 'google_keep',
-  'google_chat', 'google_maps_places', 'youtube', 'google_tasks', 'google_saved'];
+  'google_chat', 'google_maps_places', 'youtube', 'google_tasks', 'google_saved', 'google_fit', 'google_play'];
 
 export const CATALOG: Source[] = [
   // ---------------------------------------------------------------- setup
@@ -77,8 +79,8 @@ export const CATALOG: Source[] = [
     blurb: '',
     steps: [
       { text: 'Open System Settings → Privacy & Security → Full Disk Access.' },
-      { text: 'Turn on Homecoming.', detail: 'If it isn\'t in the list, choose +, then pick Homecoming in Applications. macOS may ask to quit and reopen it: say yes, and the app carries on where it was.' },
-      { text: 'Come back here and choose Check Again.' },
+      { text: 'Turn on Homecoming.', detail: 'Not in the list? Drag it in from the panel below the list.' },
+      { text: 'Choose Quit & Reopen if macOS asks.', detail: 'It carries on where it was.' },
     ],
   },
   {
@@ -168,21 +170,20 @@ export const CATALOG: Source[] = [
   { id: 'reminders', name: 'Reminders', group: 'mac', connector: 'reminders', produces: ['reminders'],
     blurb: 'Apple Reminders, done and open.' },
   { id: 'calls', name: 'Phone and FaceTime calls', group: 'mac', connector: 'calls', produces: ['calls'],
-    blurb: 'Call history. The Mac keeps about 6 months, so the app reads it daily.',
-    knownGaps: ['The Mac keeps about 6 months of calls and the phone about 9. Older calls are gone unless an earlier run saved them.'] },
+    blurb: 'Call history. The Mac keeps about 6 months.',
+    knownGaps: ['The Mac keeps about 6 months of calls, and the phone about 9.'] },
   { id: 'browser_history', name: 'Browsing history', group: 'mac', connector: 'browser_history', produces: ['browser_history', 'browser_saved'],
     blurb: 'Pages visited and searches made, in every browser on this Mac. Chrome keeps only 90 days.' },
   { id: 'app_usage', name: 'Screen Time', group: 'mac', connector: 'app_usage', produces: ['app_usage'],
-    blurb: 'Which apps you used and what was playing, on every device on your Apple ID. Kept for about 4 weeks.',
-    knownGaps: ['Screen Time keeps about 4 weeks. Daily runs keep the rest.'] },
+    blurb: 'Which apps you used and what was playing, on every device on your Apple ID. Kept for about 4 weeks.' },
   { id: 'ai_coding', name: 'Coding assistants', group: 'mac', connector: 'ai_coding', produces: ['ai_coding'],
-    blurb: 'Claude Code, Codex, Cursor and VS Code chat: your prompts, the replies and the tool calls you turned down.' },
+    blurb: 'Claude Code, Codex, Cursor and VS Code chat: your prompts and the replies.' },
   { id: 'editor_history', name: 'Code editors', group: 'mac', connector: 'editor_history', produces: ['editor_history'],
     blurb: 'Which files you saved in VS Code, Cursor and similar editors, and when. Not the files themselves.' },
   { id: 'shell_history', name: 'Terminal history', group: 'mac', connector: 'shell_history', produces: ['shell_history'],
-    blurb: 'The commands you typed in Terminal. Passwords, tokens and keys in them are replaced with [redacted].' },
+    blurb: 'The commands you typed in Terminal. Passwords and keys are left out.' },
   { id: 'setup', name: 'Your setup', group: 'mac', connector: 'setup', produces: ['setup'],
-    blurb: 'How you\'ve set up this Mac: settings, configs, apps and the machines you reach. Keys and tokens are redacted.' },
+    blurb: 'How you\'ve set up this Mac: settings, configs, apps and the machines you reach. Passwords and keys are left out.' },
   { id: 'podcasts', name: 'Podcasts', group: 'mac', connector: 'podcasts', produces: ['podcasts'],
     blurb: 'The shows you follow and the episodes you played in Apple Podcasts.' },
   { id: 'books', name: 'Books', group: 'mac', connector: 'books', produces: ['books'],
@@ -195,12 +196,14 @@ export const CATALOG: Source[] = [
     blurb: 'Recordings synced to this Mac.' },
 
   { id: 'notion_local', name: 'Notion (desktop app)', group: 'mac', connector: 'notion_local', produces: ['notion'],
-    blurb: 'Pages the Notion app has cached on this Mac, with exact edit times.' },
+    blurb: 'Your pages in the Notion app on this Mac.' },
   { id: 'zotero', name: 'Zotero', group: 'mac', connector: 'zotero', produces: ['zotero'],
     blurb: 'Papers you saved in Zotero, with your notes and highlights.',
     knownGaps: ['Only what the Zotero app on this Mac has. A library kept only on zotero.org comes in once the app has synced it here.'] },
   { id: 'documents', name: 'Documents', group: 'mac', connector: 'documents', produces: ['documents'],
     blurb: 'Text from your documents and spreadsheets, on this Mac and in your cloud drives, and your Obsidian notes.' },
+  { id: 'devices', name: 'Your devices', group: 'mac', connector: 'devices', produces: ['devices'],
+    blurb: 'This Mac, the iPhones backed up to it, and your phone lines.' },
   { id: 'git_commits', name: 'Git commits', group: 'mac', connector: 'git_commits', produces: ['git_commits'],
     blurb: 'Your commits in every repository on this Mac.' },
 
@@ -213,7 +216,7 @@ export const CATALOG: Source[] = [
       { text: 'Connect your iPhone to this Mac with a cable and unlock it.' },
       { text: 'Open Finder and select the iPhone in the sidebar. Trust this computer if asked.' },
       { text: 'Choose "Back up all of the data on your iPhone to this Mac".' },
-      { text: 'Turn on "Encrypt local backup" and set a password you will remember.', detail: 'Unencrypted backups leave out call history, Health and Safari.' },
+      { text: 'Turn on "Encrypt local backup" and set a password you will remember.', detail: 'Unencrypted backups leave out call history, Health and Safari. Health can also come on its own: see Apple Health.' },
       { text: 'Click Back Up Now and keep the phone connected until it finishes.' },
     ],
   },
@@ -225,24 +228,22 @@ export const CATALOG: Source[] = [
     blurb: 'Gmail, search and YouTube history, Chrome, Calendar, Contacts, Keep, Tasks, Google Chat, Maps and your saved lists.',
     url: 'https://takeout.google.com/', downloadUrl: 'https://takeout.google.com/manage',
     exportIs: 'the one with Mail, Calendar, Chrome and the rest (not one with only Google Photos and Drive)',
-    waitHours: [8, 48], expiresDays: 7, importDir: 'takeout', fileHint: 'takeout-<date>-<n>-001.zip, often several parts',
+    waitHours: [8, 48], expiresDays: 7, importDir: 'takeout',
     steps: [
       { text: 'Sign in with your own Google account. Check the name in the top right.' },
-      { text: 'Click "Deselect all", then tick Calendar, Chrome, Contacts, Gemini, Google Chat, Keep, Mail, Maps, Maps (your places), My Activity, Saved, Tasks, and YouTube and YouTube Music.', detail: 'The counter at the top should go up with each tick. Saved holds your Maps lists (Want to go, Favorites, your own). Leave Google Photos and Drive for their own export.' },
-      { text: 'My Activity → Multiple formats → Activity records: choose JSON.' },
-      { text: 'YouTube and YouTube Music → Multiple formats → history: choose JSON. Under "All YouTube data included", untick videos.' },
-      { text: 'Next step: send download link via email, export once, .zip, 50 GB parts (one download, not several). Create export.' },
+      { text: 'Leave everything ticked, then click Next step at the bottom.', detail: 'Short of space on this Mac? Untick Google Photos and Drive.', everything: true },
+      { text: 'Pick Export every month for 1 year, and 50 GB as the file size (one download, not several). Then click Create export.' },
     ],
+    repeats: 366,
     knownGaps: ['Work and school Google accounts need their own export.'],
   },
   {
     id: 'google_photos_drive', name: 'Google Photos and Drive', group: 'web', produces: ['google_photos'],
     signIn: { domains: ['google.com'], cookies: ['SID', '__Secure-1PSID'] },
-    blurb: 'Photo times, places and people from Google Photos, and the text of your Drive files (imported as documents). Can be very large.',
+    blurb: 'Photo times, places and people from Google Photos, and the text of your Drive files. Can be very large.',
     url: 'https://takeout.google.com/', downloadUrl: 'https://takeout.google.com/manage',
     exportIs: 'the one with only Google Photos and Drive', firstPartOnly: true,
     waitHours: [24, 72], expiresDays: 7, importDir: 'takeout', optional: true,
-    fileHint: 'takeout-<date>-<n>-001.zip, 50 GB parts',
     steps: [
       { text: 'Create a separate export with only Google Photos and Drive ticked.', detail: 'This can run to hundreds of GB. Check free space first.' },
       { text: 'Choose 50 GB parts, then Create export.' },
@@ -255,7 +256,7 @@ export const CATALOG: Source[] = [
     blurb: 'Direct messages (both sides), likes, saves, follows, comments and searches.',
     url: 'https://accountscenter.instagram.com/info_and_permissions/dyi/',
     downloadUrl: 'https://accountscenter.instagram.com/info_and_permissions/dyi/',
-    waitHours: [1, 48], expiresDays: 4, importDir: 'instagram', fileHint: 'instagram-<username>-<date>-<id>.zip',
+    waitHours: [1, 48], expiresDays: 4, importDir: 'instagram',
     steps: [
       { text: 'Sign in to Instagram.' },
       { text: 'Export your information → Create export → pick your Instagram account → Export to device.' },
@@ -270,7 +271,7 @@ export const CATALOG: Source[] = [
     blurb: 'Messenger conversations (both sides), friends, posts, groups, events and searches.',
     url: 'https://accountscenter.facebook.com/info_and_permissions/dyi/',
     downloadUrl: 'https://accountscenter.facebook.com/info_and_permissions/dyi/',
-    waitHours: [1, 48], expiresDays: 4, importDir: 'facebook', fileHint: 'facebook-<username>-<date>-<id>.zip',
+    waitHours: [1, 48], expiresDays: 4, importDir: 'facebook',
     steps: [
       { text: 'Sign in to Facebook.' },
       { text: 'Export your information → Create export → pick your Facebook profile → Export to device.' },
@@ -283,7 +284,7 @@ export const CATALOG: Source[] = [
   {
     id: 'discord', name: 'Discord', group: 'web', produces: ['discord'], gapKeys: ['discord'],
     blurb: 'Every message you sent in DMs, group DMs and servers.',
-    url: 'https://discord.com/app', waitHours: [4, 720], importDir: 'discord', fileHint: 'package.zip',
+    url: 'https://discord.com/app', waitHours: [4, 720], importDir: 'discord',
     steps: [
       { text: 'Sign in. Check it is your main account, not an auto-named secondary one.' },
       { text: 'If Discord asks you to verify your email, do that first. Unverified accounts can\'t export.' },
@@ -298,7 +299,6 @@ export const CATALOG: Source[] = [
     signIn: { domains: ['linkedin.com'], cookies: ['li_at'] },
     blurb: 'Connections, positions, searches, reactions, invitations and LinkedIn\'s inferences about you.',
     url: 'https://www.linkedin.com/mypreferences/d/download-my-data', waitHours: [12, 48], importDir: 'linkedin',
-    fileHint: 'Complete_LinkedInDataExport_<date>.zip (sometimes .zip.zip)',
     steps: [
       { text: 'Sign in to LinkedIn.' },
       { text: 'Choose "Download larger data archive", then Request archive.' },
@@ -309,7 +309,7 @@ export const CATALOG: Source[] = [
     id: 'notion', name: 'Notion', group: 'web', produces: ['notion_export'],
     signIn: { domains: ['notion.so', 'notion.com'], cookies: ['token_v2'] },
     blurb: 'Every page and database in your workspace.',
-    url: 'https://app.notion.com/', waitHours: [1, 24], importDir: 'notion', fileHint: 'Export-<id>.zip',
+    url: 'https://app.notion.com/', waitHours: [1, 24], importDir: 'notion',
     steps: [
       { text: 'Sign in to Notion.' },
       { text: 'Settings → General → Export → Workspace content: Export.' },
@@ -322,7 +322,6 @@ export const CATALOG: Source[] = [
     signIn: { domains: ['chatgpt.com'], cookies: ['__Secure-next-auth.session-token*'] },
     blurb: 'Every ChatGPT conversation.',
     url: 'https://chatgpt.com/settings/data-controls', waitHours: [1, 24], expiresDays: 1, importDir: 'chatgpt',
-    fileHint: '<id>-<date>.zip with conversations.json',
     steps: [
       { text: 'Sign in to your own ChatGPT account.' },
       { text: 'Settings → Data controls → Export data → Confirm export.' },
@@ -334,7 +333,7 @@ export const CATALOG: Source[] = [
     id: 'claude_ai', name: 'Claude.ai', group: 'web', produces: ['claude_ai'],
     signIn: { domains: ['claude.ai'], cookies: ['sessionKey'] },
     blurb: 'Every Claude.ai conversation and project.',
-    url: 'https://claude.ai/settings/privacy', waitHours: [1, 24], importDir: 'claude', fileHint: 'data-<date>.zip with conversations.json',
+    url: 'https://claude.ai/settings/privacy', waitHours: [1, 24], importDir: 'claude',
     steps: [
       { text: 'Sign in with your own account. Check the name in the bottom left.' },
       { text: 'Settings → Privacy → Export data.' },
@@ -346,7 +345,7 @@ export const CATALOG: Source[] = [
     id: 'x', name: 'X (Twitter)', group: 'web', produces: ['x'],
     signIn: { domains: ['x.com', 'twitter.com'], cookies: ['auth_token'] },
     blurb: 'Your posts (deleted ones too), likes, direct messages and Grok chats.',
-    url: 'https://x.com/settings/download_your_data', waitHours: [24, 96], importDir: 'x', fileHint: 'twitter-<date>-<id>.zip',
+    url: 'https://x.com/settings/download_your_data', waitHours: [24, 96], importDir: 'x',
     steps: [
       { text: 'Sign in to X in your browser.' },
       { text: 'Settings → Your account → Download an archive of your data. Enter your password and the code X sends.' },
@@ -356,9 +355,9 @@ export const CATALOG: Source[] = [
   {
     id: 'reddit', name: 'Reddit', group: 'web', produces: ['reddit'],
     signIn: { domains: ['reddit.com'], cookies: ['reddit_session'] },
-    agentBlocked: 'The Claude in Chrome extension isn\'t allowed on reddit.com, so this one is yours to do: the steps below take a couple of minutes.',
+    agentBlocked: 'The Claude in Chrome extension isn\'t allowed on reddit.com, so this one is yours to do.',
     blurb: 'Your posts, comments, votes, saved items and messages.',
-    url: 'https://www.reddit.com/settings/data-request', waitHours: [24, 720], importDir: 'reddit', fileHint: 'export_<username>_<date>.zip',
+    url: 'https://www.reddit.com/settings/data-request', waitHours: [24, 720], importDir: 'reddit',
     steps: [
       { text: 'Sign in to Reddit.' },
       { text: 'Under "What type of request is it?", pick the privacy law for where you live.',
@@ -371,7 +370,7 @@ export const CATALOG: Source[] = [
     id: 'spotify', name: 'Spotify', group: 'web', produces: ['spotify'], confirmByEmail: true,
     signIn: { domains: ['spotify.com'], cookies: ['sp_dc'] },
     blurb: 'Everything you played, your playlists and searches, and what Spotify decided about you.',
-    url: 'https://www.spotify.com/account/privacy/', waitHours: [72, 720], importDir: 'spotify', fileHint: 'my_spotify_data.zip, one for each part',
+    url: 'https://www.spotify.com/account/privacy/', waitHours: [72, 720], importDir: 'spotify',
     steps: [
       { text: 'Sign in to Spotify.' },
       { text: 'Tick both Account data and Extended streaming history.', detail: 'Account data has your playlists, library, searches and the last year\'s plays. Extended streaming history has every play since you joined.' },
@@ -393,11 +392,11 @@ export const CATALOG: Source[] = [
   },
   {
     id: 'maps_timeline', name: 'Google Maps Timeline', group: 'guided', produces: ['location_history'], importDir: 'timeline',
-    blurb: 'Where you have been. Timeline moved onto the phone in 2024, so Takeout no longer has it.',
+    blurb: 'Where you have been, from Google Maps on your phone.',
     steps: [
       { text: 'On your phone, open Google Maps → your profile picture → Settings.' },
       { text: 'Personal content (or Location & privacy) → Export Timeline data.' },
-      { text: 'Save Timeline.json and AirDrop it to this Mac. The app picks it up from Downloads.' },
+      { text: 'Save Timeline.json and AirDrop it to this Mac. We\'ll pick it up from Downloads.' },
     ],
   },
   {
@@ -410,11 +409,20 @@ export const CATALOG: Source[] = [
     ],
   },
   {
-    id: 'iphone_vcard', name: 'iPhone contacts (vCard)', group: 'guided', produces: ['vcard_contacts'], importDir: 'iphone', optional: true,
+    id: 'iphone_vcard', name: 'iPhone contacts', group: 'guided', produces: ['vcard_contacts'], importDir: 'iphone', optional: true,
     blurb: 'Only needed without an iPhone backup: the Mac\'s contacts can be years out of date.',
     steps: [
       { text: 'On the iPhone, open Contacts → Lists → All Contacts.' },
       { text: 'Touch and hold All Contacts → Export, and AirDrop the .vcf to this Mac.' },
+    ],
+  },
+  {
+    id: 'apple_health', name: 'Apple Health', group: 'guided', produces: ['health_export', 'health_export_samples'], importDir: 'apple_health', optional: true,
+    blurb: 'Steps, sleep, heart rate and workouts, straight from the Health app. An encrypted iPhone backup already has them.',
+    steps: [
+      { text: 'On the iPhone, open Health and tap your picture in the top right.' },
+      { text: 'At the bottom, choose Export All Health Data → Export.', detail: 'Years of data can take several minutes. Keep Health open.' },
+      { text: 'AirDrop export.zip to this Mac. We\'ll pick it up from Downloads.' },
     ],
   },
   {
@@ -429,7 +437,7 @@ export const CATALOG: Source[] = [
     id: 'slack', name: 'Slack', group: 'guided', produces: ['slack'], importDir: 'slack', optional: true,
     blurb: 'Workspace messages. Only workspace admins can export.',
     steps: [
-      { text: 'Ask a workspace admin for an export (Settings & administration → Workspace settings → Import/Export data), or use slackdump.' },
+      { text: 'Ask a workspace admin for an export (Settings & administration → Workspace settings → Import/Export data).' },
       { text: 'Drop the export zip here.' },
     ],
   },
@@ -452,7 +460,7 @@ export const downloadPage = (src: Source) => (EMAIL_ONLY.has(src.id) ? undefined
 export const BY_ID: Record<string, Source> = Object.fromEntries(CATALOG.map((s) => [s.id, s]));
 // Services you set up by hand rather than request (Outlook and other mail through Mail, Maps Timeline from the phone,
 // Slack and Zoom from their own export pages): accounts like the rest, chosen with them, each with its page. The other
-// guided sources (a vCard, WhatsApp chats, Messages in iCloud) fill gaps the Mac and iPhone leave: not accounts.
+// guided sources (a vCard, Apple Health, WhatsApp chats, Messages in iCloud) fill gaps the Mac and iPhone leave: not accounts.
 export const GUIDED_ACCOUNTS = ['other_mail', 'maps_timeline', 'slack', 'zoom'];
 export const isAccount = (s: { id: string; group: string }) => s.group === 'web' || GUIDED_ACCOUNTS.includes(s.id);
 
@@ -478,7 +486,7 @@ export const serviceKey = (folder: string) => folder.toLowerCase().replace(/\W+/
 
 // Services people add that Claude in Chrome isn't allowed on (it refuses the site), by their slug in data/services.json.
 const AGENT_BLOCKED: Record<string, string> = {
-  patreon: 'The Claude in Chrome extension isn\'t allowed on patreon.com, so this one is yours to do: its steps take a couple of minutes.',
+  patreon: 'The Claude in Chrome extension isn\'t allowed on patreon.com, so this one is yours to do.',
 };
 // The sign-in cookie of some services people add, like the built-in ones' (py/signins.py reads its name and expiry).
 const SERVICE_SIGN_INS: Record<string, { domains: string[]; cookies: string[] }> = {
@@ -496,14 +504,14 @@ export function serviceSource(e: ServiceEntry): Source {
       detail: e.email ? `Draft a request writes the email to ${e.email} for you to send.` : 'Draft a request writes the email for you to send.' },
   ];
   steps.push({ text: 'When it arrives, drop it on this page or choose Add the Download….', app: true,
-    detail: `Once you've said you requested it, a download in Downloads with "${e.name}" in its name is picked up by itself.` });
+    detail: `Or leave it in Downloads: we'll pick it up from there if "${e.name}" is in its name.` });
   const key = serviceKey(e.folder);
   return {
     id: e.id, name: e.name, group: 'web', custom: e.from, slug: e.slug, domains: e.domains, steps, waitHours: SERVICE_WAIT, importDir: e.folder,
     url: e.url ?? e.site ?? (e.domains[0] ? `https://${e.domains[0]}` : undefined),
     exportPage: !!e.url, agentBlocked: AGENT_BLOCKED[e.slug], signIn: SERVICE_SIGN_INS[e.slug],
-    blurb: `Your ${e.name} account. Everything in its download is kept, whatever the format.`,
-    produces: [key, `${key}_other`, `${key}_files`], // read with a mapping (mapped_exports.py), else the catch-alls
+    blurb: `Your ${e.name} account.`,
+    produces: [key, `${key}_other`, `${key}_files`, `${key}_calendar`], // read with a mapping (mapped_exports.py), else the catch-alls
   };
 }
 
@@ -548,6 +556,7 @@ export const KIND_TO_SOURCE: Record<string, string> = {
   facebook: 'facebook', discord: 'discord', linkedin: 'linkedin', notion: 'notion', chatgpt: 'chatgpt',
   claude_ai: 'claude_ai', x: 'x', reddit: 'reddit', spotify: 'spotify', slack: 'slack', zoom: 'zoom',
   whatsapp_chats: 'whatsapp_chats', iphone_vcard: 'iphone_vcard', maps_timeline: 'maps_timeline', mailbox: 'other_mail',
+  apple_health: 'apple_health',
 };
 
 export const MAC_CONNECTORS = CATALOG.filter((s) => s.group === 'mac').map((s) => s.connector!);
@@ -568,12 +577,25 @@ export const IMPORT_PARSER_SOURCES: Record<string, string[]> = {
   slack: ['slack'],
   zoom: ['zoom'],
   notion_export: ['notion'],
+  health_export: ['apple_health'],
   other_documents: ['google_photos_drive', 'notion'],
   // Exports read with a mapping Claude wrote (connectors/mapped_exports.py): services you added. main.ts adds
   // those, and adds them to the catch-alls below, when it attributes an import's errors.
   mapped_exports: [],
+  // Tumblr's blog backup: not a service in the catalog, so it comes in as one you added (main.ts adds those).
+  tumblr: [],
   // Fitbit's series by the minute, a record a day: in Takeout, or in a Fitbit download you added (main.ts adds those).
   fitbit_days: ['google_takeout'],
+  // More of Takeout (connectors/more_exports.py).
+  google_fit: ['google_takeout'],
+  google_play: ['google_takeout'],
+  hangouts: ['google_takeout'],
+  // Files only services you added have (main.ts adds those): chess games, My Clippings.txt, a Netflix profile's list, an .opml, Strong's.
+  chess_games: [],
+  kindle_clippings: [],
+  netflix_profile: [],
+  podcast_subscriptions: [],
+  strong_workouts: [],
   // Catch-alls: structured files and media in any export that no parser above read (imports.py).
   other_data: ['google_takeout', 'discord', 'x', 'linkedin', 'instagram', 'facebook', 'notion'],
   other_files: ['google_takeout', 'discord', 'x', 'instagram', 'facebook', 'notion'],

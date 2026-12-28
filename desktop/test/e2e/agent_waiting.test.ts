@@ -3,12 +3,17 @@
 // Everything, and the source is first in In Progress (Up next) as "Waiting for you" until Claude carries on.
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
 import { BY_ID } from '../../src/shared/catalog.ts';
 import { act, claudeChecked, DESKTOP, find, launch, openSources, type Running, type Sandbox, sandbox, sandboxEnv, snap, until } from './harness.ts';
+
+// From source, the app is Electron's own; a build has the ID in its Info.plist (one made for the tests has its own).
+const BUNDLE = process.env.UMP_APP
+  ? execFileSync('plutil', ['-extract', 'CFBundleIdentifier', 'raw', path.join(process.env.UMP_APP, '../../Info.plist')], { encoding: 'utf8' }).trim() : 'com.github.Electron';
 
 const MAC_EPOCH = Date.UTC(2001, 0, 1) / 1000;
 
@@ -56,7 +61,7 @@ after(async () => {
 // macOS took this app's notification and kept it without showing it (as it does when they were never allowed).
 function keptQuietly(title: string) {
   const db = new DatabaseSync(file('notifications/db'));
-  db.prepare('insert or ignore into app values (1, ?, 0)').run('com.github.Electron');
+  db.prepare('insert or ignore into app values (1, ?, 0)').run(BUNDLE);
   const data = `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>req</key><dict><key>titl</key><string>${title}</string></dict></dict></plist>`;
   db.prepare('insert into record (app_id, data, delivered_date, presented) values (1, ?, ?, 0)').run(Buffer.from(data), Date.now() / 1000 - MAC_EPOCH);
   db.close();
@@ -69,8 +74,8 @@ test('notifications: a test, macOS keeping it without showing it, the way to its
   await row.waitFor();
   assert.match(await row.innerText(), /Send a test to make sure macOS shows them/);
   await row.locator('button[data-action=check-notifications]').click();
-  await until(p, 'the test sent', () => opened().includes('notify: Homecoming notifications are on'), 5_000);
-  keptQuietly('Homecoming notifications are on');
+  await until(p, 'the test sent', () => opened().includes('notify: A test from Homecoming'), 5_000);
+  keptQuietly('A test from Homecoming');
   await row.locator('.warn-text', { hasText: 'without showing them' }).waitFor({ timeout: 10_000 });
   assert.equal((await snap(p)).notifyCheck?.state, 'quiet');
   assert.equal(await row.locator('[data-testid=notifications-tag]').innerText(), 'Off');
@@ -79,7 +84,7 @@ test('notifications: a test, macOS keeping it without showing it, the way to its
   await p.locator('[data-testid=ai-notifications-off]').click();
   await row.waitFor();
   await row.locator('button[data-action=open-app-notifications]').click();
-  await until(p, 'its settings', () => /x-apple\.systempreferences:com\.apple\.Notifications-Settings\.extension\?id=com\.github\.Electron/.test(opened()), 5_000);
+  await until(p, 'its settings', () => opened().includes(`x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=${BUNDLE}`), 5_000);
   // Ask for All says so before Claude starts.
   await openSources(p, 'progress');
   await p.click('button[data-action=queue-ask-all]');
@@ -96,7 +101,7 @@ test('notifications: a test, macOS keeping it without showing it, the way to its
 // This app's switches in Notification settings, as usernoted keeps them: bit 25 allows them, bit 3 is banners.
 function notificationSettings(flags: number) {
   fs.writeFileSync(file('usernoted.plist'), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>apps</key><array><dict>
-    <key>bundle-id</key><string>com.github.Electron</string><key>flags</key><integer>${flags}</integer></dict></array></dict></plist>`);
+    <key>bundle-id</key><string>${BUNDLE}</string><key>flags</key><integer>${flags}</integer></dict></array></dict></plist>`);
 }
 
 test('notifications: Notification settings say they\'re on, though the test one has gone from Notification Center; and off, on coming back', async () => {

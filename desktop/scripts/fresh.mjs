@@ -12,7 +12,8 @@
 //   Your exports/  instant APFS clones of every export already in the real corpus/imports/. Moving one into
 //                  Downloads/ (or dropping it on the window) plays "the export email arrived".
 // The iPhone step reuses the last iLEAPP run instead of re-running it (--skip-ileapp): same result in minutes,
-// and the shared iLEAPP results the real corpus imports from are left alone.
+// and the shared iLEAPP results the real corpus imports from are left alone. The phone's decrypted files are copied into
+// the fresh run's own corpus, so reading another iPhone there never takes the real library's away.
 
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -33,7 +34,7 @@ const args = new Set(process.argv.slice(2));
 
 function wipe() {
   if (!SANDBOX.endsWith('Homecoming (fresh run)')) throw new Error(`refusing to delete ${SANDBOX}`);
-  // rmSync removes symlinks (corpus/raw/iphone -> the shared iPhone mirror) without following them.
+  // rmSync removes symlinks (an old fresh run's corpus/raw/iphone -> the shared iPhone mirror) without following them.
   fs.rmSync(SANDBOX, { recursive: true, force: true });
 }
 
@@ -53,9 +54,14 @@ for (const k of Object.keys(dirs)) {
   fs.mkdirSync(dirs[k], { recursive: true });
 }
 
+// Its own place for the decrypted iPhone files: without one here, iphone_backup.py links the one every library shares.
+const phone = path.join(dirs.corpus, 'raw', 'iphone');
+if (fs.lstatSync(phone, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(phone);
+fs.mkdirSync(phone, { recursive: true });
+
 // Clone the real exports once per fresh run. Clones share blocks with the originals: no extra space, and
 // whatever the fresh run does to them never reaches the real files.
-const realImports = path.join(fs.realpathSync(path.join(REPO, 'corpus')), 'imports');
+const realImports = path.join(REPO, 'corpus', 'imports'); // not there until the app has run from this folder
 if (!args.has('--no-exports') && fs.readdirSync(dirs.exports).length === 0 && fs.existsSync(realImports)) {
   let cloned = 0;
   for (const folder of fs.readdirSync(realImports).filter((n) => !n.startsWith('.'))) {
@@ -89,6 +95,7 @@ Delete it:   cd desktop && npm run fresh -- --delete
 `);
 
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('UMP_') && k !== 'CORPUS_DIR'));
+if (args.has('--set-up')) process.exit(0); // tests: everything but opening it
 Object.assign(env, {
   CORPUS_DIR: dirs.corpus, UMP_USER_DATA: dirs.state, UMP_DOWNLOADS: dirs.downloads,
   UMP_LABEL: 'Fresh run', UMP_IPHONE_ARGS: '--skip-ileapp',

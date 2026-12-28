@@ -1,18 +1,18 @@
 // Train Your Own, as the window shows it (main/train.ts does it): the rows on Your model's card in AI Settings, and the
 // page they open, which is one of three: the settings, how a run is going, or how the trained model did.
 
-import { type PointerEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { agentNeed, aiName, type AskProvider, LINKS, PROVIDER, PROVIDERS, RETENTION, retentionOk, TEACHER, yourSettings } from '../shared/ask.ts';
 import { count } from '../shared/format.ts';
-import { currentStep, dollars, enough, enoughWords, estimate, estimateNote, estimateWords, goingRun, leftWords, pauseWords, runWords, sidesOf, sizeWords, stepShare, TRAIN_DEFAULTS, TRAIN_STEPS,
-  trainedOn, TRAINED_NAME, type TrainCompare, type TrainedModel, type TrainingState, type TrainRun, type TrainScore, type TrainSettings, type TrainSide, type TrainSurvey, verdict, workedWords } from '../shared/training.ts';
+import { canPay, currentStep, dollars, enough, enoughWords, estimate, estimateWords, goingRun, leftWords, pauseWords, priceWords, runWords, sidesOf, sizeWords, stepShare, TRAIN_DEFAULTS, TRAIN_STEPS,
+  trainedOn, trainedWhen, type TrainCompare, type TrainedModel, type TrainingState, type TrainRun, type TrainScore, type TrainSettings, type TrainSide, type TrainSurvey, verdict, workedWords } from '../shared/training.ts';
 import type { Snapshot } from '../shared/types.ts';
 import { decideAi } from './ai.tsx';
 import { api } from './api.ts';
 import { AgentNeedNote, ConfirmSheet, KeyField, RetentionSheet, SignInButton } from './ask.tsx';
 import { Glyph } from './icons.tsx';
 import { LargeTitle, useScrolledPast } from './parts.tsx';
-import { animate, Button, Checkmark, Group, GroupRow, ProgressBar, Sheet, Spinner, useReadOnly } from './ui.tsx';
+import { animate, Button, Checkmark, Group, GroupRow, ProgressBar, Sheet, Spinner, useBackKeys, useReadOnly } from './ui.tsx';
 import { Picker } from './you_and_mac.tsx';
 
 const TINKER = LINKS.tinker;
@@ -35,13 +35,17 @@ export function RunsOnPicker({ snap, t, onPicked }: { snap: Snapshot; t: Trainin
   const [error, setError] = useState<string | null>(null);
   const [leaving, setLeaving] = useState<AskProvider | null>(null);
   const done = (r: { error?: string }) => setError(r.error ?? null);
+  const [wants, setWants] = useState<string | null>(null); // a model of yours picked without the key it runs on: asked for, then used
   const run = (p: AskProvider) => {
     onPicked(p);
     void api.ask({ op: 'settings', whose: 'you', patch: { provider: p } }).then(() => setError(null));
   };
   const pick = (v: string) => {
     if (v === 'own') void api.train({ op: 'own' }).then(done);
-    else if (!(v in PROVIDER)) void api.train({ op: 'use', model: v }).then(done);
+    else if (!(v in PROVIDER)) {
+      if (t.key) void api.train({ op: 'use', model: v }).then(done);
+      else setWants(v);
+    }
     else if (goingRun(t.run) && t.run!.pause?.why !== 'you') setLeaving(v as AskProvider);
     else run(v as AskProvider);
   };
@@ -50,10 +54,11 @@ export function RunsOnPicker({ snap, t, onPicked }: { snap: Snapshot; t: Trainin
       <select className="select ai-pick" value={t.using ?? (t.own ? 'own' : snap.ask.settings.provider)} onChange={(e) => pick(e.target.value)} aria-label="Your model runs on" disabled={!!locked} title={locked ?? undefined} data-testid="ai-your-model-pick">
         {PROVIDERS.map((x) => <option key={x.id} value={x.id}>{x.name} · {x.auth}{snap.ask.installed[x.harness] ? '' : ' (not on this Mac)'}</option>)}
         <hr />
-        {t.models.map((m) => <option key={m.id} value={m.id}>Mine · trained {trainedOn(m)}</option>)}
+        {t.models.map((m) => <option key={m.id} value={m.id}>Mine · trained {trainedWhen(m, t.models)}</option>)}
         {!t.using && <option value="own">Train your own · Tinker</option>}
       </select>
       {error && <div className="field-error">{error}</div>}
+      {wants && <TinkerKeySheet snap={snap} onClose={() => setWants(null)} onSaved={() => { setWants(null); void api.train({ op: 'use', model: wants }).then(done); }} />}
       {leaving && (
         <ConfirmSheet title={`Switch to ${aiName(leaving)}?`} action="Pause and Switch" kind="primary" testId="leave-own-confirm" onCancel={() => setLeaving(null)}
           onConfirm={() => { setLeaving(null); run(leaving); }}>
@@ -112,13 +117,13 @@ export function TrainRows({ snap, t, onOpen }: { snap: Snapshot; t: TrainingStat
 }
 
 // The key, tried with Tinker before it's kept: a wrong one is said here.
-export function TinkerKeySheet({ snap, onClose }: { snap: Snapshot; onClose: () => void }) {
+export function TinkerKeySheet({ snap, onClose, onSaved = onClose }: { snap: Snapshot; onClose: () => void; onSaved?: () => void }) {
   return (
     <Sheet onClose={onClose} testId="tinker-key-sheet" width={440}>
       <h2>Add your Tinker API key</h2>
       <p>Tinker is where your model is trained, by Thinking Machines. Training is paid from your account there.</p>
       <div className="train-key-field">
-        <KeyField snap={snap} kind="tinker" autoFocus check={() => api.train({ op: 'check-key' }).then((r) => (r.ok ? null : r.text))} onSaved={onClose} />
+        <KeyField snap={snap} kind="tinker" autoFocus check={() => api.train({ op: 'check-key' }).then((r) => (r.ok ? null : r.text))} onSaved={onSaved} />
       </div>
       <div className="sheet-actions"><Button onClick={onClose}>Cancel</Button></div>
     </Sheet>
@@ -149,6 +154,7 @@ export function TrainPage({ snap, toolbar, onBack }: { snap: Snapshot; toolbar?:
     if (scroll.current) scroll.current.scrollTop = 0;
   }, [view]);
   const back = () => (view === 'settings' && t.models.length ? animate(() => setAgain(false), 'back') : onBack());
+  useBackKeys(back);
   const title = view === 'settings' ? 'Train your own' : view === 'result' ? 'Your model' : run!.status === 'failed' ? 'Training stopped' : run!.status === 'paused' ? 'Training is paused' : 'Training your model';
   return (
     <div className="column grouped" data-testid="train-page" data-view={view}>
@@ -158,6 +164,9 @@ export function TrainPage({ snap, toolbar, onBack }: { snap: Snapshot; toolbar?:
       </div>
       <div className="scroll" onScroll={onPast} ref={scroll}>
         <div className="ai-page train-page">
+          {t.undeleted && view !== 'progress' && (
+            <div className="train-note" data-testid="train-undeleted"><Glyph name="warning" size={15} /><div><p>What a deleted training saved is still at Tinker. {t.key ? 'Homecoming keeps trying to delete it.' : 'It’s deleted once you add your Tinker API key.'}</p></div></div>
+          )}
           {view === 'progress' ? <Progress snap={snap} t={t} run={run!} title={title} />
             : view === 'result' ? <Result snap={snap} t={t} title={title} onAgain={() => animate(() => setAgain(true), 'forward')} />
               : <Settings snap={snap} t={t} title={title} />}
@@ -223,7 +232,6 @@ function Settings({ snap, t, title }: { snap: Snapshot; t: TrainingState; title:
   const year = new Date().getFullYear();
   const lately = year - 2;
   const years = survey.years.filter((y) => y.replies > 0).map((y) => y.year).sort((a, b) => a - b);
-  const e = estimate(s);
   const people = survey.people.filter((p) => p.practice).length;
   return (
     <>
@@ -231,9 +239,9 @@ function Settings({ snap, t, title }: { snap: Snapshot; t: TrainingState; title:
       <Needs snap={snap} t={t} onKey={() => setSheet('key')} />
 
       <Group title="Learns from">
-        <GroupRow title="Years" subtitle="One model covers every you in between." testId="train-years"
+        <GroupRow title="Years" testId="train-years"
           trailing={<Picker value={s.from === null ? '' : String(s.from)} onChange={(v) => set({ from: v ? Number(v) : null })} label="Years it learns from" testId="train-from"
-            options={[{ value: '', label: 'From the start' }, { value: String(lately), label: 'Last 3 years' }, ...years.slice(1).filter((y) => y !== lately).map((y) => ({ value: String(y), label: `From ${y}` }))]} />} />
+            options={[{ value: '', label: 'From the start' }, ...(years[0] < lately ? [{ value: String(lately), label: 'Last 3 years' }] : []), ...years.slice(1).filter((y) => y !== lately).map((y) => ({ value: String(y), label: `From ${y}` }))]} />} />
         <GroupRow title="People" testId="train-people"
           subtitle={`${people} ${people === 1 ? 'person has' : 'people have'} enough messages. ${out.size ? `${out.size} left out.` : 'Leave anyone out.'}`}
           trailing={<Button size="small" onClick={() => setSheet('people')} testAction="train-choose-people">Choose…</Button>} />
@@ -269,7 +277,7 @@ function Settings({ snap, t, title }: { snap: Snapshot; t: TrainingState; title:
 
       <div className="train-go">
         {chosen!.ok ? <>
-          <div className="train-estimate"><b data-testid="train-estimate">{estimateWords(e)}</b>{estimateNote(e) && <p>{estimateNote(e)}</p>}</div>
+          <div className="train-estimate"><b data-testid="train-estimate">{estimateWords(estimate(s))}</b></div>
           <Button kind="primary" size="large" ai disabled={!agreed || starting || !t.key || !canRun(snap) || !!locked} title={locked ?? undefined} onClick={() => void start()} testAction="train-start">{starting ? 'Starting…' : 'Train'}</Button>
         </> : (
           <div className="train-estimate" data-testid="train-chosen-too-little"><b>That leaves too little to learn from</b><p>{enoughWords(chosen!)} Go back further, or leave fewer people out.</p></div>
@@ -280,7 +288,7 @@ function Settings({ snap, t, title }: { snap: Snapshot; t: TrainingState; title:
       {sheet === 'people' && <PeopleSheet survey={survey} out={out} onChange={(leaveOut) => set({ leaveOut })} onClose={() => setSheet(null)} />}
       {sheet === 'key' && <TinkerKeySheet snap={snap} onClose={() => setSheet(null)} />}
       {sheet === 'retention' && (
-        <RetentionSheet provider={TEACHER} confirmed={false} onClose={() => setSheet(null)}
+        <RetentionSheet provider={TEACHER} sent="training" confirmed={false} onClose={() => setSheet(null)}
           onConfirm={() => void api.ask({ op: 'confirm-retention', provider: TEACHER }).then(() => { setSheet(null); void start(true); })} />
       )}
     </>
@@ -296,7 +304,7 @@ function Needs({ snap, t, onKey }: { snap: Snapshot; t: TrainingState; onKey: ()
     <>
       {snap.settings.aiOn !== true ? (
         <div className="agent-need" data-testid="train-ai-off">
-          <div className="agent-need-head"><Glyph name="warning" size={13} /><span>AI is off. Codex writes the examples, so it has to be on.</span></div>
+          <div className="agent-need-head"><Glyph name="warning" size={13} /><span>Training needs AI on.</span></div>
           <div className="agent-need-actions"><Button size="small" ai onClick={() => void decideAi(snap, true)} testAction="train-ai-on">Turn On AI</Button></div>
         </div>
       ) : need && <AgentNeedNote snap={snap} need={need} />}
@@ -319,7 +327,7 @@ function PeopleSheet({ survey, out, onChange, onClose }: { survey: TrainSurvey; 
   return (
     <Sheet onClose={onClose} testId="train-people-sheet" width={420}>
       <h2>Who it learns from</h2>
-      <p>Untick anyone to leave them out. Nothing with them is read, looked up or sent.</p>
+      <p>Untick anyone to leave them out. Nothing with them is used.</p>
       <input type="text" className="train-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search" aria-label="Search people" autoFocus data-testid="train-people-search" />
       <div className="train-people" role="group" aria-label="People">
         {shown.map((p) => (
@@ -344,41 +352,51 @@ function PeopleSheet({ survey, out, onChange, onClose }: { survey: TrainSurvey; 
 function Progress({ snap, t, run, title }: { snap: Snapshot; t: TrainingState; run: TrainRun; title: string }) {
   const locked = useReadOnly();
   const [stopping, setStopping] = useState(false);
+  const [paying, setPaying] = useState(false);
   const now = currentStep(run);
   const running = run.status === 'running';
   const lede = running ? 'You can close the window: it keeps going in the menu bar. Quitting pauses it, and it carries on when Homecoming opens again.' : undefined;
-  const so = [`${workedWords(run.worked)} so far`, run.asked > 0 && `${count(run.asked)} Codex ${run.asked === 1 ? 'message' : 'messages'}`, run.cost > 0 && `${dollars(run.cost)} at Tinker`].filter(Boolean).join(' · ');
+  const so = [`${workedWords(run.worked)} so far`, run.cost > 0 && `${dollars(run.cost)} at Tinker`].filter(Boolean).join(' · ');
   return (
     <>
       <LargeTitle title={title} lede={lede} />
       {!running && <Waiting snap={snap} t={t} run={run} />}
       <div className="group-box train-steps" data-testid="train-steps">
         {run.steps.map((s, i) => {
-          const about = TRAIN_STEPS[i];
           const on = i === now && s.status !== 'done';
           const share = stepShare(s);
           return (
             <div key={s.id} className={`train-step ${s.status === 'done' ? 'done' : on ? 'on' : ''}`} data-testid={`train-step-${s.id}`} aria-current={on ? 'step' : undefined}>
               <span className="train-mark">{s.status === 'done' ? <Checkmark size={18} /> : on && running ? <Spinner size={16} /> : <i>{i + 1}</i>}</span>
               <div className="train-step-main">
-                <div className="train-step-head"><b>{about.title}</b><span>{s.status === 'done' ? 'Done' : on ? s.note ?? (s.total ? `${count(s.done)} of ${count(s.total)}` : '') : ''}</span></div>
-                <div className="train-step-where">{about.where}</div>
+                <div className="train-step-head"><b>{TRAIN_STEPS[i].title}</b><span>{s.status === 'done' ? 'Done' : on ? s.note ?? (s.total ? `${count(s.done)} of ${count(s.total)}` : '') : ''}</span></div>
                 {on && <>
-                  <p>{about.what}</p>
                   <ProgressBar value={share ?? (running ? undefined : 0)} />
                   {running && leftWords(run.left) && <div className="train-step-left" data-testid="train-left">{leftWords(run.left)}</div>}
                 </>}
-                {s.id === 'train' && run.curve.length > 1 && <Curve curve={run.curve} />}
               </div>
             </div>
           );
         })}
       </div>
+      {canPay(run) && (
+        <div className="train-note" data-testid="train-free">
+          <Glyph name="clock" size={15} />
+          <div>Tinker’s free model can keep it waiting for hours.</div>
+          <div className="train-note-actions"><Button size="small" onClick={() => setPaying(true)} disabled={!!locked} testAction="train-pay">Use paid…</Button></div>
+        </div>
+      )}
       <div className="train-foot">
         <span data-testid="train-so-far">{so}</span>
         <Button onClick={() => setStopping(true)} disabled={!!locked} testAction="train-stop">Stop and delete…</Button>
         {running && <Button onClick={() => void api.train({ op: 'pause' })} disabled={!!locked} testAction="train-pause">Pause</Button>}
       </div>
+      {paying && canPay(run) && (
+        <ConfirmSheet title="Train on Tinker’s paid model?" action="Use paid" kind="primary" testId="train-pay-confirm" onCancel={() => setPaying(false)}
+          onConfirm={() => void api.train({ op: 'pay' }).then(() => setPaying(false))}>
+          It comes to {priceWords(estimate({ ...run.settings, speed: 'paid' }))}, from your balance there. Everything it made so far is kept.
+        </ConfirmSheet>
+      )}
       {stopping && (
         <ConfirmSheet title="Stop and delete this training?" action="Stop and delete" testId="train-stop-confirm" onCancel={() => setStopping(false)}
           onConfirm={() => void api.train({ op: 'discard' }).then(() => setStopping(false))}>
@@ -419,54 +437,16 @@ function Waiting({ snap, t, run }: { snap: Snapshot; t: TrainingState; run: Trai
       <Glyph name={why === 'you' || why === 'quit' ? 'moon' : why === 'limit' || why === 'network' ? 'clock' : 'warning'} size={15} />
       <div>
         <p className="train-why" data-testid="train-why">{say}</p>
-        {why === 'failed' && run.error && <p className="train-detail selectable">{run.error}</p>}
+        {why === 'failed' && run.error && <p>{run.error}</p>}
         {error && error !== say && <p className="field-error">{error}</p>}
       </div>
       <div className="train-note-actions">{act}</div>
       {sheet === 'key' && <TinkerKeySheet snap={snap} onClose={() => setSheet(null)} />}
       {sheet === 'retention' && RETENTION[TEACHER] && (
-        <RetentionSheet provider={TEACHER} confirmed={false} onClose={() => setSheet(null)}
+        <RetentionSheet provider={TEACHER} sent="training" confirmed={false} onClose={() => setSheet(null)}
           onConfirm={() => void api.ask({ op: 'confirm-retention', provider: TEACHER }).then(() => setSheet(null))} />
       )}
     </div>
-  );
-}
-
-// How far off its guesses at your words are, a point a training step: one line, going down as it learns.
-const W = 560, H = 132, L = 30, R = 34, T = 8, B = 18;
-export function niceTicks(lo: number, hi: number): number[] {
-  const span = Math.max(1e-6, hi - lo);
-  const step = [0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 5].find((x) => span / x <= 3) ?? 10;
-  const from = Math.floor(lo / step) * step;
-  return Array.from({ length: Math.ceil((hi - from) / step - 1e-9) + 1 }, (_, i) => Math.round((from + i * step) * 100) / 100);
-}
-function Curve({ curve }: { curve: TrainRun['curve'] }) {
-  const [at, setAt] = useState<number | null>(null);
-  const last = curve[curve.length - 1];
-  const of = Math.max(last.of, last.k, 2);
-  const losses = curve.map((c) => c.loss);
-  const ticks = niceTicks(Math.min(...losses), Math.max(...losses));
-  const [lo, hi] = [ticks[0], ticks[ticks.length - 1]];
-  const x = (k: number) => L + ((k - 1) / (of - 1)) * (W - L - R);
-  const y = (v: number) => T + (1 - (v - lo) / Math.max(1e-6, hi - lo)) * (H - T - B);
-  const move = (e: PointerEvent<SVGSVGElement>) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    const px = ((e.clientX - r.left) / r.width) * W;
-    setAt(curve.reduce((best, c, i) => (Math.abs(x(c.k) - px) < Math.abs(x(curve[best].k) - px) ? i : best), 0));
-  };
-  const c = at === null ? null : curve[Math.min(at, curve.length - 1)];
-  return (
-    <figure className="train-curve" data-testid="train-curve">
-      <figcaption><b>How far off its guesses are</b><span>{c ? `Step ${c.k} of ${of}: ${c.loss.toFixed(2)}` : 'Lower is closer to how you write'}</span></figcaption>
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`It started at ${curve[0].loss.toFixed(2)} and is at ${last.loss.toFixed(2)}, step ${last.k} of ${of}`} onPointerMove={move} onPointerLeave={() => setAt(null)}>
-        {ticks.map((v) => <g key={v}><line x1={L} x2={W - R} y1={y(v)} y2={y(v)} className="train-grid" /><text x={L - 6} y={y(v) + 3.5} textAnchor="end">{v}</text></g>)}
-        <text x={L} y={H - 3}>Step 1</text><text x={W - R} y={H - 3} textAnchor="end">{of}</text>
-        <polyline points={curve.map((p) => `${x(p.k).toFixed(1)},${y(p.loss).toFixed(1)}`).join(' ')} className="train-line" />
-        {c && <line x1={x(c.k)} x2={x(c.k)} y1={T} y2={H - B} className="train-cross" />}
-        <circle cx={x((c ?? last).k)} cy={y((c ?? last).loss)} r={4} className="train-dot" />
-        {!c && <text x={x(last.k) + 8} y={y(last.loss) + 3.5} className="train-now">{last.loss.toFixed(2)}</text>}
-      </svg>
-    </figure>
   );
 }
 
@@ -482,40 +462,42 @@ function Result({ snap, t, title, onAgain }: { snap: Snapshot; t: TrainingState;
   const [error, setError] = useState<string | null>(null);
   const m = t.models.find((x) => x.id === id) ?? t.models[t.models.length - 1];
   const using = t.using === m.id;
-  const use = (model: string | null) => void api.train({ op: 'use', model }).then((r) => setError(r.error ?? null));
-  const learned = m.examples.decisions + m.examples.practice;
+  const older = using ? null : usingModel(t); // another of yours it runs on now
+  const [wants, setWants] = useState<string | null>(null); // picked without the key it runs on: asked for, then used
+  const use = (model: string | null, keyed = t.key) => (model && !keyed ? setWants(model) : void api.train({ op: 'use', model }).then((r) => setError(r.error ?? null)));
   return (
     <>
-      <LargeTitle title={title} lede={`${TRAINED_NAME}, trained on ${trainedOn(m, true)}${learned ? ` from ${count(learned)} examples` : ''}.`} />
+      <LargeTitle title={title} lede={`Trained on ${trainedOn(m, true)}.`} />
       {t.models.length > 1 && (
         <div className="train-which"><span>Shown</span><Picker value={m.id} onChange={setId} label="Which model" testId="train-which"
-          options={[...t.models].reverse().map((x) => ({ value: x.id, label: `Trained ${trainedOn(x, true)}` }))} /></div>
+          options={[...t.models].reverse().map((x) => ({ value: x.id, label: `Trained ${trainedWhen(x, t.models, true)}` }))} /></div>
       )}
-      {m.scores && m.checked ? (
+      {m.scores && m.checked > 0 && (
         <section className="group-box train-scores" data-testid="train-scores">
           <p className="train-verdict" data-testid="train-verdict">{verdict(m.scores, m.checked)}</p>
           <Bars name="Same decision and sounds like you" of="both" s={m.scores} main />
           <Bars name="Same decision" of="call" s={m.scores} />
           <Bars name="Sounds like you" of="voice" s={m.scores} />
-          <p className="train-how">{m.checked} moments neither had seen, graded next to what you really sent.</p>
         </section>
-      ) : <div className="train-note"><Glyph name="info" size={15} /><div><p>It wasn’t checked against Codex, so there are no scores.</p></div></div>}
+      )}
 
       <div className="train-pick" role="radiogroup" aria-label="Query a Past You runs on" data-testid="train-pick">
-        <Choice on={!using} title={`${using ? 'Go back to' : 'Keep'} ${theirs(snap)}`} sub="With your library, as now" onClick={() => use(null)} disabled={!!locked} testId="keep-ai" />
-        <Choice on={using} title="Use mine" sub="For Query a Past You" onClick={() => use(m.id)} disabled={!!locked} testId="use-mine" />
+        {older && <Choice on title={`Keep the one from ${trainedWhen(older, t.models)}`} sub="Your model, as now" onClick={() => use(older.id)} disabled={!!locked} testId="keep-older" />}
+        <Choice on={!t.using} title={`${t.using ? 'Go back to' : 'Keep'} ${theirs(snap)}`} sub={t.using ? 'With your library' : 'With your library, as now'} onClick={() => use(null)} disabled={!!locked} testId="keep-ai" />
+        <Choice on={using} title={older ? 'Use this one' : 'Use mine'} sub="For Query a Past You" onClick={() => use(m.id)} disabled={!!locked} testId="use-mine" />
       </div>
-      <p className="train-pick-note">{using ? 'Query a Past You runs on your model.' : 'Nothing changes until you pick yours.'} You can switch any time in AI Settings.</p>
+      <p className="train-pick-note">{using ? 'Query a Past You runs on your model.' : older ? 'Nothing changes until you pick this one.' : 'Nothing changes until you pick yours.'} You can switch any time in AI Settings.</p>
       {error && <p className="field-error train-error" data-testid="train-error">{error}</p>}
 
       <Compare key={m.id} model={m.id} />
 
       <div className="train-foot">
-        <span>{[m.cost > 0 ? `${dollars(m.cost)} at Tinker` : m.settings.speed === 'free' ? 'Free at Tinker' : '', m.steps > 0 && `${count(m.steps)} training steps`].filter(Boolean).join(' · ')}</span>
+        <span>{m.cost > 0 ? `${dollars(m.cost)} at Tinker` : m.settings.speed === 'free' ? 'Free at Tinker' : ''}</span>
         <Button onClick={() => setDeleting(true)} disabled={!!locked} testAction="train-delete">Delete this model…</Button>
         <Button onClick={onAgain} disabled={!!locked} testAction="train-again">Train again</Button>
       </div>
       {deleting && <DeleteSheet snap={snap} m={m} using={using} onClose={() => setDeleting(false)} />}
+      {wants && <TinkerKeySheet snap={snap} onClose={() => setWants(null)} onSaved={() => { setWants(null); use(wants, true); }} />}
     </>
   );
 }
@@ -582,15 +564,13 @@ function Compare({ model }: { model: string }) {
               onPick={picked ? undefined : () => setPicks((was) => ({ ...was, [c.id]: side }))} />
           ))}
         </div>
-        <p className="train-blind" data-testid="compare-say">{picked ? `${graded(c, picked)}Your picks so far: ${times('yours')} for yours, ${times('codex')} for Codex.` : 'Which is closer to you? Pick one to see whose it is.'}</p>
+        <p className="train-blind" data-testid="compare-say">{picked ? `Your picks so far: ${times('yours')} for yours, ${times('codex')} for Codex.` : 'Which is closer to you? Pick one to see whose it is.'}</p>
       </div>
     </section>
   );
 }
 
 const SIDE: Record<TrainSide, string> = { yours: 'Yours', codex: 'Codex' };
-// What the check made of the same moment, once you've picked.
-const graded = (c: TrainCompare, picked: TrainSide) => (!c.better ? '' : c.better === 'same' ? 'The grader called it even. ' : c.better === picked ? 'The grader agreed. ' : 'The grader picked the other one. ');
 
 // onPick: whose it is isn't said yet, and the whole of it can be picked.
 function Answer({ who, text, me, mine, onPick, testId }: { who: string; text: string; me?: boolean; mine?: boolean; onPick?: () => void; testId: string }) {

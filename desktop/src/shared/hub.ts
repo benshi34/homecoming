@@ -33,6 +33,7 @@ export interface HubRow {
   slug?: string; // in the directory
   domain?: string; // the one shown
   domains?: string[]; // every one it has, for search
+  aka?: string[]; // what else it's called, or has in it ("Gmail" is Google's), for search
   sourceId?: string; // built-in or added: the source it is
   group?: string; // its kind of source, for its icon: this Mac's, the iPhone's, or a service's (the default)
   section?: SourceView['section'];
@@ -48,7 +49,12 @@ export interface HubRow {
 const parents = (d: string) => d.split('.').map((_, i, a) => a.slice(i).join('.')).filter((x) => x.includes('.'));
 
 // Adult sites: not in the lists anyone scrolls through by default.
-const ADULT = new Set(['pornhub', 'xvideos', 'onlyfans']);
+export const ADULT = new Set(['pornhub', 'xvideos', 'onlyfans']);
+
+// You use it a lot: you have its app, or go to its site often. And, for one not in the app yet, one to suggest: its
+// export steps are known too.
+export const usedALot = (f: FoundService) => f.apps.length > 0 || f.visits >= 50;
+export const strongFind = (f: FoundService) => !!f.export?.url && usedALot(f);
 
 // The address to show for a service: its own site, under its own name, .com first. Not a support subdomain, a
 // country's copy (amazon.ae) or the privacy vendor its form is hosted on (onetrust.com for Popeyes): nothing then.
@@ -93,7 +99,14 @@ export function hubRows(dir: DirectoryEntry[], views: SourceView[], services: Se
       exportKnown: !!(e.url || d?.export?.url), popular: !!d?.popular, rank: -1 });
   }
   for (const e of dir) {
-    if (added.has(e.slug) || e.domains.some((d) => parents(d).some((p) => builtInDomains.has(p)))) continue;
+    // On a site the app reads itself: that source, by this name too.
+    const on = e.domains.flatMap(parents).find((p) => builtInDomains.has(p));
+    if (on) {
+      const row = rows.find((r) => r.state === 'built-in' && r.sourceId && BY_ID[r.sourceId]?.domains?.includes(on));
+      if (row) (row.aka ??= []).push(e.name);
+      continue;
+    }
+    if (added.has(e.slug)) continue;
     const f = found.get(e.slug);
     rows.push({ key: `dir:${e.slug}`, name: e.name, category: KNOWN.has(e.category ?? '') ? e.category! : 'other', state: 'available', slug: e.slug,
       domain: siteFor(e.name, e.domains, e.site), domains: e.domains, found: f, exportKnown: !!e.export?.url, popular: !!e.popular, adult: ADULT.has(e.slug),
@@ -108,15 +121,16 @@ export function sortRows(rows: HubRow[]): HubRow[] {
 }
 
 // One of these is called exactly what was searched for (any case): it's listed, so there's nothing to add by name.
-export const namedExactly = (rows: HubRow[], q: string) => rows.some((r) => r.name.trim().toLowerCase() === q.trim().toLowerCase());
+export const namedExactly = (rows: HubRow[], q: string) => rows.some((r) => [r.name, ...(r.aka ?? [])].some((x) => x.trim().toLowerCase() === q.trim().toLowerCase()));
 
 export function searchRows(rows: HubRow[], q: string): HubRow[] {
   const n = q.trim().toLowerCase();
   if (!n) return rows;
-  const score = (r: HubRow) => {
-    const name = r.name.toLowerCase();
+  const by = (r: HubRow, called: string) => {
+    const name = called.toLowerCase();
     return name === n ? 0 : name.startsWith(n) ? 1 : name.split(/[\s/.-]+/).some((w) => w.startsWith(n)) ? 2
       : name.includes(n) || [r.domain ?? '', ...(r.domains ?? [])].some((d) => d.includes(n)) ? 3 : 9;
   };
+  const score = (r: HubRow) => Math.min(...[r.name, ...(r.aka ?? [])].map((x) => by(r, x)));
   return rows.filter((r) => score(r) < 9).sort((a, b) => score(a) - score(b) || a.rank - b.rank || a.name.localeCompare(b.name));
 }

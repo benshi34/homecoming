@@ -17,8 +17,8 @@ duplicates are merged), mine (how many of them were yours), and refs ("source:id
 included, so nothing is lost). Records are referred to by source and id, which survive the database being rebuilt;
 rowids don't.
 
-Times are this Mac's time zone (UMP_TZ to change it), or a record's own where it keeps one (photos, Health). Months
-are local months. Read-only on corpus.db; build writes only corpus/stream/.
+Times are in the zone you were in then (zones.py), or a record's own where it keeps one (photos, Health), whatever zone
+this Mac is in now. Months are local months. Read-only on corpus.db; build writes only corpus/stream/.
 """
 
 import hashlib
@@ -31,46 +31,32 @@ import zlib
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-from zoneinfo import ZoneInfo
+
+import zones
+from zones import local_zone, zone_of
 
 CORPUS = Path(os.environ.get("CORPUS_DIR") or Path(__file__).resolve().parent.parent / "corpus")
 DB = CORPUS / "corpus.db"
 OUT = CORPUS / "stream"
-VERSION = 6  # bump when events change shape or rules change, so every month is rebuilt (2: whole days on their own date;
+VERSION = 9  # bump when events change shape or rules change, so every month is rebuilt (2: whole days on their own date;
 # 3: what services showed or decided about you left out everywhere, YouTube's comments and playlists, bookmarks;
 # 4: date-only calendar events and Discord DM fallback names; 5: records from 1900 on, a clock's first second left out;
-# 6: what each month leaves out is recorded, corpus/left_out/stream.jsonl)
+# 6: what each month leaves out is recorded, corpus/left_out/stream.jsonl; 7: the same words sent twice are two messages;
+# 8: time in bed isn't sleep, who reacted, a chat with no name isn't a group; 9: in the zone you were in then)
 
 # ---------------------------------------------------------------- time
 
 
-def local_zone():
-    name = os.environ.get("UMP_TZ")
-    if not name:
-        try:  # /etc/localtime -> /var/db/timezone/zoneinfo/America/Los_Angeles
-            name = str(Path("/etc/localtime").resolve()).split("zoneinfo/", 1)[1]
-        except (IndexError, OSError):
-            name = "UTC"
-    try:
-        return ZoneInfo(name)
-    except Exception:
-        return ZoneInfo("UTC")
+TZ = local_zone()  # this Mac's, now: what day it is
+_then = None
 
 
-TZ = local_zone()
-
-
-def zone_of(tz):
-    """A record's own time zone: 'Asia/Tokyo', or Photos' 'GMT-0500'; None if it has none we can read."""
-    if not tz:
-        return None
-    m = re.fullmatch(r"GMT([+-])(\d\d):?(\d\d)", str(tz))
-    if m:
-        return timezone((1 if m.group(1) == "+" else -1) * timedelta(hours=int(m.group(2)), minutes=int(m.group(3))))
-    try:
-        return ZoneInfo(str(tz))
-    except Exception:
-        return None
+def then():
+    """The zones you were in, as the library says (connect() looks again)."""
+    global _then
+    if _then is None:
+        _then = zones.then(DB, TZ)
+    return _then
 
 
 def parse(ts, tz=None):
@@ -82,11 +68,12 @@ def parse(ts, tz=None):
         return None
     if t.tzinfo is None:
         t = t.replace(tzinfo=timezone.utc)
-    return t.astimezone(zone_of(tz) or TZ)
+    t = t.astimezone(zone_of(tz) or then().zone(t))
+    return t.replace(tzinfo=timezone(t.utcoffset()))  # by its offset, not its zone: the hour that comes twice in the fall stays in order
 
 
 def whole_day(ts, tz=None):
-    """A record of a whole day (a day's Health totals, an all-day event) as midnight of its own date, here: a date
+    """A record of a whole day (a day's Health totals, an all-day event) as midnight of its own date, there: a date
     written without a zone ("2026-09-10T00:00:00", Health's) or a floating all-day one at UTC midnight is that date;
     an instant with the record's own zone is the date it was there. Or None."""
     if not ts:
@@ -100,15 +87,24 @@ def whole_day(ts, tz=None):
         d = t.date() if zoned and tz else date.fromisoformat(s[:10])
     except ValueError:
         d = t.date()
-    return datetime(d.year, d.month, d.day, tzinfo=TZ)
+    return midnight(d)
+
+
+def midnight(d):
+    """When a day began, where you were."""
+    t = datetime(d.year, d.month, d.day, tzinfo=then().on(d))
+    return t.replace(tzinfo=timezone(t.utcoffset()))
 
 
 def month_range(month):
-    """'2026-09' -> the local month's first instant and the next month's, in UTC (for the ts index)."""
+    """'2026-09' -> the month's first midnight and the next month's, by the clock on the wall (no zone)."""
     y, m = map(int, month.split("-"))
-    lo = datetime(y, m, 1, tzinfo=TZ)
-    hi = datetime(y + (m == 12), m % 12 + 1, 1, tzinfo=TZ)
-    return lo, hi
+    return datetime(y, m, 1), datetime(y + (m == 12), m % 12 + 1, 1)
+
+
+def utc_around(lo, hi):
+    """The UTC times to look between for wall-clock times lo to hi, whatever zone each record is in: a day either side."""
+    return tuple(t.strftime("%Y-%m-%dT%H:%M:%S") for t in (lo - timedelta(days=1), hi + timedelta(days=1)))
 
 
 def iso(t):
@@ -145,11 +141,12 @@ APPS = {"imessage": "Messages", "instagram": "Instagram", "messenger": "Messenge
         "calendar": "Calendar", "google_calendar": "Google Calendar", "phone_calendarall": "Calendar",
         "facebook_activity": "Facebook", "instagram_activity": "Instagram", "reminders": "Reminders",
         "phone_reminders": "Reminders", "documents": "Files", "imported_documents": "Files", "editor_history": "Code editor",
-        "voice_memos": "Voice Memos", "phone_voicerecordings": "Voice Memos", "health": "Health", "phone_health": "Health",
+        "voice_memos": "Voice Memos", "phone_voicerecordings": "Voice Memos", "health": "Health", "health_export": "Health", "phone_health": "Health",
         "google_keep": "Keep", "google_maps_places": "Google Maps", "phone_netflix": "Netflix", "podcasts": "Podcasts",
         "whatsapp": "WhatsApp", "books": "Books", "apple_maps": "Maps",
         "shell_history": "Terminal", "browser_history": "Browser", "chrome_synced": "Chrome", "phone_safarihistory": "Safari",
-        "youtube": "YouTube", "google_tasks": "Google Tasks", "google_saved": "Google Saved",
+        "youtube": "YouTube", "google_tasks": "Google Tasks", "google_saved": "Google Saved", "google_fit": "Google Fit",
+        "google_play": "Google Play", "chess_com": "Chess.com", "whoop": "WHOOP", "ynab_you_need_a_budget": "YNAB",
         "phone_safariwebsearch": "Safari", "phone_corpusxdirectmessages": "X", "contacts": "Contacts",
         "iphone_contacts": "Contacts", "google_contacts": "Google Contacts", "vcard_contacts": "Contacts"}
 
@@ -157,7 +154,7 @@ APPS = {"imessage": "Messages", "instagram": "Instagram", "messenger": "Messenge
 def app_name(source):
     if source in APPS:
         return APPS[source]
-    base = re.sub(r"_(other|files)$", "", source or "")
+    base = re.sub(r"_(other|files|calendar)$", "", source or "")
     if base != source:
         return app_name(base)
     if source == "phone_whatsappextended":
@@ -209,7 +206,7 @@ def host_of(u):
 # ---------------------------------------------------------------- what to leave out
 
 DROP_SOURCES = {
-    "health_samples",              # every Health sample; the day totals and nights of sleep are kept
+    "health_samples", "health_export_samples",  # every Health sample; the day totals and nights of sleep are kept
     "phone_interactionccontacts",  # iOS's index of whom you messaged and called: the messages and calls themselves are kept
     "phone_recents", "phone_keyboardinputcontexts", "phone_parsecdcache", "phone_safaritabs", "phone_mmkvcarved",
     "phone_walstrings", "phone_tcc", "phone_applewifiplist", "phone_applicationstatedb",
@@ -234,7 +231,7 @@ AUTOMATED_SENDER = re.compile(r"(no-?reply|do-?not-?reply|notifications?|newslet
 
 class Rec:
     __slots__ = ("rowid", "source", "id", "kind", "t", "end", "author", "me", "thread", "thread_name", "participants",
-                 "title", "text", "url", "meta", "fields")
+                 "title", "text", "url", "meta", "fields", "day")
 
     def __init__(self, row):
         (self.rowid, self.source, self.id, self.kind, ts, ts_end, self.author, is_me, self.thread, self.thread_name,
@@ -249,7 +246,9 @@ class Rec:
         tz = self.meta.get("timezone") or self.meta.get("tz")
         if self.kind == "event" and isinstance(ts, str) and len(ts) == 10:
             self.meta["all_day"] = True
-        if self.kind == "health_day" or self.meta.get("all_day") is True:
+        # A day alone (a bank's payment, a diary's entry): 2024-04-05, or that day's midnight with no zone.
+        self.day = self.kind != "event" and isinstance(ts, str) and bool(re.fullmatch(r"\d{4}-\d\d-\d\d(T00:00:00)?", ts))
+        if self.day or self.kind == "health_day" or self.meta.get("all_day") is True:
             # A whole day is a date, not an instant: on its own day (and in its own month), wherever this Mac is.
             self.t, self.end = whole_day(ts, tz), whole_day(ts_end, tz)
         else:
@@ -260,6 +259,13 @@ class Rec:
     @property
     def ref(self):
         return f"{self.source}:{self.id}"
+
+
+def web_device(source, meta):
+    """What a page or a search was on. Google's own history doesn't say."""
+    if source == "google_activity":
+        return None
+    return "iPhone" if source in ("phone_safarihistory", "phone_safariwebsearch") or meta.get("other_device") else "Mac"
 
 
 class Item:
@@ -326,6 +332,8 @@ def classify(r, mine, ctx):
     if k in ("message", "reaction") or (s == "imessage" and k == "event"):
         who = chat_partner(r, mine)
         others = [p.strip() for p in (r.participants or "").split(",") if p.strip() and norm(p).replace(" ", "") not in mine]
+        if not (who or others or r.thread_name or m.get("group") or s == "discord"):
+            who = "someone"  # a chat with no name on it: nothing says it's a group
         group = None if who else (f"“{r.thread_name}”" if r.thread_name and r.thread_name != r.participants
                                   else f"a group with {', '.join(others[:-1]) + ' and ' + others[-1] if len(others) > 1 else (others or ['others'])[0]}")
         r.meta["_who"], r.meta["_group"] = who, group
@@ -352,7 +360,7 @@ def classify(r, mine, ctx):
                         rank=_rank(s))
         if m.get("tag") == "maps" or product == "Maps":
             return Item(r, "maps", "Maps", ("maps",), 15 * 60, same=("map", norm_url(url)), window=300, rank=_rank(s))
-        device = "iPhone" if s == "phone_safarihistory" or m.get("other_device") else "Mac"
+        device = web_device(s, m)
         return Item(r, "browsing", "Safari" if s == "phone_safarihistory" else "Browser", ("web", device), 10 * 60,
                     device=device, same=("url", norm_url(url)), window=120, rank=_rank(s))
     if s == "apple_maps" and k in ("search", "directions", "place_lookup"):  # Apple Maps: what you looked up
@@ -364,7 +372,7 @@ def classify(r, mine, ctx):
         r.meta["_q"] = q
         product = m.get("product")
         if s in ("browser_history", "chrome_synced", "phone_safariwebsearch") or (s == "google_activity" and product in ("Search", None)):
-            device = "iPhone" if s == "phone_safariwebsearch" or m.get("other_device") else "Mac"
+            device = web_device(s, m)
             return Item(r, "browsing", "Safari" if s == "phone_safariwebsearch" else "Browser", ("web", device), 10 * 60,
                         device=device, same=("q", norm(q)), window=180, rank=_rank(s))
         if product == "Maps":
@@ -425,10 +433,12 @@ def classify(r, mine, ctx):
         return Item(r, "health", "Health", ("award", r.rowid), 0)
     if s == "facebook_activity" and m.get("file") in ("emails_we_sent_you", "notifications"):
         return Item(r, "mail", "Facebook", ("mail", s, m.get("file"), r.t.date()), 10 ** 9)
-    if s == "health" and k == "health_day":
+    if s in ("health", "health_export") and k == "health_day":
         return Item(r, "health", "Health", ("health", r.rowid), 0)
-    if s == "health" and k == "sleep":
+    if s in ("health", "health_export") and k == "sleep":
         return Item(r, "sleep", "Health", ("sleep", r.rowid), 0)
+    if s == "health_export" and k == "workout":
+        return Item(r, "health", "Health", ("workout", r.rowid), 0)
     if s == "instagram_activity" and m.get("file") == "ai_conversations":
         return Item(r, "ai", "Meta AI", ("ai", "Meta AI"), 45 * 60)
     if s in ("instagram_activity", "facebook_activity", "linkedin", "x", "x_other", "reddit", "tiktok", "threads", "bluesky", "youtube"):
@@ -458,7 +468,10 @@ def _rank(source):
 
 def merge_duplicates(items):
     """Items that are the same thing (same `same`, within `window` seconds of each other) become one: the best
-    ranked copy, carrying the others as dupes."""
+    ranked copy, carrying the others as dupes. In a conversation only copies of a message from different places are (the
+    Mac's and the iPhone's, one sent as a text and as an iMessage, two exports'): "Yes" twice from one is two messages."""
+    def place(it):
+        return (it.r.source, it.r.meta.get("copy"), it.r.meta.get("service")) if it.kind == "conversation" else it
     out, buckets = [], {}
     for it in items:
         if it.same is None:
@@ -467,14 +480,16 @@ def merge_duplicates(items):
             buckets.setdefault((it.kind, it.same), []).append(it)
     for group in buckets.values():
         group.sort(key=lambda i: i.r.t)
-        cluster = [group[0]]
-        for it in group[1:]:
-            if (it.r.t - cluster[-1].r.t).total_seconds() <= it.window:
-                cluster.append(it)
+        clusters, near = [], []
+        for it in group:
+            near = [c for c in near if (it.r.t - c[-1].r.t).total_seconds() <= it.window]
+            copies = next((c for c in reversed(near) if place(it) not in map(place, c)), None)
+            if copies:
+                copies.append(it)
             else:
-                out.append(_keep(cluster))
-                cluster = [it]
-        out.append(_keep(cluster))
+                near.append([it])
+                clusters.append(near[-1])
+        out += map(_keep, clusters)
     return out
 
 
@@ -521,6 +536,8 @@ def event(run):
     except Exception:  # noqa: BLE001 - a record shaped in a way no rule expects is still an event
         e.update(title="", lines=[], people=[])
         sum_other(e, recs, run)
+    if all(r.day for r in recs):
+        day_long(e, start)
     e["people"] = [str(p) for p in e["people"] if p]
     e["lines"] = [str(x) for x in e["lines"] if x]
     e["_at"] = datetime.fromisoformat(e["start"])  # where it sorts: its start as shown (a day's totals move to midnight)
@@ -529,7 +546,7 @@ def event(run):
 
 def day_long(e, t):
     """An event about the whole day (a day's totals, a day's newsletters): shown at its start, with no end."""
-    e["start"], e["end"], e["all_day"] = iso(t.replace(hour=0, minute=0, second=0, microsecond=0)), None, True
+    e["start"], e["end"], e["all_day"] = iso(midnight(t)), None, True
 
 
 def plural(n, one, many=None):
@@ -540,22 +557,26 @@ def sum_conversation(e, recs, run):
     msgs = [r for r in recs if r.kind == "message"]
     who, group = recs[0].meta.get("_who"), recs[0].meta.get("_group")
     verb, past = ("Texted", "texted") if recs[0].source == "imessage" else ("Messaged", "messaged")
-    mine = sum(r.me for r in msgs)
-    n = plural(len(msgs), "message")
-    if group:
-        authors = sorted({r.author for r in msgs if r.author and not r.me})
-        e["title"] = (f"Chatted in {group}" if mine else f"{authors[0]} wrote in {group}" if len(authors) == 1
-                      else f"Messages in {group}")
-        e["people"] = authors
+    said = msgs or [r for r in recs if r.kind == "reaction"] or recs
+    mine = sum(r.me for r in said)
+    others = sorted({r.author for r in said if r.author and not r.me}) if group else [who]
+    one = others[0] if len(others) == 1 else None
+    if not msgs and said[0].kind != "reaction":  # only what Messages says of the chat itself: "Ada named the group"
+        e["title"] = clip(said[0].text, 100) or f"Messages in {group or f'your chat with {who}'}"
     elif not msgs:
-        e["title"] = f"Reacted in your chat with {who}"
-        e["people"] = [who]
+        e["title"] = (f"{one} reacted in {group or 'your chat'}" if one and not mine
+                      else f"{'Reacted' if mine == len(said) else 'Reactions'} in {group or f'your chat with {who}'}")
+    elif group:
+        e["title"] = f"Chatted in {group}" if mine else f"{one} wrote in {group}" if one else f"Messages in {group}"
     else:
         e["title"] = f"{verb} with {who}" if 0 < mine < len(msgs) else f"{verb} {who}" if mine else f"{who} {past} you"
-        e["people"] = [who]
-    e["title"] += f" ({n})" if len(msgs) > 1 else ""
-    for r in msgs[:5]:
-        e["lines"].append(f"{'You' if r.me else first_name(r.author or who)}: {clip(r.text, 120)}")
+    if len(said) > 1 and said[0].kind != "event":
+        e["title"] += f" ({plural(len(said), said[0].kind)})"
+    if who == "someone":  # a chat with no name on it
+        who, others, e["title"] = "Someone", [], e["title"][0].upper() + e["title"][1:]
+    e["people"] = others
+    for r in said[:5]:
+        e["lines"].append(("" if r.kind == "event" else f"{'You' if r.me else first_name(r.author or who)}: ") + clip(r.text, 120))
 
 
 def sum_call(e, recs, run):
@@ -575,7 +596,8 @@ def sum_call(e, recs, run):
 
 def sum_email(e, recs, run):
     r = recs[0]
-    to = str(r.meta.get("to") or r.participants or "").split(",")[0].strip()
+    to = r.participants or r.meta.get("to") or ""  # names, else addresses
+    to = str((to if isinstance(to, list) else str(to).split(","))[0]).strip() if to else ""
     subject = clip(r.title or "(no subject)", 90)
     if r.me:
         e["title"] = f"Emailed {re.sub(r' *<[^>]*>', '', to) or 'someone'}: “{subject}”"
@@ -748,6 +770,9 @@ def sum_health(e, recs, run):
         name = re.sub(r"(?<=[a-z])(?=[A-Z0-9])", " ", str(f["Achievement"])).replace("Percent", "%")
         e["title"] = f"Earned a Health award: {clip(name, 60)}"
         return
+    if recs[0].kind == "workout":
+        e["title"] = ", ".join([clip(recs[0].title, 40)] + [x for x in (f.get("Duration"), f.get("Distance (in KM)") and f"{f['Distance (in KM)']} km") if x])
+        return
     bits = []
     if num(m.get("steps")):
         bits.append(f"walked {int(num(m['steps'])):,} steps")
@@ -761,8 +786,9 @@ def sum_health(e, recs, run):
 
 def sum_sleep(e, recs, run):
     r = recs[0]
-    mins = num(r.meta.get("asleep_min")) or ((r.end - r.t).total_seconds() / 60 if r.end and r.end > r.t else 0)
-    e["title"] = f"Slept {duration(mins * 60)}" if mins else "Slept"
+    asleep = num(r.meta.get("asleep_min"))
+    mins = asleep or num(r.meta.get("in_bed_min")) or ((r.end - r.t).total_seconds() / 60 if r.end and r.end > r.t else 0)
+    e["title"] = ("Slept" if asleep else "In bed") + (f" {duration(mins * 60)}" if mins else "")
 
 
 SOCIAL_VERBS = {"reaction": ("Liked", "post"), "follow": ("Followed", "account"), "saved": ("Saved", "post"),
@@ -816,6 +842,13 @@ def sum_social(e, recs, run):
     e["lines"] = [clip(r.title or r.text, 100) for r in recs if (r.title or r.text)]
 
 
+def said(r):
+    """What a line says of a record: its title; for one the catch-all made (titled by its file or list), what's in it."""
+    if r.kind == "record" and r.title and (r.text or "").startswith(f"{r.title}: "):
+        return r.text
+    return r.title or r.text
+
+
 def sum_other(e, recs, run):
     k = recs[0].kind
     if k == "saved" and recs[0].meta.get("list"):
@@ -825,14 +858,14 @@ def sum_other(e, recs, run):
             else f"Bookmarked {plural(len(recs), 'page')} in {e['app']}"
         e["lines"] = [clip(r.title or r.url, 100) for r in recs if (r.title or r.url)] if len(recs) > 1 else []
         return
-    first = clip(recs[0].title or recs[0].text, 90)
+    first = clip(said(recs[0]), 90)
     if re.fullmatch(r"[\w./-]+", first or "") and not re.search(r"\d{3}", first):  # a machine word: "note-tweet", "data/x.js"
         first = re.sub(r"[_-]+", " ", Path(first).stem)
     if len(recs) == 1:
         e["title"] = f"{e['app']}: {first}" if first else f"Something in {e['app']}"
     else:
         e["title"] = f"{plural(len(recs), 'thing')} in {e['app']}"
-        e["lines"] = [clip(r.title or r.text, 100) for r in recs if (r.title or r.text)]
+        e["lines"] = [clip(said(r), 100) for r in recs if said(r)]
 
 
 SUMMARIES = {"conversation": sum_conversation, "call": sum_call, "email": sum_email, "mail": sum_mail,
@@ -846,6 +879,8 @@ SUMMARIES = {"conversation": sum_conversation, "call": sum_call, "email": sum_em
 
 
 def connect():
+    global _then
+    _then = None
     if not DB.exists():
         raise FileNotFoundError("corpus.db doesn't exist yet: read some sources first")
     con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=10)
@@ -863,23 +898,30 @@ def month(name, con=None, progress=None, left=None):
 
 
 def between(lo, hi, con=None, progress=None, left=None):
-    """Every event from one local time to another (a month; a day, for Ask), in order, with how many records were
-    read and how many left out. left(reason, detail=, rows=): told of each record left out, and why (build's record
-    of it)."""
+    """Every event from one time to another by the clock where you were (a month; a day, for Ask; no zone), in order, with
+    how many records were read and how many left out. left(reason, detail=, rows=): told of each record left out, and why
+    (build's record of it)."""
     con = con or connect()
-    # A day either side in UTC, for records in their own time zones; then only what falls in the span locally.
-    rows = con.execute(f"select {COLS} from records where ts >= ? and ts < ? order by ts",
-                       ((lo - timedelta(days=1)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),
-                        (hi + timedelta(days=1)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"))).fetchall()
+    # Sources left out whole (every Health sample: most of a library) are counted, not read.
+    dropped = f"source in ({', '.join(repr(s) for s in sorted(DROP_SOURCES))}) and ts like '%Z'"
+    left_out = 0
+    for source, kind, n in con.execute(f"select source, kind, count(*) from records where {dropped} and ts >= ? and ts < ? group by 1, 2",
+                                       (lo.isoformat(), hi.isoformat())):
+        left_out += n
+        if left:
+            left("device_bookkeeping", detail=f"{source} {kind}", rows=n)
     mine = me_names()
-    read = [Rec(row) for row in rows]
-    recs = [r for r in read if r.t and lo <= r.t < hi]
-    if left:  # a time that can't be read as one: in no month (counted in the month its first characters name)
-        for row, r in zip(rows, read):
-            if not r.t and str(row[4])[:7] == lo.strftime("%Y-%m"):
-                left("time_could_not_be_read", detail=r.source)
+    recs, unseen = [], left_out
+    # A day either side in UTC, then only what falls in the span where it happened.
+    for row in con.execute(f"select {COLS} from records where ts >= ? and ts < ? and not ({dropped}) order by ts",
+                           utc_around(lo, hi)):
+        r = Rec(row)
+        if r.t and lo <= r.t.replace(tzinfo=None) < hi:
+            recs.append(r)
+        elif left and not r.t and str(row[4])[:7] == lo.strftime("%Y-%m"):
+            left("time_could_not_be_read", detail=r.source)  # in no month (counted in the month its first characters name)
     ctx = {"screen_time_iphone": any(r.source == "app_usage" and "iphone" in str(r.meta.get("device") or "").lower() for r in recs)}
-    items, left_out = [], 0
+    items = []
     for i, r in enumerate(recs):
         if progress and i % 2000 == 0:
             progress(i, len(recs))
@@ -902,20 +944,37 @@ def between(lo, hi, con=None, progress=None, left=None):
     events = [e for e in events if not glance(e)]
     # In the order things happened, whatever zone each is written in (photos keep their own).
     events.sort(key=lambda e: (e.pop("_at"), e["kind"]))
-    return {"records": len(recs), "left_out": left_out, "events": events}
+    return {"records": len(recs) + unseen, "left_out": left_out, "events": events}
 
 
 def this_month():
     return datetime.now(TZ).strftime("%Y-%m")
 
 
+def utc_months(con):
+    """{UTC month: (how many records, whether any is far enough from its edges to be in the same month here)}."""
+    return {m: (n, sure) for m, n, sure in con.execute(
+        f"select substr(ts, 1, 7), count(*), max(substr(ts, 9, 2) between '02' and '27') from records where {REAL_DATE} group by 1")
+        if A_MONTH.fullmatch(m or "")}
+
+
+def around(m):
+    """A month and the ones either side of it: '2025-01' -> 2024-12, 2025-01, 2025-02."""
+    n = int(m[:4]) * 12 + int(m[5:]) - 1
+    return [f"{k // 12:04d}-{k % 12 + 1:02d}" for k in (n - 1, n, n + 1)]
+
+
 def months(con=None):
     """Months with records, newest first, up to this one (a record dated later is a bad date, or a plan), and how
     many records each has (by UTC month, a close guide)."""
     con = con or connect()
-    rows = con.execute(f"select substr(ts, 1, 7), count(*) from records where {REAL_DATE} group by 1 order by 1 desc").fetchall()
-    now = this_month()
-    return [{"month": m, "records": n} for m, n in rows if A_MONTH.fullmatch(m or "") and m <= now]
+    have, now = utc_months(con), this_month()
+    out = []
+    for m in sorted({x for h in have for x in around(h) if x <= now}, reverse=True):
+        n, sure = have.get(m, (0, 0))
+        if sure or month(m, con)["events"]:  # only records at a month's edge, or none: they may be in the month beside it, here
+            out.append({"month": m, "records": n})
+    return out
 
 
 # A record's time is one a month can be made of: from 1900 to 2100, and not the first second of a clock (1900, 1970,
@@ -947,15 +1006,15 @@ def record_hash(*fields):
 
 def signature(con, name):
     """What a month's events are made of: every record's fields an event uses (who wrote it and whether it's yours,
-    when, its title and thread, its meta), its text by length, and who you are. A relabel (an address added to who you
-    are, a sender put right) changes no count, but it's a new month all the same."""
-    lo, hi = month_range(name)
-    a, b = ((x - timedelta(days=1)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S") for x in (lo, hi + timedelta(days=2)))
+    when, its title, text and thread, its meta), who you are, and the zones you were in. A relabel (an address added to
+    who you are, a sender put right) changes no count, but it's a new month all the same."""
+    a, b = utc_around(*month_range(name))
+    there = then().stamp(*(datetime.fromisoformat(x).replace(tzinfo=timezone.utc) for x in (a, b)))
     con.create_function("record_hash", -1, record_hash, deterministic=True)
-    row = con.execute("select count(*), total(length(coalesce(text, ''))), sum(record_hash(source, id, kind, ts, ts_end, author, "
-                      "is_me, thread, thread_name, participants, title, url, meta)) from records where ts >= ? and ts < ?",
+    row = con.execute("select count(*), sum(record_hash(source, id, kind, ts, ts_end, author, is_me, thread, thread_name, "
+                      "participants, title, text, url, meta)) from records where ts >= ? and ts < ?",
                       (a, b)).fetchone()
-    return hashlib.sha1(json.dumps([VERSION, str(TZ), row, sorted(me_names())]).encode()).hexdigest()[:16]
+    return hashlib.sha1(json.dumps([VERSION, there, row, sorted(me_names())]).encode()).hexdigest()[:16]
 
 
 def build(everything=False, log=print):
@@ -964,7 +1023,7 @@ def build(everything=False, log=print):
     import common  # here, not at the top: reading a month (Explore, Ask) needs none of it
     if common.CORPUS != CORPUS:  # (this module pointed at another library than common's: nothing is recorded)
         return _build(everything, log, None)
-    with common.LeftOut("stream") as left:
+    with common.library_lock(), common.LeftOut("stream") as left:
         return _build(everything, log, left)
 
 
@@ -976,16 +1035,9 @@ def _build(everything, log, left):
         index = json.loads(index_file.read_text())
     except (OSError, ValueError):
         index = {}
-    have = {m["month"] for m in months(con)}
     # A UTC month can hold the first hours of the next local month (or the last of the one before).
-    local = set()
-    for m in have:
-        y, mm = map(int, m.split("-"))
-        for d in (-1, 0, 1):
-            yy, m2 = y + (mm + d - 1) // 12, (mm + d - 1) % 12 + 1
-            local.add(f"{yy:04d}-{m2:02d}")
+    local = {x for m in utc_months(con) for x in around(m) if x <= this_month()}
     built = 0
-    local = {m for m in local if m <= this_month()}
     for name in sorted(local):
         sig = signature(con, name)
         if not everything and index.get(name, {}).get("signature") == sig and (OUT / f"{name}.jsonl").exists():

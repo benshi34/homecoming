@@ -4,12 +4,13 @@ Keeps the user's prompts, the assistant's visible replies, and tool calls the us
 (with their stated reason), which are direct preference signals. Thinking blocks and tool
 I/O are dropped."""
 
+import fnmatch
 import json
 import os
 import sqlite3
 from pathlib import Path
 
-from common import HOME, LIB, Writer, from_unix, left_out, snapshot_sqlite
+from common import CORPUS, HOME, LIB, Writer, from_unix, left_out, snapshot_sqlite
 
 AVENUE = ("Local JSONL. Claude Code: ~/.claude/projects/<cwd-slug>/<session>.jsonl (CLI and the desktop "
           "app's Code tab share this). Codex: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl, thread names in "
@@ -28,28 +29,66 @@ NOISE_PREFIXES = ("<command-", "<local-command", "<task-notification", "<system-
                   "<permissions instructions", "<turn_aborted")
 
 
-def _lines(f):
-    """The records of a JSONL transcript: a line not (yet) whole, as the last one of a session being written, or one that
-    isn't a record, is passed over."""
+def _folder(path):
+    """A folder as one spelling: ~ expanded, macOS's /private/var and /private/tmp read as /var and /tmp."""
+    path = os.path.normpath(os.path.expanduser(str(path))) if path else ""
+    for alias in ("/private/var", "/private/tmp"):
+        if path == alias or path.startswith(alias + "/"):
+            return path[len("/private"):]
+    return path
+
+
+def leave_out():
+    """Folders whose sessions aren't read, from $CORPUS_DIR/ai_coding.json: {"leave_out": ["~/dev/scratch-*", ...]}.
+    Each is a folder or a glob (fnmatch), and a session run there or anywhere under it is left out. For sessions
+    that aren't yours to keep, such as eval runs and scripted agents' throwaway folders. A file that's there but can't be
+    used stops the read: going on would take in what it was written to keep out."""
+    f = CORPUS / "ai_coding.json"
     try:
-        text = f.read_text(encoding="utf-8", errors="replace")
+        conf = json.loads(f.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"[ai_coding] {f} couldn't be read ({e}), so no coding sessions were read. Fix it, or delete it "
+                         "to read every folder's.")
+    pats = conf.get("leave_out", []) if isinstance(conf, dict) else None
+    if not isinstance(pats, list) or not all(isinstance(p, str) for p in pats):
+        raise SystemExit(f'[ai_coding] {f} should say {{"leave_out": ["~/a/folder", ...]}}, so no coding sessions were read. '
+                         "Fix it, or delete it to read every folder's.")
+    return [_folder(p) for p in pats if p.strip()]
+
+
+LEAVE_OUT = []  # this run's folders (main), and the sessions that worked in one of them at some point
+LEFT_OUT_SESSIONS = set()
+
+
+def in_left_out_folder(cwd):
+    cwd = _folder(cwd)
+    return bool(cwd) and any(fnmatch.fnmatchcase(cwd, p) or fnmatch.fnmatchcase(cwd, p.rstrip("/") + "/*")
+                             for p in LEAVE_OUT)
+
+
+def _records(f):
+    """The records of a JSONL transcript, one line at a time, never the whole file in memory (one can be most of a GB,
+    nearly all of it tool output). A line not (yet) whole, as the last one of a session being written, or one that isn't
+    a record, is passed over."""
+    try:
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    left_out("line_not_whole", f, tally=True, chars=len(line.rstrip("\n")))
+                    continue
+                if isinstance(r, dict):
+                    yield r
+                else:
+                    left_out("line_not_a_record", f, tally=True, chars=len(line.rstrip("\n")))
     except OSError as e:
         if not isinstance(e, FileNotFoundError):
             left_out("could_not_be_read", f, detail=type(e).__name__)
-        return []
-    out = []
-    for line in text.splitlines():
-        if line.strip():
-            try:
-                r = json.loads(line)
-            except ValueError:
-                left_out("line_not_whole", f, tally=True, chars=len(line))
-                continue
-            if isinstance(r, dict):
-                out.append(r)
-            else:
-                left_out("line_not_a_record", f, tally=True, chars=len(line))
-    return out
 
 
 def _text(content):
@@ -68,7 +107,7 @@ def _not_words(content, what):
     for b in content if isinstance(content, list) else []:
         kind = b.get("type") if isinstance(b, dict) else None
         if kind not in ("text", "input_text", "output_text"):
-            lost = len(b.get("thinking") or "") if kind == "thinking" else 0
+            lost = b.get("chars", len(b.get("thinking") or "")) if kind == "thinking" else 0  # chars: _slim's count
             left_out(NOT_WORDS.get(kind, "part_not_kept"), what, cut=True, tally=True, chars=lost,
                      detail=None if kind in NOT_WORDS else str(kind))
 
@@ -78,6 +117,32 @@ def _noise(text):
     return next((x for x in NOISE_PREFIXES if text.lstrip().startswith(x)), None)
 
 
+def _slim(r):
+    """A Claude Code record with only what claude_code() reads: a message's text, its tool calls' names, the calls you
+    rejected, and what kind each other part was (so it's still recorded as left out). Anything else, just its type."""
+    if r.get("type") not in ("user", "assistant") or r.get("isMeta") or r.get("isSidechain"):
+        return {k: r.get(k) for k in ("type", "isMeta", "isSidechain")}
+    msg = r.get("message") or {}
+    content = msg.get("content")
+    if isinstance(content, list):
+        keep = []
+        for b in content:
+            kind = b.get("type") if isinstance(b, dict) else None
+            if kind in ("text", "input_text", "output_text"):
+                keep.append({"type": kind, "text": b.get("text", "")})
+            elif kind == "tool_use":
+                keep.append({"type": kind, "id": b.get("id"), "name": b.get("name")})
+            elif kind == "tool_result" and REJECTED in json.dumps(b.get("content")):
+                keep.append(b)
+            elif kind == "thinking":
+                keep.append({"type": kind, "chars": len(b.get("thinking") or "")})
+            else:
+                keep.append({"type": kind})
+        content = keep
+    return {**{k: r.get(k) for k in ("type", "uuid", "sessionId", "timestamp", "cwd", "gitBranch")},
+            "message": {"model": msg.get("model"), "content": content}}
+
+
 def claude_code(w):
     for f in sorted((HOME / ".claude/projects").glob("*/*.jsonl")):
         # Do It for Me's own sessions (Homecoming's agent, run in a homecoming-agent-* folder): the app's prompts, not yours.
@@ -85,8 +150,22 @@ def claude_code(w):
             w.notes["homecoming_agent_sessions"] = w.notes.get("homecoming_agent_sessions", 0) + 1
             w.left_out("the_apps_own_agent_session", f)
             continue
-        lines = _lines(f)
-        title = next((r.get("customTitle") or r.get("title") for r in reversed(lines) if r.get("type") == "custom-title"), None)
+        # Read a line at a time and keep only what's used: a transcript can be several GB, nearly all of it tool
+        # output, and holding one whole took tens of GB.
+        lines, titled, folders, sid = [], None, set(), None
+        for r in _records(f):
+            sid = sid or r.get("sessionId")
+            if r.get("cwd"):
+                folders.add(str(r["cwd"]))
+            if r.get("type") == "custom-title":
+                titled = r
+            lines.append(_slim(r))
+        # A session that worked in a left-out folder at any point is left out whole: what it said elsewhere is about it too.
+        if any(map(in_left_out_folder, folders)):
+            LEFT_OUT_SESSIONS.add(sid or f.stem)
+            w.left_out("in_a_folder_you_left_out", f)
+            continue
+        title = (titled.get("customTitle") or titled.get("title")) if titled else None
         tool_names = {}
         where = f.parent.name  # the project's folder: one line a rule for each, not one a message
         for r in lines:
@@ -134,16 +213,31 @@ def claude_code(w):
                 w.add(id=r["uuid"], kind="ai_turn", author="me", is_me=True, text=text, **base)
 
 
-def _codex_file(f):
-    """A rollout file: its session (the first session_meta: a fork's file has its parent's after it), the session it
-    was forked from, when it started, where it ran, and its messages in order, as (role, text, timestamp)."""
-    sid = cwd = forked = start = None
+def _codex_head(f):
+    """A rollout file's session (the first session_meta: a fork's file has its parent's after it), where it ran, the
+    session it was forked from, and when it started. Read only as far as that line, not the whole file; what can't be
+    read is recorded when its messages are (_codex_msgs)."""
+    try:
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(r, dict) and r.get("type") == "session_meta":
+                    p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
+                    return p.get("id") or f.stem, p.get("cwd"), p.get("forked_from_id"), r.get("timestamp")
+    except OSError:
+        pass
+    return f.stem, None, None, None
+
+
+def _codex_msgs(f):
+    """A rollout file's messages in order, as (role, text, timestamp)."""
     msgs = []
-    for r in _lines(f):
+    for r in _records(f):
         p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
-        if r.get("type") == "session_meta":
-            if sid is None:
-                sid, cwd, forked, start = p.get("id"), p.get("cwd"), p.get("forked_from_id"), r.get("timestamp")
+        if r.get("type") == "session_meta":  # read by _codex_head
             continue
         if r.get("type") != "response_item" or p.get("type") != "message" or p.get("role") not in ("user", "assistant"):
             # the tool's bookkeeping, its reasoning, its tool calls and their output, the instructions it was given
@@ -156,7 +250,7 @@ def _codex_file(f):
             left_out("written_by_the_tool_not_you", "codex sessions", detail=_noise(text), tally=True, chars=len(text))
         if text.strip() and not text.lstrip().startswith(NOISE_PREFIXES):
             msgs.append((p["role"], text, r.get("timestamp")))
-    return sid or f.stem, cwd, forked, start, msgs
+    return msgs
 
 
 def _copied(msgs, earlier, until=None):
@@ -177,34 +271,60 @@ def codex(w):
     names = {}
     root = Path(os.environ["CODEX_HOME"]) if os.environ.get("CODEX_HOME") else HOME / ".codex"
     idx = root / "session_index.jsonl"
-    for d in _lines(idx):
+    for d in _records(idx):
         if d.get("id"):
             names[d["id"]] = d.get("thread_name")
     # Archived threads move to archived_sessions (flat, same files): read with the rest. CODEX_HOME moves it all.
     found = [*(root / "sessions").rglob("rollout-*.jsonl"), *(root / "archived_sessions").glob("rollout-*.jsonl")]
-    files = [(f, *_codex_file(f)) for f in sorted(found, key=lambda f: f.name)]
+    files = [(f, *_codex_head(f)) for f in sorted(found, key=lambda f: f.name)]
+    # A resumed session can have several files with different working folders. Decide for the whole session first.
+    LEFT_OUT_SESSIONS.update(sid for _, sid, cwd, *_ in files if in_left_out_folder(cwd))
     # A forked session's file starts with a copy of its parent's conversation, read already from the parent's own
     # file: those are skipped, and its own messages are numbered from 1. Parents are read first. A session in more
     # than one file (resumed) goes on from what's been read. The n-th message of a session is codex:<session>:<n>.
+    # A file's messages are read when its turn comes, and a session's are kept only while a file still to come needs
+    # them (its own next file, or a fork of it), so a big Codex history is never all in memory at once.
     sessions = {sid for _, sid, *_ in files}
+    needed = {}  # session -> files still to come that need what it said: its own, and forks of it
+    for _, sid, _, forked, _ in files:
+        needed[sid] = needed.get(sid, 0) + 1
+        if forked and forked != sid:
+            needed[forked] = needed.get(forked, 0) + 1
     said = {}  # session -> its messages read so far, (role, text, timestamp)
+    started = set()  # sessions with a file read already (said may have let go of them)
     done = set()
+
+    def used(s):
+        needed[s] -= 1
+        if needed[s] <= 0:
+            said.pop(s, None)
+
     while len(done) < len(files):
-        ready = [x for x in files if x[0] not in done and (not x[3] or x[3] not in sessions or x[3] in said or x[3] == x[1])]
-        for f, sid, cwd, forked, start, msgs in ready or [x for x in files if x[0] not in done]:
+        ready = [x for x in files if x[0] not in done and (not x[3] or x[3] not in sessions or x[3] in started or x[3] == x[1])]
+        for f, sid, cwd, forked, start in ready or [x for x in files if x[0] not in done]:
             done.add(f)
+            started.add(sid)
+            msgs = _codex_msgs(f)
+            out = sid in LEFT_OUT_SESSIONS  # still read, to recognize a fork's copied conversation
+            if out:
+                w.left_out("in_a_folder_you_left_out", f)
             skip = _copied(msgs, said.get(forked, []), start) if forked and forked != sid else 0
             mine = said.setdefault(sid, [])
             rest = msgs[skip:]
             again = _copied(rest, mine, start)
-            if skip or again:  # a fork's copy of its parent's conversation, a resumed session's of its own
+            if (skip or again) and not out:  # a fork's copy of its parent's conversation, a resumed session's of its own
                 w.left_out("same_as_another", f, rows=skip + again,
                            detail="copied from the session it was forked from" if skip else "said earlier in the same session")
             for role, text, ts in rest[again:]:
                 mine.append((role, text, ts))
+                if out:
+                    continue
                 me = role == "user"
                 w.add(id=f"codex:{sid}:{len(mine)}", kind="ai_turn", ts=ts, author="me" if me else "codex",
                       is_me=me, thread=sid, thread_name=names.get(sid), text=text, meta={"cwd": cwd, "tool": "codex"})
+            used(sid)
+            if forked and forked != sid:
+                used(forked)
 
 
 CURSOR_DB = LIB / "Application Support/Cursor/User/globalStorage/state.vscdb"
@@ -224,7 +344,7 @@ def cursor(w):
     try:
         con = sqlite3.connect(snapshot_sqlite(CURSOR_DB, "ai_coding/cursor-state.vscdb"))
         rows = dict(con.execute("select key, value from cursorDiskKV where key like 'composerData:%' or key like 'bubbleId:%'"))
-    except sqlite3.Error as e:
+    except (sqlite3.Error, OSError) as e:  # the other tools' sessions are still read
         w.left_out("could_not_be_read", CURSOR_DB, detail=type(e).__name__)
         return
     for key, raw in rows.items():
@@ -336,7 +456,12 @@ def main():
         if agent_session(rec):  # kept by an earlier run, before these were left out
             w.left_out("the_apps_own_agent_session", "kept by an earlier run", tally=True)
             return True
+        # any record of a session that was ever in a folder you've since left out
+        if rec.get("thread") in LEFT_OUT_SESSIONS or in_left_out_folder((rec.get("meta") or {}).get("cwd")):
+            w.left_out("in_a_folder_you_left_out", "kept by an earlier run", tally=True)
+            return True
         return False
+    LEAVE_OUT[:] = leave_out()
     with Writer("ai_coding", AVENUE, forget=forget) as w:
         claude_code(w)
         codex(w)

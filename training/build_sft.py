@@ -28,16 +28,19 @@ import json
 import os
 import re
 import sqlite3
+import sys
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-from zoneinfo import ZoneInfo
 
 from sft_families import reconcile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(ROOT / 'connectors'))
+from zones import Zones, zones_by_day  # noqa: E402  (the app's readers go by the same days: connectors/zones.py)
+
 VERSION = 'sft-v5'
 # Sources with timestamps and both sides of the conversation. Discord's export has only
 # your side and no time zone; the phone copy of X DMs duplicates the native export;
@@ -250,10 +253,6 @@ SEE_THROUGH = {'sticker', 'reaction', 'game'}  # a reply after one of these answ
 MEDIA_KINDS = {'photo', 'video', 'voice message', 'attachment', 'location'}  # what a reply can't be about without seeing it
 # Where you were. Apple Health's daily records and the Photos library carry the device's time
 # zone for the day; a photo that only has an offset is read as the zone you were in around then.
-OFFSET_ZONES = {'GMT-0300': 'America/Halifax', 'GMT-0400': 'America/New_York', 'GMT-0500': 'America/New_York',
-                'GMT-0600': 'America/Chicago', 'GMT-0700': 'America/Los_Angeles', 'GMT-0800': 'America/Los_Angeles',
-                'GMT+0000': 'Europe/London', 'GMT+0100': 'Europe/London', 'GMT+0200': 'Europe/Madrid',
-                'GMT+0530': 'Asia/Kolkata', 'GMT+0700': 'Asia/Bangkok', 'GMT+0800': 'Asia/Shanghai', 'GMT+0900': 'Asia/Seoul'}
 URL_ONLY = re.compile(r'^(?:https?://\S+|www\.\S+)$', re.I)
 BIDI = re.compile(r'[‎‏‪-‮⁦-⁩]')
 
@@ -323,89 +322,6 @@ def instant(value):
 def place(zone):
     """A zone as the transcript names it: America/New_York → New York."""
     return zone.rsplit('/', 1)[-1].replace('_', ' ')
-
-
-def zones_by_day(con):
-    """The device's time zone for each day it recorded one: Health's daily records, then photos."""
-    named = {}
-    for ts, meta in con.execute("select ts, meta from records where kind='health_day'"):
-        tz = (json.loads(meta) if meta else {}).get('tz')
-        if tz:
-            named[ts[:10]] = tz
-    photos = defaultdict(Counter)
-    first_in = {}  # (day, zone) → the first moment a photo was taken there that day
-    for ts, meta in con.execute("select ts, meta from records where kind='photo' and source='photos'"):
-        m = json.loads(meta) if meta else {}
-        # The phone's own photos and screenshots say where it was; one saved out of Messages says where the sender was.
-        if m.get('timezone') and (m.get('imported_by') or 'Camera') in ('Camera', 'SpringBoard'):
-            photos[ts[:10]][m['timezone']] += 1
-            try:
-                at = instant(ts)
-            except (ValueError, TypeError):
-                continue
-            key = (ts[:10], m['timezone'])
-            first_in[key] = min(first_in.get(key, at), at)
-    for day, counts in photos.items():
-        names = [z for z in counts if not z.startswith('GMT')]
-        if day not in named and names:
-            named[day] = max(names, key=counts.get)
-    known = sorted(named)
-    for day, counts in photos.items():
-        if day in named:
-            continue
-        offset = max(counts, key=counts.get)
-        want = datetime.strptime(offset[3:], '%z').utcoffset()
-        noon = datetime.fromisoformat(day) + timedelta(hours=12)
-        i = bisect_left(known, day)
-        near = [known[j] for j in (i - 1, i) if 0 <= j < len(known) and abs((datetime.fromisoformat(known[j]) - noon).days) <= 10]
-        zone = next((named[d] for d in near if ZoneInfo(named[d]).utcoffset(noon) == want), OFFSET_ZONES.get(offset))
-        if zone:
-            named[day] = zone
-    days = sorted(named)
-    for a, b, c in zip(days, days[1:], days[2:]):  # a one-day blip between two days of one zone is a stray photo
-        if named[a] == named[c] != named[b] and (datetime.fromisoformat(c) - datetime.fromisoformat(a)).days <= 3:
-            named[b] = named[a]
-    # A travel day has two zones. The first photo taken in the new one, that day or the day before, says when it began.
-    starts = {}
-    for a, b in zip(days, days[1:]):
-        if named[a] != named[b]:
-            eve = (datetime.fromisoformat(b) - timedelta(days=1)).date().isoformat()
-            moments = [first_in[k] for k in ((eve, named[b]), (b, named[b])) if k in first_in]
-            if moments:
-                starts[b] = min(moments)
-    return named, starts
-
-
-class Zones:
-    """The zone a moment is shown in: the device's zone for that day, carried from the last known day, else the default.
-    On a day the zone changed, `starts` says when (the first photo taken in the new zone); before it, the old zone holds."""
-
-    def __init__(self, days, default, starts=None):
-        self.days = dict(sorted(days.items()))
-        self.keys = list(self.days)
-        self.default = default
-        self.starts = starts or {}
-        self.cache = {}
-
-    def zone(self, at):
-        key = self.default
-        if self.keys:
-            j = max(bisect_right(self.keys, at.date().isoformat()) - 1, 0)
-            key = self.days[self.keys[j]]
-            if self.keys[j] in self.starts and at < self.starts[self.keys[j]] and j > 0:  # the new zone hasn't begun yet
-                key = self.days[self.keys[j - 1]]
-            elif j + 1 < len(self.keys) and self.keys[j + 1] in self.starts and at >= self.starts[self.keys[j + 1]]:  # or it already has
-                key = self.days[self.keys[j + 1]]
-        if key not in self.cache:
-            self.cache[key] = ZoneInfo(key)
-        return self.cache[key]
-
-    def runs(self):
-        out = []
-        for day, zone in self.days.items():
-            if not out or out[-1][1] != zone:
-                out.append([day, zone])
-        return out
 
 
 def codelike(t):

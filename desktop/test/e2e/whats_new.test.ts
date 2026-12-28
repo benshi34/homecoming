@@ -88,10 +88,8 @@ test('the version: in About Homecoming and General, with What\'s New there and i
   const run = await start(sb);
   const s = await until(run.page, 'probed', (x) => !!x.probeTime);
   assert.equal(s.build?.version, VERSION);
-  assert.equal(s.build?.source, true, 'run from source in the tests');
   const built = readJson(path.join(DESKTOP, 'dist', 'build.json'));
-  assert.equal(s.build?.commit, built.commit);
-  assert.match(String(built.commit), /^[0-9a-f]{7}$/, 'a clone: its commit');
+  assert.match(String(built.commit), /^[0-9a-f]{7}$/, 'a clone: its commit, for whoever looks into it');
 
   const menu = await run.app.evaluate(({ Menu }) => Menu.getApplicationMenu()?.items[0].submenu?.items.map((i) => i.label) ?? []);
   assert.ok(menu.includes('What\'s New in Homecoming'), menu.join(', '));
@@ -100,8 +98,7 @@ test('the version: in About Homecoming and General, with What\'s New there and i
   const line = run.page.locator('[data-testid=general-version]');
   await line.waitFor({ timeout: 10_000 });
   const text = await line.innerText();
-  assert.ok(text.includes(`Homecoming ${VERSION} (${built.commit}`), text);
-  assert.match(text, /built [A-Z][a-z]{2} \d{1,2}, \d{4}, run from source/);
+  assert.match(text, new RegExp(`^Homecoming ${VERSION.replace(/\./g, '\\.')}\\s*What's New`), 'the version, and nothing about the build');
   await line.scrollIntoViewIfNeeded();
   await shot(run.page, 'general-version');
   await line.locator('button[data-action=general-whats-new]').click();

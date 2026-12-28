@@ -99,7 +99,7 @@ art = e._people(con, set(), Progress())
 cached = lambda name, fn, *a: art if name == 'people' else fn(*a)
 with patch.object(e, 'cached', cached), patch.object(e, 'connect', return_value=con), patch.object(e, 'me_names', return_value=set()):
     day = e.on_this_day('03-03')
-    trip = e.trip_people(con, '2024-03-01', '2024-03-08')
+    trip = e.trip_people(con, e.date(2024, 3, 1), e.date(2024, 3, 7))
     firsts = e._firsts(con, set(), Progress())
 people_that_day = sorted((t['name'], t['messages']) for y in day['years'] for t in (y.get('messages') or {}).get('threads', []) if not t.get('group'))
 print(json.dumps([people_that_day, sorted((p['name'], p['messages']) for p in trip), sorted(i['what'] for i in firsts['items'] if i['kind'] == 'person')]))

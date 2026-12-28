@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 
+import common
 from common import ID_AT_START, LIB, NORM, RAW, Writer, connect, from_unix, snapshot_sqlite, write_atomic
 from email_parse import SENT_FOLDERS, SKIP_FOLDERS, message_key, record
 from identity import ME
@@ -36,6 +37,19 @@ def mail_root():
     """Mail's newest data folder: the one that's read."""
     found = mail_roots()
     return found[-1] if found else None
+
+
+def how_many():
+    """How many messages Mail has here, from its index as it is, without looking for each one's file (0: not known)."""
+    db = (mail_root() or LIB / "Mail") / "MailData/Envelope Index"
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+        try:
+            return con.execute("select count(*) from messages").fetchone()[0]
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return 0
 
 
 def account_names():
@@ -149,6 +163,13 @@ class LastRun:
             self.f.close()
 
 
+def read_from(rec, account, mailbox, names):
+    """Whether a record was read from the copy of its message in this account's folder and mailbox, not from another copy
+    (by the mailbox alone when no account's name could be read)."""
+    meta = rec.get("meta") or {}
+    return meta.get("folder") == mailbox and (not names or meta.get("account") == (names.get(account) or account))
+
+
 def main():
     root = mail_root()
     unread = []
@@ -174,7 +195,9 @@ def main():
                 w.left_out("older_mail_folder_not_read", older)
             for why in unread:  # every message is kept, without whether it was read or flagged, or Mail's category
                 w.left_out("could_not_be_read", root / "MailData/Envelope Index", cut=True, detail=f"read, flagged and category: {why}")
-            for path, account, mailbox in found:
+            for i, (path, account, mailbox) in enumerate(found):
+                if i % 500 == 0:
+                    common.progress(i, len(found))
                 rel = str(path.relative_to(root))
                 try:
                     st = path.stat()
@@ -189,6 +212,9 @@ def main():
                 was = before.get(rel)
                 copy_in = f"{names.get(account) or account}/{mailbox or ''}"  # where a copy that isn't kept was: the account and mailbox
                 old = last.get(was[2]) if isinstance(was, list) and len(was) == 4 and [*was[:2], was[3]] == [*now[:2], now[3]] else None
+                # The last run kept another copy of it, since deleted or moved: this one is read, for its own account and folder.
+                if old is not None and not w.has(old["id"]) and not read_from(old, account, mailbox, names):
+                    old = None
                 if old is not None:
                     # Unchanged: its record carries over, here, in the same order as one read again (Sent first), so
                     # the copy in Sent stays the one kept.

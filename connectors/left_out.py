@@ -66,6 +66,7 @@ REASONS = {
     "cloud_download_budget_used_up": ("Cloud files waiting for a later run: this run's download limit was used up", "file"),
     "cloud_download_failed": ("Cloud files that did not come down in time", "file"),
     "could_not_be_read_name_kept": ("Files that could not be read (locked, damaged): only the name is kept", "file"),
+    "comments_could_not_be_read": ("Comments and tracked changes in an Office file that could not be read (damaged): the document itself is kept", "file"),
     "passwords_or_codes_name_kept": ("Tables of passwords or one-time codes: only the name is kept, on purpose", "file"),
     "no_text_found_name_kept": ("Files with no text found in them (a scan, pictures only): only the name is kept", "file"),
     # ---- chats (Messages, WhatsApp, Signal)
@@ -106,6 +107,8 @@ REASONS = {
     "attachment_file_not_read": ("Zotero's PDFs and saved pages: the files aren't read (their highlights are)", "file"),
     "item_field_not_kept": ("Zotero item fields that aren't written (pages, volume, ISBN and others)", "field"),
     # ---- the iPhone backup and what's read from it
+    "device_or_sim_number": ("The phone's and the SIM's own ID numbers (serial number, IMEI, ICCID…): left out on purpose", "number"),
+    "phone_line_without_details": ("Phone lines with no number, label or carrier", "line"),
     "part_of_the_phone_not_read": ("A part of the iPhone that failed to read this time: what was read before stays", "part"),
     "source_not_read_again": ("A source that failed when everything was read again: what it had before stays", "source"),
     "another_backup_not_read": ("Other iPhone backups (older, another device's, unfinished): only the newest finished one is read", "backup"),
@@ -133,7 +136,11 @@ REASONS = {
     "sample_without_value": ("Health samples with no value", "sample"),
     "impossible_reading": ("Health readings that can't be real (a glitch)", "sample"),
     "type_not_in_the_summaries": ("Health sample types the daily summaries don't cover (they are kept in health_samples)", "sample"),
-    "another_devices_count_of_the_same_day": ("A day's total from another device: only the device that counted most is used", "total"),
+    "another_devices_count_of_the_same_day": ("A day's total from another device: the device that counted most is used", "total"),
+    "unit_not_understood": ("Health readings in a unit that isn't known here: kept as they are, but not in their day's figures", "reading"),
+    "readings_kept_as_an_hours_figures": ("Health readings in an export: an app's readings in one hour are one record (their total, or average, lowest and highest)", "group"),
+    "health_group_not_kept": ("Health readings that belong together (a blood pressure, a meal): each is kept on its own, not that they belong together", "group"),
+    "health_entry_not_read": ("Parts of a Health export that aren't read (hearing tests, prescriptions, records from a doctor)", "entry"),
     "card_with_no_name_or_details": ("Contact cards with no name and no phone, email or other detail", "card"),
     "not_a_contact_card": ("Address-book rows that aren't a card (groups and the like)", "row"),
     "contact_detail_kind_not_read": ("Contact details of a kind that isn't read", "detail"),
@@ -157,6 +164,7 @@ REASONS = {
     # ---- AI coding tools, editors, the terminal
     "line_not_whole": ("Transcript lines that are cut off", "line"),
     "line_not_a_record": ("Transcript lines that aren't a record", "line"),
+    "in_a_folder_you_left_out": ("Coding sessions in a folder you chose to leave out (ai_coding.json)", "session"),
     "the_apps_own_agent_session": ("This app's own agent sessions, not yours", "session"),
     "written_by_the_tool_not_you": ("\"User\" messages the tool wrote itself (command output, reminders, interruptions)", "message"),
     "subagent_conversation": ("Side conversations between the assistant and its helpers", "message"),
@@ -267,6 +275,9 @@ REASONS = {
     "joined_or_left_not_kept": ("\"Joined\" and \"left the channel\" lines", "line"),
     "link_preview_not_kept": ("Link previews attached to a message", "preview"),
     "reading_without_a_value": ("Readings with no number", "reading"),
+    "billing_and_device_details_not_kept": ("Play Store records: the phone, the card, addresses and order numbers aren't kept, on purpose", "group"),
+    "episode_never_played": ("Podcast episodes the app had listed that you never played", "episode"),
+    "clipping_limit_reached": ("Kindle highlights the book's publisher doesn't let be copied: no text", "highlight"),
     "readings_kept_as_a_days_figures": ("Readings kept only as each day's total or low, average and high", "group"),
     "login_or_device_field_not_kept": ("Login, IP address or ad-id fields removed from a kept record, on purpose", "field"),
 }

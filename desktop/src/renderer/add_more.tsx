@@ -29,12 +29,11 @@ export function AddMorePage({ snap, onOpen, onAddOther }: { snap: Snapshot; onOp
   const nothing = !ready.rows.length && !optional.rows.length;
   return (
     <div className="overview add-more" data-testid="add-more">
-      <Hub snap={snap} embedded onOpen={onOpen} onAddOther={onAddOther}
+      <Hub snap={snap} onOpen={onOpen} onAddOther={onAddOther} caughtUp={nothing}
         before={<>
           {section('On this Mac', 'mac', mac)}
           {section('Your iPhone', 'iphone', phone)}
           {section('Your accounts', 'accounts', accounts)}
-          {nothing && <div className="more-caught-up" data-testid="more-caught-up">Everything suggested is in your queue or your library. Search above for any other source.</div>}
         </>}
         after={section('Optional', 'optional', optional.rows)} />
     </div>

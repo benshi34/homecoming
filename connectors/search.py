@@ -11,6 +11,7 @@ FTS5 query syntax works: "exact phrase", prefix*, a OR b, NEAR(a b, 5), title:re
 
 import argparse
 import json
+import re
 import sqlite3
 import sys
 
@@ -24,6 +25,11 @@ def stats(con):
             "select source, count(*), min(ts), max(ts) from records group by source order by count(*) desc"):
         print(f"{src:18s} {n:>8,}  {str(first)[:10]} → {str(last)[:10]}")
     print(f"{'TOTAL':18s} {con.execute('select count(*) from records').fetchone()[0]:>8,}")
+
+
+def has(s):
+    """A LIKE for text with this in it, as written: a % or _ is that character, not a wildcard."""
+    return "%" + re.sub(r"([%_\\])", r"\\\1", s) + "%"
 
 
 def main(argv=None):
@@ -57,8 +63,8 @@ def main(argv=None):
         params.append(a.query)
     if a.source:
         srcs = [s.strip() for s in a.source.split(",")]
-        where.append("(" + " or ".join("r.source like ?" for _ in srcs) + ")")
-        params += [f"%{s}%" for s in srcs]
+        where.append("(" + " or ".join("r.source like ? escape '\\'" for _ in srcs) + ")")
+        params += [has(s) for s in srcs]
     if a.kind:
         kinds = [k.strip() for k in a.kind.split(",")]
         where.append(f"r.kind in ({','.join('?' * len(kinds))})")
@@ -72,11 +78,11 @@ def main(argv=None):
     if a.me:
         where.append("r.is_me = 1")
     if a.thread:
-        where.append("r.thread_name like ?")
-        params.append(f"%{a.thread}%")
+        where.append("r.thread_name like ? escape '\\'")
+        params.append(has(a.thread))
     if a.author:
-        where.append("r.author like ?")
-        params.append(f"%{a.author}%")
+        where.append("r.author like ? escape '\\'")
+        params.append(has(a.author))
     sort = a.sort or ("rank" if a.query else "time-desc")
     order = {"rank": "bm25(fts, 4.0, 1.0, 1.0, 2.0, 1.0)", "time": "r.ts", "time-desc": "r.ts desc"}[sort]
     snippet = "snippet(fts, 1, '[', ']', ' … ', 24)" if a.query else "substr(r.text, 1, 240)"

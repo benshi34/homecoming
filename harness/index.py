@@ -81,6 +81,24 @@ def last_edit(source, ts_end, meta, ts=None):
     return m.get('created') if source == 'calendar' else None, m.get('modified') or (ts_end if source in EDIT_END else None)
 
 
+def changed(meta):
+    """When a message was last edited, or unsent, as its record says (canon()); None when it wasn't, or there's no time for it."""
+    if not meta or '"edited"' not in meta and '"unsent"' not in meta: return None
+    try: m = json.loads(meta)
+    except ValueError: return None
+    when = (m.get('edited') or m.get('unsent')) if isinstance(m, dict) else None
+    return canon(when) if isinstance(when, str) else None
+
+
+def as_of(text, meta, cut):
+    """A message's words as they were at `cut` (canon()): one edited since says what it said then, from the versions Messages
+    keeps (meta.edits, oldest first: the first is what was sent), and nothing when they aren't there."""
+    if (changed(meta) or '') < cut: return text
+    versions = [e for e in json.loads(meta).get('edits') or [] if isinstance(e, dict) and isinstance(e.get('text'), str)]
+    then = [e['text'] for i, e in enumerate(versions) if not i or (canon(e.get('at')) or cut) < cut]
+    return then[-1] if then else ''
+
+
 def known_from(ts, source, edited=None, created=None):
     """The time from which a single record may be shown. Its text is the text as last edited, so: its last edit when it
     has one, else its own time. A calendar event with a creation time is known from then (or its last edit), before it

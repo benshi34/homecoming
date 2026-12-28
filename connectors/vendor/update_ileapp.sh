@@ -13,6 +13,7 @@ rm -rf "$HERE/iLEAPP" && mkdir -p "$HERE/iLEAPP"
 git -C "$TMP/src" archive HEAD | tar -x -C "$HERE/iLEAPP"
 cd "$HERE/iLEAPP"
 rm -rf admin packaging whl_files .github .claude ./*.whl ileappGUI.py zCaseDataExample.lcasedata z*.ilprofile CLAUDE.md
+rm -f scripts/parse3.py # nothing uses it, and it's GPL-2.0 (the rest is MIT)
 # Modules no run uses (ileapp.py EXCLUDE_MODULES and OWNED), and the one that reads the keychain itself.
 rm -f scripts/artifacts/Ph[0-9]*.py scripts/artifacts/keychain.py scripts/artifacts/imeiImsi.py \
       scripts/artifacts/appCookies.py scripts/artifacts/sms.py scripts/artifacts/SMSmissingROWIDs.py \

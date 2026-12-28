@@ -3,7 +3,7 @@
 // (yours above the line, theirs below), your steps as a ring and a skyline of days, the days you made something as a
 // calendar, your photos by month, your trips on the year's line, the hours you messaged on a clock, the songs on a
 // record; every other number with its months. Every number the year has is here: one no widget knows gets a small one.
-// A widget opens the page it comes from.
+// A widget opens the page it comes from, on the same year.
 
 import { type CSSProperties, Fragment, type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { count } from '../shared/format.ts';
@@ -12,7 +12,7 @@ import { Avatar, type Ctx, dayLabel, FirstBadge, flagOf, greatCircle, Num, short
 import { Glyph } from './icons.tsx';
 import { reducedMotion } from './ui.tsx';
 
-const MONTH_LETTERS = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
+export const MONTH_LETTERS = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
 const monthName = (i: number) => new Date(2000, i, 15).toLocaleDateString(undefined, { month: 'long' });
 const unit = (n: number, label: string) => (YEAR_WORD[label] ? YEAR_WORD[label][n === 1 ? 0 : 1] : label);
 const EARTH_KM = 40075;
@@ -22,7 +22,7 @@ const STRIDE_KM = 0.000762; // an average walking step, for steps as a distance
 const SMALL: Record<string, { glyph: string; tone: string; page?: View }> = {
   emails: { glyph: 'envelope', tone: 'blue' },
   searches: { glyph: 'search', tone: 'orange', page: { id: 'curiosity' } },
-  'pages visited': { glyph: 'globe', tone: 'teal', page: { id: 'rhythms' } },
+  'pages visited': { glyph: 'globe', tone: 'teal', page: { id: 'rhythms', kind: 'browsing' } },
   calls: { glyph: 'phone', tone: 'green' },
   'AI conversations': { glyph: 'sparkle', tone: 'purple', page: { id: 'made' } },
   commits: { glyph: 'branch', tone: 'indigo', page: { id: 'made' } },
@@ -43,33 +43,33 @@ export function YearWidgets({ d, world, ctx, openTrip }: { d: YearStory; world: 
   const out: { size: Size; make: (wide?: Wide) => ReactNode }[] = [];
   const add = (size: Size, make: (wide?: Wide) => ReactNode) => out.push({ size, make });
   const msgs = d.messages.sent + d.messages.received;
-  if (d.travel.km > 0) add('l', () => <GlobeWidget key="globe" d={d} world={world} onOpen={() => ctx.open({ id: 'journeys' })} />);
+  if (d.travel.km > 0) add('l', () => <GlobeWidget key="globe" d={d} world={world} onOpen={() => ctx.open({ id: 'journeys', year: d.year })} />);
   if (d.people.count) add('m', () => <PeopleWidget key="people" d={d} ctx={ctx} />);
   if (msgs) {
     shown.add('messages');
     add('m', () => <MessagesWidget key="messages" d={d} total={counts.messages ?? msgs} />);
   }
-  if (d.steps) add('m', () => <StepsWidget key="steps" d={d} onOpen={() => ctx.open({ id: 'movement' })} />);
+  if (d.steps) add('m', () => <StepsWidget key="steps" d={d} onOpen={() => ctx.open({ id: 'movement', year: d.year })} />);
   if (d.made.days) {
     for (const k of ['commits', 'notes and documents', 'posts', 'AI conversations']) shown.add(k);
-    add('m', () => <MadeWidget key="made" d={d} onOpen={() => ctx.open({ id: 'made' })} />);
+    add('m', () => <MadeWidget key="made" d={d} onOpen={() => ctx.open({ id: 'made', year: d.year })} />);
   }
   if (d.photos.count) {
     shown.add('photos');
     shown.add('videos');
     add('m', () => <PhotosWidget key="photos" d={d} onRecord={ctx.onRecord} />);
   }
-  if (d.trip_count) add('m', () => <TripsWidget key="trips" d={d} openTrip={openTrip} onOpen={() => ctx.open({ id: 'places' })} />);
-  if (d.rhythm.hours?.some(Boolean)) add('s', (w) => <ClockWidget key="clock" d={d} wide={w} onOpen={() => ctx.open({ id: 'rhythms' })} />);
+  if (d.trip_count) add('m', () => <TripsWidget key="trips" d={d} openTrip={openTrip} onOpen={() => ctx.open({ id: 'places', year: d.year })} />);
+  if (d.rhythm.hours?.some(Boolean)) add('s', (w) => <ClockWidget key="clock" d={d} wide={w} onOpen={() => ctx.open({ id: 'rhythms', year: d.year })} />);
   if (counts['songs played']) {
     shown.add('songs played');
-    add('s', (w) => <RecordWidget key="songs" d={d} wide={w} plays={counts['songs played']} onOpen={() => ctx.open({ id: 'listening' })} />);
+    add('s', (w) => <RecordWidget key="songs" d={d} wide={w} plays={counts['songs played']} onOpen={() => ctx.open({ id: 'listening', year: d.year })} />);
   }
-  if (d.firsts.count) add('s', (w) => <FirstsWidget key="firsts" d={d} wide={w} onOpen={() => ctx.open({ id: 'firsts' })} />);
+  if (d.firsts.count) add('s', (w) => <FirstsWidget key="firsts" d={d} wide={w} onOpen={() => ctx.open({ id: 'firsts', year: d.year })} />);
   for (const [label, n] of Object.entries(counts)) {
     if (shown.has(label) || !n) continue;
     const s = SMALL[label] ?? { glyph: 'stream', tone: 'graphite' };
-    add('s', (w) => <SmallWidget key={label} label={label} n={n} wide={w} months={months[label]} glyph={s.glyph} t={s.tone} onOpen={s.page ? () => ctx.open(s.page!) : undefined} />);
+    add('s', (w) => <SmallWidget key={label} label={label} n={n} wide={w} months={months[label]} glyph={s.glyph} t={s.tone} onOpen={s.page ? () => ctx.open({ ...s.page!, year: d.year } as View) : undefined} />);
   }
   const wide = fill(out.map((o) => o.size));
   return <div className="yw-grid" data-testid="year-numbers" key={d.year}>{out.map((o, i) => <Slot key={i} i={i}>{o.make(wide[i])}</Slot>)}</div>;
@@ -153,26 +153,23 @@ const landCache = new WeakMap<World, Float32Array>();
 function landDots(world: World): Float32Array {
   const kept = landCache.get(world);
   if (kept) return kept;
-  const rings = world.rings.map((r) => {
-    let [x0, x1, y0, y1] = [180, -180, 90, -90];
-    for (const [x, y] of r) [x0, x1, y0, y1] = [Math.min(x0, x), Math.max(x1, x), Math.min(y0, y), Math.max(y1, y)];
-    return { r, x0, x1, y0, y1 };
-  });
   const out: number[] = [];
   const STEP = 1.9;
   for (let lat = -57; lat <= 80; lat += STEP) {
-    const step = STEP / Math.max(0.2, Math.cos((lat * Math.PI) / 180));
-    for (let lon = -180; lon < 180; lon += step) {
-      let inside = false;
-      for (const g of rings) {
-        if (lon < g.x0 || lon > g.x1 || lat < g.y0 || lat > g.y1) continue;
-        const r = g.r;
-        for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
-          const [xi, yi] = r[i], [xj, yj] = r[j];
-          if ((yi > lat) !== (yj > lat) && lon < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) inside = !inside;
-        }
+    // Where this row crosses a coast, west to east: with an odd number still to come, it's on land.
+    const coasts: number[] = [];
+    for (const r of world.rings) {
+      for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+        const [xi, yi] = r[i], [xj, yj] = r[j];
+        if ((yi > lat) !== (yj > lat)) coasts.push(((xj - xi) * (lat - yi)) / (yj - yi) + xi);
       }
-      if (inside) out.push(lat, lon);
+    }
+    coasts.sort((a, b) => a - b);
+    const step = STEP / Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+    let past = 0;
+    for (let lon = -180; lon < 180; lon += step) {
+      while (past < coasts.length && coasts[past] <= lon) past++;
+      if ((coasts.length - past) % 2) out.push(lat, lon);
     }
   }
   const dots = new Float32Array(out);
@@ -182,9 +179,10 @@ function landDots(world: World): Float32Array {
 
 const RAD = Math.PI / 180;
 
-function Globe({ legs, world }: { legs: Leg[]; world: World | null }) {
-  const [box, size] = useSize<HTMLDivElement>();
-  const canvas = useRef<HTMLCanvasElement>(null);
+// What a globe shows: the land's dots, each journey's arc (oldest first), a light at each place, and the way it faces to
+// begin with, toward where you went.
+export interface GlobeParts { dots: Float32Array; arcs: { pts: [number, number][]; flew: boolean; km: number }[]; lights: [number, number, number][]; start: { lon: number; lat: number } }
+export function useGlobe(legs: Leg[], world: World | null): GlobeParts {
   const dots = useMemo(() => (world ? landDots(world) : new Float32Array()), [world]);
   const arcs = useMemo(() => [...legs].reverse().map((l) => ({ pts: greatCircle(l.from, l.to, 36), flew: l.flew, km: l.km })), [legs]);
   const lights = useMemo(() => {
@@ -204,6 +202,92 @@ function Globe({ legs, world }: { legs: Leg[]; world: World | null }) {
     const lat = lights.reduce((a, [la, , n]) => a + la * n, 0) / lights.reduce((a, [, , n]) => a + n, 0);
     return { lon: Math.atan2(sy, sx) / RAD, lat: Math.max(-25, Math.min(45, lat)) };
   }, [lights]);
+  return useMemo(() => ({ dots, arcs, lights, start }), [dots, arcs, lights, start]);
+}
+
+// Draws it: in a W by H box, a globe of radius R in the middle of (cx, cy), facing (lon, lat). drawn: how much of an arc
+// is there yet, 0 to 1.
+export function drawGlobe(ctx2: CanvasRenderingContext2D, { dots, arcs, lights }: GlobeParts, o: {
+  W: number; H: number; dpr: number; R: number; cx: number; cy: number; lon: number; lat: number; drawn?: (n: number) => number;
+}) {
+  const { W, H, dpr, R, cx, cy } = o;
+  const l0 = o.lon * RAD, p0 = o.lat * RAD, sp0 = Math.sin(p0), cp0 = Math.cos(p0);
+  ctx2.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx2.clearRect(0, 0, W, H);
+  // The glow round it, then the sea.
+  const halo = ctx2.createRadialGradient(cx, cy, R * 0.9, cx, cy, R * 1.32);
+  halo.addColorStop(0, 'rgba(80,150,255,0.30)');
+  halo.addColorStop(1, 'rgba(80,150,255,0)');
+  ctx2.fillStyle = halo;
+  ctx2.fillRect(0, 0, W, H);
+  const sea = ctx2.createRadialGradient(cx - R * 0.35, cy - R * 0.4, R * 0.1, cx, cy, R);
+  sea.addColorStop(0, '#1b2d55');
+  sea.addColorStop(1, '#070c1a');
+  ctx2.fillStyle = sea;
+  ctx2.beginPath();
+  ctx2.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx2.fill();
+  // [x, y, facing] for a point at a height over the ground (h, of the radius); facing < 0 is the far side.
+  const at = (lat: number, lon: number, h = 0): [number, number, number] => {
+    const p = lat * RAD, dl = lon * RAD - l0, cp = Math.cos(p), sp = Math.sin(p), cd = Math.cos(dl);
+    const k = R * (1 + h);
+    return [cx + k * cp * Math.sin(dl), cy - k * (cp0 * sp - sp0 * cp * cd), sp0 * sp + cp0 * cp * cd];
+  };
+  // The land: brighter toward you, fading at the edge.
+  for (let i = 0; i < dots.length; i += 2) {
+    const [x, y, f] = at(dots[i], dots[i + 1]);
+    if (f <= 0.02) continue;
+    ctx2.fillStyle = `rgba(150,195,255,${(0.18 + f * 0.62).toFixed(3)})`;
+    const s = 0.9 + f * 0.9;
+    ctx2.fillRect(x - s / 2, y - s / 2, s, s);
+  }
+  // The journeys, oldest first, lifted off the ground in the middle.
+  arcs.forEach((a, n) => {
+    const k = o.drawn ? o.drawn(n) : 1;
+    if (!k) return;
+    const lift = Math.min(0.15, 0.03 + a.km / 50000);
+    const upto = Math.max(1, Math.round(k * (a.pts.length - 1)));
+    ctx2.beginPath();
+    let pen = false;
+    for (let i = 0; i <= upto; i++) {
+      const s = i / (a.pts.length - 1);
+      const [x, y, f] = at(a.pts[i][0], a.pts[i][1], Math.sin(Math.PI * s) * lift);
+      const shows = f > 0 || Math.hypot(x - cx, y - cy) > R;
+      if (!shows) {
+        pen = false;
+        continue;
+      }
+      if (pen) ctx2.lineTo(x, y);
+      else ctx2.moveTo(x, y);
+      pen = true;
+    }
+    ctx2.strokeStyle = a.flew ? 'rgba(255,200,90,0.9)' : 'rgba(120,230,200,0.85)';
+    ctx2.lineWidth = a.flew ? 1.4 : 1.1;
+    ctx2.shadowColor = a.flew ? 'rgba(255,190,80,0.9)' : 'rgba(110,230,200,0.9)';
+    ctx2.shadowBlur = 6;
+    ctx2.stroke();
+    ctx2.shadowBlur = 0;
+  });
+  // A light at each place: bigger where more journeys began or ended.
+  for (const [lat, lon, n] of lights) {
+    const [x, y, f] = at(lat, lon);
+    if (f <= 0) continue;
+    const r = 1.6 + Math.sqrt(n) * 0.8;
+    const glow = ctx2.createRadialGradient(x, y, 0, x, y, r * 3);
+    glow.addColorStop(0, 'rgba(255,240,200,0.95)');
+    glow.addColorStop(1, 'rgba(255,220,150,0)');
+    ctx2.fillStyle = glow;
+    ctx2.beginPath();
+    ctx2.arc(x, y, r * 3, 0, Math.PI * 2);
+    ctx2.fill();
+  }
+}
+
+function Globe({ legs, world }: { legs: Leg[]; world: World | null }) {
+  const [box, size] = useSize<HTMLDivElement>();
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const parts = useGlobe(legs, world);
+  const { arcs, start } = parts;
   const view = useRef({ lon: start.lon, lat: start.lat, drag: null as null | { x: number; y: number; lon: number; lat: number }, idle: 0 });
   useEffect(() => {
     view.current.lon = start.lon;
@@ -235,86 +319,17 @@ function Globe({ legs, world }: { legs: Leg[]; world: World | null }) {
     }
     const draw = (ctx2: CanvasRenderingContext2D, age: number, motionless: boolean) => {
       const W = size.w, H = size.h, v = view.current;
-      // The globe sits to the right and a little low, the words over the space it leaves.
-      const R = Math.min(H * 0.5, W * 0.46), cx = W * 0.62, cy = H * 0.62;
-      const l0 = v.lon * RAD, p0 = v.lat * RAD, sp0 = Math.sin(p0), cp0 = Math.cos(p0);
-      ctx2.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx2.clearRect(0, 0, W, H);
-      // The glow round it, then the sea.
-      const halo = ctx2.createRadialGradient(cx, cy, R * 0.9, cx, cy, R * 1.32);
-      halo.addColorStop(0, 'rgba(80,150,255,0.30)');
-      halo.addColorStop(1, 'rgba(80,150,255,0)');
-      ctx2.fillStyle = halo;
-      ctx2.fillRect(0, 0, W, H);
-      const sea = ctx2.createRadialGradient(cx - R * 0.35, cy - R * 0.4, R * 0.1, cx, cy, R);
-      sea.addColorStop(0, '#1b2d55');
-      sea.addColorStop(1, '#070c1a');
-      ctx2.fillStyle = sea;
-      ctx2.beginPath();
-      ctx2.arc(cx, cy, R, 0, Math.PI * 2);
-      ctx2.fill();
-      // [x, y, facing] for a point at a height over the ground (h, of the radius); facing < 0 is the far side.
-      const at = (lat: number, lon: number, h = 0): [number, number, number] => {
-        const p = lat * RAD, dl = lon * RAD - l0, cp = Math.cos(p), sp = Math.sin(p), cd = Math.cos(dl);
-        const k = R * (1 + h);
-        return [cx + k * cp * Math.sin(dl), cy - k * (cp0 * sp - sp0 * cp * cd), sp0 * sp + cp0 * cp * cd];
-      };
-      // The land: brighter toward you, fading at the edge.
-      for (let i = 0; i < dots.length; i += 2) {
-        const [x, y, f] = at(dots[i], dots[i + 1]);
-        if (f <= 0.02) continue;
-        ctx2.fillStyle = `rgba(150,195,255,${(0.18 + f * 0.62).toFixed(3)})`;
-        const s = 0.9 + f * 0.9;
-        ctx2.fillRect(x - s / 2, y - s / 2, s, s);
-      }
-      // The journeys, oldest first, each drawing in over a second, lifted off the ground in the middle.
-      arcs.forEach((a, n) => {
-        const t0 = motionless ? -1e9 : 500 + (n / Math.max(1, arcs.length)) * 2200;
-        const k = Math.max(0, Math.min(1, (age - t0) / 900));
-        if (!k) return;
-        const lift = Math.min(0.15, 0.03 + a.km / 50000);
-        const upto = Math.max(1, Math.round(k * (a.pts.length - 1)));
-        ctx2.beginPath();
-        let pen = false;
-        for (let i = 0; i <= upto; i++) {
-          const s = i / (a.pts.length - 1);
-          const [x, y, f] = at(a.pts[i][0], a.pts[i][1], Math.sin(Math.PI * s) * lift);
-          const shows = f > 0 || Math.hypot(x - cx, y - cy) > R;
-          if (!shows) {
-            pen = false;
-            continue;
-          }
-          if (pen) ctx2.lineTo(x, y);
-          else ctx2.moveTo(x, y);
-          pen = true;
-        }
-        ctx2.strokeStyle = a.flew ? 'rgba(255,200,90,0.9)' : 'rgba(120,230,200,0.85)';
-        ctx2.lineWidth = a.flew ? 1.4 : 1.1;
-        ctx2.shadowColor = a.flew ? 'rgba(255,190,80,0.9)' : 'rgba(110,230,200,0.9)';
-        ctx2.shadowBlur = 6;
-        ctx2.stroke();
-        ctx2.shadowBlur = 0;
-      });
-      // A light at each place: bigger where more journeys began or ended.
-      for (const [lat, lon, n] of lights) {
-        const [x, y, f] = at(lat, lon);
-        if (f <= 0) continue;
-        const r = 1.6 + Math.sqrt(n) * 0.8;
-        const glow = ctx2.createRadialGradient(x, y, 0, x, y, r * 3);
-        glow.addColorStop(0, 'rgba(255,240,200,0.95)');
-        glow.addColorStop(1, 'rgba(255,220,150,0)');
-        ctx2.fillStyle = glow;
-        ctx2.beginPath();
-        ctx2.arc(x, y, r * 3, 0, Math.PI * 2);
-        ctx2.fill();
-      }
+      // The globe sits to the right and a little low, the words over the space it leaves. Each journey draws itself in
+      // over a second, one after another.
+      drawGlobe(ctx2, parts, { W, H, dpr, R: Math.min(H * 0.5, W * 0.46), cx: W * 0.62, cy: H * 0.62, lon: v.lon, lat: v.lat,
+        drawn: (n) => (motionless ? 1 : Math.max(0, Math.min(1, (age - 500 - (n / Math.max(1, arcs.length)) * 2200) / 900))) });
     };
     raf = requestAnimationFrame(frame);
     return () => {
       cancelAnimationFrame(raf);
       io.disconnect();
     };
-  }, [size.w, size.h, dots, arcs, lights]);
+  }, [size.w, size.h, parts]);
 
   // Dragging turns it (and doesn't open Journeys); it starts turning by itself again a moment after.
   const moved = useRef(false);
@@ -377,10 +392,10 @@ function PeopleWidget({ d, ctx }: { d: YearStory; ctx: Ctx }) {
 }
 
 // Circles for these sizes packed toward the middle of a box: the biggest first, each where it first fits on a spiral
-// out from the center. [x, y, r] in the box; ones that don't fit are left out.
-function pack(values: number[], w: number, h: number): { x: number; y: number; r: number }[] {
+// out from the center. [x, y, r] in the box; ones that don't fit are left out. `fill`: how much of the box they cover.
+export function pack(values: number[], w: number, h: number, fill = 0.5): { x: number; y: number; r: number }[] {
   if (!w || !h || !values.length) return [];
-  const area = w * h * 0.5;
+  const area = w * h * fill;
   const total = values.reduce((a, v) => a + Math.sqrt(Math.max(1, v)), 0);
   const rs = values.map((v) => Math.max(9, Math.min(h * 0.34, Math.sqrt((Math.sqrt(Math.max(1, v)) / total) * area / Math.PI))));
   const out: { x: number; y: number; r: number }[] = [];
@@ -405,7 +420,8 @@ function MessagesWidget({ d, total }: { d: YearStory; total: number }) {
   const ms = d.messages.months ?? [];
   const max = Math.max(1, ...ms.map(([a, b]) => Math.max(a, b)));
   const busiest = ms.length ? ms.map(([a, b]) => a + b).reduce((bi, v, i, arr) => (v > arr[bi] ? i : bi), 0) : -1;
-  const apps = d.messages.apps.map((a) => a.app).slice(0, 3).join(', ');
+  const names = d.messages.apps.map((a) => a.app);
+  const apps = names.length > 4 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
   return (
     <Card size="m" t="blue" glyph="bubbles" title="Messages" testId="yw-messages" className="yw-split">
       <div className="yw-side">

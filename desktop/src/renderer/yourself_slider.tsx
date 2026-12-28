@@ -261,9 +261,14 @@ export function YouSlider({ versions, version, disabled, picture, loading, candi
   };
   const key = (e: React.KeyboardEvent) => {
     if (disabled) return;
+    if ((e.key === 'Enter' || e.key === ' ') && candidates(version).length > 1) { // as a click on it does
+      e.preventDefault();
+      onOpen(version);
+      byKey.current = true;
+      return setChoosing(true);
+    }
     const to = e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? at - 1 : e.key === 'ArrowRight' || e.key === 'ArrowUp' ? at + 1
       : e.key === 'Home' ? 0 : e.key === 'End' ? last : null;
-    if (e.key === 'Escape') setChoosing(false);
     if (to === null) return;
     e.preventDefault();
     setChoosing(false);
@@ -274,15 +279,23 @@ export function YouSlider({ versions, version, disabled, picture, loading, candi
     if (disabled || choosing) light(null);
   }, [disabled, choosing]);
 
-  // The chooser closes on a click anywhere else.
+  // The chooser closes on a click anywhere else, and with Esc, wherever in it you are.
   const sheet = useRef<HTMLDivElement>(null);
+  const byKey = useRef(false); // opened from the keyboard: it goes to the photos, and back to the yous after
   useEffect(() => {
     if (!choosing) return;
+    const from = byKey.current ? (document.activeElement as HTMLElement | null) : null;
+    byKey.current = false;
+    if (from) sheet.current?.querySelector('button')?.focus();
     const away = (e: PointerEvent) => !sheet.current?.contains(e.target as Node) && setChoosing(false);
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && setChoosing(false);
     const t = setTimeout(() => window.addEventListener('pointerdown', away), 0);
+    window.addEventListener('keydown', key);
     return () => {
       clearTimeout(t);
       window.removeEventListener('pointerdown', away);
+      window.removeEventListener('keydown', key);
+      from?.focus();
     };
   }, [choosing]);
 
@@ -341,11 +354,11 @@ export function YouSlider({ versions, version, disabled, picture, loading, candi
         )}
       </div>
       {choosing && offered.length > 1 && (
-        <div className="y-choose" ref={sheet} data-testid="yourself-photos">
+        <div className="y-choose" ref={sheet} data-testid="yourself-photos" role="group" aria-label="Choose a photo">
           <div className="y-choose-title">{version === NOW ? 'Recent photos of you' : `Photos of you up to ${versionLabel(version).replace(/^You on /, '')}`}</div>
           <div className="y-choose-grid" style={{ gridTemplateColumns: `repeat(${Math.min(offered.length, 6)}, 54px)` }}>
             {offered.map((p, i) => (
-              <button key={p.id} className={`y-choice ${i === 0 ? 'on' : ''}`} data-testid="yourself-photo" aria-pressed={i === 0} title={i === 0 ? 'Shown now' : 'Use this photo'}
+              <button key={p.id} className={`y-choice ${i === 0 ? 'on' : ''}`} data-testid="yourself-photo" aria-pressed={i === 0} title={i === 0 ? 'Shown now' : 'Use this photo'} aria-label={`Photo ${i + 1} of ${offered.length}${i ? '' : ', shown now'}`}
                 style={{ animationDelay: `${i * 24}ms` }}
                 onClick={() => {
                   setChoosing(false);

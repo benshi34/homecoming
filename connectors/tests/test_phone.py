@@ -132,7 +132,7 @@ class PhoneTests(unittest.TestCase):
         create table message_attachment_join(message_id int, attachment_id int);
         create table message(ROWID integer primary key, guid text, text text, attributedBody blob, handle_id int, is_from_me int,
           date int, service text, item_type int default 0, associated_message_type int default 0, associated_message_guid text,
-          balloon_bundle_id text, cache_has_attachments int default 0);
+          balloon_bundle_id text, cache_has_attachments int default 0, date_edited int default 0, date_retracted int default 0);
     '''
     T = 700000000 * 10 ** 9  # 2023-03, in nanoseconds (iOS 11 on)
 
@@ -230,6 +230,33 @@ class PhoneTests(unittest.TestCase):
         self.assertEqual((got['mine'].get('thread'), got['mine']['meta']['copy']), (None, 'iphone'))
         self.assertEqual((got['newer']['thread'], got['newer']['meta']['copy']), ('one-a', 'mac'))
         self.assertEqual(notes, {'without_chat': 1, 'chat_recovered': {'mac': 1, 'session': 2}})
+
+    def test_imessage_a_message_edited_or_unsent_since_the_backup_says_what_it_says_now(self):
+        handles, chats = [('+15555550101', 'iMessage')], [('one-a', 45, 'iMessage', [1])]
+        later = lambda s: self.T + s * 10 ** 9
+        phone = self.messages_db('phone.db', handles, chats, [
+            ('edited', 'See you at 5', 1, 0, 0, 1),
+            ('unsent', 'A secret', 1, 0, 60, 1),
+            ('on-phone', 'Edited on the phone', 1, 0, 120, 1, {'date_edited': later(200)}),   # the Mac hasn't caught up
+            ('twice', 'Second try', 1, 0, 180, 1, {'date_edited': later(200)}),
+            ('lost-here', 'Before', 1, 0, 240, None)])                                         # the Mac knows its chat, and the edit
+        con = self.db('phone.db')
+        con.execute("insert into attachment values (1, 'IMG_1.jpeg', 'image/jpeg', 'IMG_1.jpeg', 4)")
+        con.execute('insert into message_attachment_join values (2, 1)')
+        con.commit()
+        mac = self.messages_db('mac.db', handles, chats, [
+            ('edited', 'See you at 6', 1, 0, 0, None, {'date_edited': later(300)}),            # and the Mac has lost its chat
+            ('unsent', None, 1, 0, 60, 1, {'date_retracted': later(90)}),
+            ('on-phone', 'As it was', 1, 0, 120, 1),
+            ('twice', 'Third try', 1, 0, 180, 1, {'date_edited': later(400)}),
+            ('lost-here', 'After', 1, 0, 240, 1, {'date_edited': later(300)})])
+        got, notes = self.read_messages(phone, mac)
+        self.assertEqual({k: r['text'] for k, r in got.items()}, {
+            'edited': 'See you at 6', 'unsent': '[unsent message]', 'on-phone': 'Edited on the phone', 'twice': 'Third try', 'lost-here': 'After'})
+        self.assertEqual({r['thread'] for r in got.values()}, {'one-a'}, 'and each keeps the chat one of the copies knows')
+        self.assertEqual(got['twice']['meta']['edited'], common.from_apple(later(400)))
+        self.assertIn('unsent', got['unsent']['meta'])
+        self.assertNotIn('attachments', got['unsent']['meta'], 'what was attached is gone with it')
 
     def test_imessage_attachment_markers_never_reach_the_text(self):
         def typedstream(text):  # the part of an NSAttributedString typedstream decode_attributed_body reads
@@ -332,6 +359,38 @@ class PhoneTests(unittest.TestCase):
         self.assertEqual(ring['title'], 'Activity rings')
         self.assertTrue(ring['text'].startswith('Activity rings: move 412/500 kcal, exercise 31 min, 9000 steps'))
 
+    def test_a_night_two_trackers_recorded_counts_once(self):
+        con = self.db()
+        con.executescript('''
+          create table samples(data_id, data_type, start_date, end_date);
+          create table objects(data_id, provenance, type);
+          create table data_provenances(tz_name, origin_product_type, source_id);
+          create table category_samples(data_id, value);
+          insert into data_provenances values ('UTC','watch',1), (null,'mat',2), ('UTC','phone',3);
+        ''')
+        in_bed, asleep, awake, core, deep, rem = range(6)
+        nights = [[(1, core, 0, 4), (1, awake, 4, 4.5), (1, deep, 4.5, 6), (1, rem, 6, 7), (1, in_bed, 0, 8),  # hours from 11 pm
+                   (2, core, 0, 3), (2, deep, 3, 5), (2, asleep, 0, 8), (3, asleep, 0, 8), (3, in_bed, 0, 8)],
+                  [(2, asleep, 0, 4), (3, asleep, 0, 4), (3, asleep, 3, 7)]]                                  # neither has stages
+        did = 0
+        for i, night in enumerate(nights):
+            for source, stage, start, end in night:
+                did += 1
+                t = 700000000 + i * 86400
+                con.execute('insert into samples values (?,63,?,?)', (did, t + start * 3600, t + end * 3600))
+                con.execute('insert into objects values (?,?,1)', (did, source))
+                con.execute('insert into category_samples values (?,?)', (did, stage))
+        con.commit()
+        with patch.object(health, 'DB', self.root / 'fixture.db'):
+            health.main()
+        one, two = [r for r in self.records('health') if r['kind'] == 'sleep']
+        hours = lambda r: {k[:-4]: v / 60 for k, v in r['meta'].items() if k.endswith('_min')}
+        self.assertEqual(hours(one), {'asleep': 7.5, 'in_bed': 8, 'core': 4, 'awake': 0.5, 'deep': 1.5, 'rem': 1},
+                         "the watch's stages, then the hour after it that the others have; its half hour awake")
+        self.assertTrue(one['text'].startswith('Slept 7.5 h'), one['text'])
+        self.assertEqual(hours(two), {'asleep': 7})
+        self.assertEqual(len(self.records('health_samples')), did, 'every sample is still kept')
+
     def test_ileapp_retains_whatsapp_bursts_but_collapses_join_duplicates(self):
         con = self.db()
         con.execute('create table messages(conversation, direction, timestamp, message)')
@@ -347,6 +406,34 @@ class PhoneTests(unittest.TestCase):
             self.assertEqual(len(rows), count)
             self.assertEqual(rows[0]['author'], 'me')
             self.assertEqual(rows[0]['thread'], 'chat')
+
+    def test_ileapp_leaves_out_device_and_sim_ids(self):
+        # Made-up values, shaped like the real ones.
+        con = self.db()
+        con.execute('create table device_data(property, property_value)')
+        con.executemany('insert into device_data values (?, ?)', [
+            ('ProductVersion', '18.7'), ('imeis', "['350000000000017']"), ('ReportedPhoneNumber', '+14155550100'),
+            ('SerialNumber', 'XQ17SERIAL'), ('Unique Identifier', '00008101-TEST'),
+            ('UniqueDeviceID', '00008101-TEST'), ('InternationalMobileEquipmentIdentity', '350000000000017')])
+        con.execute('create table backup_info(device_name, imei, iccid, phone_number)')
+        con.execute('insert into backup_info values ("Ada\'s iPhone", "350000000000017", "8901260000000000017", "+14155550100")')
+        ileapp.write_module('deviceDatam', [('Device Information', {'name': 'Device Data', 'tablename': 'device_data',
+                            'artifact_key': 'deviceDatam', 'column_map': {}, 'object_columns': []})], con, {}, 'fixture', {}, {})
+        ileapp.write_module('iTunesBackupInfo', [('iTunes Backup', {'name': 'iTunes Backup Information', 'tablename': 'backup_info',
+                            'artifact_key': 'iTunesBackupInfo', 'column_map': {}, 'object_columns': []})], con, {}, 'fixture', {}, {})
+        raw = json.dumps(self.records('phone_devicedatam') + self.records('phone_itunesbackupinfo'))
+        for value in ('350000000000017', '8901260000000000017', 'XQ17SERIAL', '00008101-TEST'):
+            self.assertNotIn(value, raw)
+        self.assertIn('18.7', raw)
+        self.assertIn('+14155550100', raw)  # your own number stays
+
+    def test_ileapp_keeps_a_row_whose_name_only_mentions_an_id_number(self):
+        con = self.db()
+        con.execute('create table shortcuts(name, folder, created, uses, colour)')
+        con.execute('insert into shortcuts values ("Find my serial number", "Work", "2026-01-01", "3", "blue")')
+        ileapp.write_module('shortcuts', [('Shortcuts', {'name': 'Shortcuts', 'tablename': 'shortcuts',
+                            'artifact_key': 'shortcuts', 'column_map': {}, 'object_columns': []})], con, {}, 'fixture', {}, {})
+        self.assertIn('Find my serial number', json.dumps(self.records('phone_shortcuts')))
 
     def test_wechat_group_sender_and_compressed_text(self):
         conv = ileapp.CONVERSATIONS['weChatMessages']

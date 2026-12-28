@@ -8,24 +8,24 @@ export type KeyKind = 'anthropic' | 'openai' | 'tinker'; // the API keys the app
 export interface ProviderInfo {
   id: AskProvider;
   harness: 'claude-code' | 'codex';
-  name: string; // the harness
-  auth: string; // how it's signed in, as a row title
-  short: string; // the same in a few words, for the toolbar
+  name: string; // who does the work
+  auth: string; // how it's signed in (for a model on this Mac, what runs it), as a row title
   cloud: boolean; // the data leaves this Mac
   needsKey?: KeyKind;
   models: string[]; // offered in its menu, the default first (a local server's own are in LocalStatus)
 }
 
-const CLAUDE_MODELS = ['claude-sonnet-5-5', 'claude-fable-5-2', 'claude-opus-5-6', 'claude-opus-5-5', 'claude-sonnet-5-6', 'claude-haiku-5-5'];
+const CLAUDE_MODELS = ['claude-opus-5-6', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
 // Codex's, as it listed them on 2026-12-21: for a Mac whose Codex hasn't saved a list of its own yet (main/ask.ts codexModels).
 export const GPT_MODELS = ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-luna'];
+// In the order their menus list them. What's picked for a new library isn't the first: recommendedProvider, below.
 export const PROVIDERS: ProviderInfo[] = [
-  { id: 'claude-code', harness: 'claude-code', name: 'Claude Code', auth: 'Your claude.ai account', short: 'claude.ai account', cloud: true, models: CLAUDE_MODELS },
-  { id: 'anthropic', harness: 'claude-code', name: 'Claude Code', auth: 'An Anthropic API key', short: 'API key', cloud: true, needsKey: 'anthropic', models: CLAUDE_MODELS },
-  { id: 'codex', harness: 'codex', name: 'Codex', auth: 'Your ChatGPT account', short: 'ChatGPT account', cloud: true, models: GPT_MODELS },
-  { id: 'openai', harness: 'codex', name: 'Codex', auth: 'An OpenAI API key', short: 'API key', cloud: true, needsKey: 'openai', models: GPT_MODELS },
+  { id: 'codex', harness: 'codex', name: 'Codex', auth: 'Your ChatGPT account', cloud: true, models: GPT_MODELS },
+  { id: 'openai', harness: 'codex', name: 'Codex', auth: 'An OpenAI API key', cloud: true, needsKey: 'openai', models: GPT_MODELS },
+  { id: 'claude-code', harness: 'claude-code', name: 'Claude Code', auth: 'Your claude.ai account', cloud: true, models: CLAUDE_MODELS },
+  { id: 'anthropic', harness: 'claude-code', name: 'Claude Code', auth: 'An Anthropic API key', cloud: true, needsKey: 'anthropic', models: CLAUDE_MODELS },
   // Codex only as the harness (the free CLI that runs the lookups): the model is the one on this Mac, no OpenAI account.
-  { id: 'local', harness: 'codex', name: 'Codex harness', auth: 'A model on this Mac', short: 'local model', cloud: false, models: [] },
+  { id: 'local', harness: 'codex', name: 'A model on this Mac', auth: 'Ollama or LM Studio', cloud: false, models: [] },
 ];
 export const PROVIDER = Object.fromEntries(PROVIDERS.map((p) => [p.id, p])) as Record<AskProvider, ProviderInfo>;
 // Your model, the model of you that replies in Query a Past You, runs on any of these too, picked on its own in AI Settings
@@ -35,9 +35,10 @@ export const YOUR_MODEL: AskProvider = 'codex';
 export const TEACHER: AskProvider = 'codex';
 // One of them in a sentence, as who writes: "Codex", "Claude Code", "the model on this Mac".
 export const aiName = (p: AskProvider) => (p === 'local' ? 'the model on this Mac' : PROVIDER[p].name);
-// "Codex (your ChatGPT account)", "Claude Code (an Anthropic API key)": the AI picked, in a sentence.
+// "Codex (your ChatGPT account)", "Claude Code (an Anthropic API key)", "a model on this Mac": the AI picked, in a sentence.
 export const providerLabel = (id: string) => {
   const p = PROVIDER[id as AskProvider];
+  if (p?.id === 'local') return 'a model on this Mac';
   return p ? `${p.name} (${p.auth.charAt(0).toLowerCase()}${p.auth.slice(1)})` : 'the AI picked';
 };
 
@@ -85,12 +86,22 @@ export const LINKS = {
 // against Anthropic's and OpenAI's docs; shown before first use and under the composer after.
 // done: the same once the person has checked it, for the line under the composer.
 export interface Retention { short: string; done: string; detail: string[]; link: { label: string; url: string }; confirm: string }
+// What a provider is sent (the first of its detail), by what it's for: Ask, your model in Query a Past You, or the
+// examples your own model learns from.
+export type SentFor = 'ask' | 'you' | 'training';
+const SENT: Record<SentFor, string> = {
+  ask: 'Questions, your name and a list of your sources, and the records and photos the assistant looks at to answer, go to',
+  you: 'What you text a past you, and the messages and records it looks at to answer as you, go to',
+  training: 'The conversations your examples are written from, and the records looked at for them, go to',
+};
+export const retentionDetail = (r: Retention, sent: SentFor = 'ask'): string[] => (sent === 'ask' ? r.detail
+  : r.detail.map((d) => d.replace(SENT.ask, SENT[sent]).replace(/, as do the pages Claude works on in your browser for Do It for Me/, '')));
 export const RETENTION: Partial<Record<AskProvider, Retention>> = {
   'claude-code': {
     short: 'Make sure "Help improve Claude" is off in claude.ai → Settings → Privacy, so your data isn\'t used for training or kept for years.',
     done: '"Help improve Claude" is off.',
     detail: [
-      'Questions, and the records and photos the assistant looks at to answer them, go to Anthropic under your claude.ai plan, as do the pages Claude works on in your browser for Do It for Me.',
+      'Questions, your name and a list of your sources, and the records and photos the assistant looks at to answer, go to Anthropic under your claude.ai plan, as do the pages Claude works on in your browser for Do It for Me.',
       'In claude.ai, open Settings → Privacy and turn off "Help improve Claude". Off, your chats aren\'t used to train models and are kept 30 days. On, they can be used for training and kept up to 5 years.',
       'Rating an answer with thumbs up or down keeps that conversation longer, whatever the setting.',
     ],
@@ -101,7 +112,7 @@ export const RETENTION: Partial<Record<AskProvider, Retention>> = {
     short: 'Make sure "Improve the model for everyone" is off in ChatGPT → Settings → Data controls, so your data isn\'t used for training.',
     done: '"Improve the model for everyone" is off.',
     detail: [
-      'Questions, and the records and photos the assistant looks at to answer them, go to OpenAI under your ChatGPT plan.',
+      'Questions, your name and a list of your sources, and the records and photos the assistant looks at to answer, go to OpenAI under your ChatGPT plan.',
       'In ChatGPT, open Settings → Data controls and turn off "Improve the model for everyone". It covers Codex too.',
       'Giving feedback on a reply lets OpenAI use that whole conversation, whatever the setting.',
     ],
@@ -112,7 +123,7 @@ export const RETENTION: Partial<Record<AskProvider, Retention>> = {
     short: 'Anthropic keeps API requests up to 30 days unless your organization has zero data retention. Check it in the Claude Console.',
     done: 'Anthropic keeps API requests 30 days at most.',
     detail: [
-      'Questions, and the records and photos the assistant looks at to answer them, go to Anthropic\'s API. Anthropic doesn\'t train on API data.',
+      'Questions, your name and a list of your sources, and the records and photos the assistant looks at to answer, go to Anthropic\'s API. Anthropic doesn\'t train on API data.',
       'By default Anthropic deletes API requests and responses within 30 days. Zero data retention, where nothing is kept, is an arrangement Anthropic approves for an organization: check Settings → Privacy Controls → Data retention period in the Claude Console.',
       'The Fable models need 30-day retention even with zero data retention.',
     ],
@@ -123,7 +134,7 @@ export const RETENTION: Partial<Record<AskProvider, Retention>> = {
     short: 'OpenAI keeps API requests up to 30 days unless your organization has zero data retention, which OpenAI must approve.',
     done: 'OpenAI keeps API requests 30 days at most.',
     detail: [
-      'Questions, and the records and photos the assistant looks at to answer them, go to OpenAI\'s API. OpenAI doesn\'t train on API data unless you opt in.',
+      'Questions, your name and a list of your sources, and the records and photos the assistant looks at to answer, go to OpenAI\'s API. OpenAI doesn\'t train on API data unless you opt in.',
       'OpenAI keeps API requests up to 30 days to watch for abuse. Zero data retention needs OpenAI\'s approval for your organization.',
     ],
     link: { label: 'Data controls in the OpenAI platform', url: 'https://developers.openai.com/api/docs/guides/your-data' },
@@ -148,6 +159,7 @@ export interface AskSettings {
   models: Partial<Record<AskProvider, string>>; // the one picked; none: the default (modelNow)
   modelMenu?: boolean; // picked from the menu there is now, not typed (store.ts normalizeAsk)
   yours?: AskProvider; // what your model runs on, once it's been picked (YOUR_MODEL until then)
+  yoursFollows?: boolean; // not picked itself: what setting AI up came to (main.ts askView, askOp)
   yourModels?: Partial<Record<AskProvider, string>>; // and the model each runs for it, once one's been set there
   localServer: LocalServer;
   localUrl: string; // its address
@@ -155,10 +167,10 @@ export interface AskSettings {
 }
 export const DEFAULT_ASK: AskSettings = { provider: 'claude-code', models: {}, modelMenu: true, localServer: 'ollama', localUrl: LOCAL_SERVERS.ollama.url, retention: {} };
 
-// The settings as your model runs: what's picked for it, with its own models. The rest (keys, the local server, the data
+// The settings as your model runs: what's picked for it, with its own models (on this Mac, your assistant's until one is). The rest (keys, the local server, the data
 // settings you checked) is the same for both.
 export function yourSettings(s: AskSettings): AskSettings {
-  return { ...s, provider: s.yours ?? YOUR_MODEL, models: s.yourModels ?? {} };
+  return { ...s, provider: s.yours ?? YOUR_MODEL, models: { ...(s.models.local ? { local: s.models.local } : {}), ...s.yourModels } };
 }
 // The models offered for one, the default first: what Codex lists on this Mac, else the built-in ones.
 export const modelsOf = (v: { gpt?: string[] }, p: AskProvider): string[] => (PROVIDER[p]?.models === GPT_MODELS && v.gpt?.length ? v.gpt : PROVIDER[p]?.models ?? []);
@@ -232,10 +244,10 @@ export function needText(n: AgentNeed): string {
       : 'Claude Code isn\'t signed in on this Mac. Sign In opens claude.ai\'s sign-in in your browser.';
     case 'key': return n.key === 'anthropic' ? 'Claude Code needs your Anthropic API key to answer.'
       : 'Codex needs your OpenAI API key to answer.';
-    case 'local': return `Nothing is answering at ${hostOf(n.url)}. Open ${LOCAL_SERVERS[n.server]?.name ?? 'the model server'}, then try again.`;
+    case 'local': return `${LOCAL_SERVERS[n.server]?.name ?? 'The model server'} isn't running. Open it, then try again.`;
     case 'local-address': return `${hostOf(n.url)} isn't on this Mac. Use the address your model server shows, like ${LOCAL_SERVERS.ollama.url}.`;
     case 'local-model': return n.models.length
-      ? `Pick one of the models ${LOCAL_SERVERS[n.server]?.name ?? 'your model server'} has (${n.models.slice(0, 4).join(', ')}${n.models.length > 4 ? '…' : ''}). With none picked, Codex would download its own, about 13 GB.`
+      ? `Pick one of the models ${LOCAL_SERVERS[n.server]?.name ?? 'your model server'} has: ${n.models.slice(0, 4).join(', ')}${n.models.length > 4 ? '…' : '.'}`
       : `${LOCAL_SERVERS[n.server]?.name ?? 'Your model server'} has no models yet. Download one there (gpt-oss works best), then pick it.`;
   }
 }
@@ -250,32 +262,35 @@ export type AskFix = 'sign-in' | 'key' | 'model' | 'local' | 'install';
 export const companyOf = (p: AskProvider) => (PROVIDER[p]?.harness === 'codex' ? 'OpenAI' : 'Anthropic');
 export const keyCompany = (k: KeyKind) => ({ anthropic: 'Anthropic', openai: 'OpenAI', tinker: 'Tinker' })[k];
 
+// What the app itself stops an answer with (main/ask.ts): its lookups didn't start, or it made more of them than one gets.
+export const NO_LIBRARY = 'It couldn\'t open your library just now. Try again, or see Setup Checks.';
+export const TOO_MUCH = 'That was too much for one answer. Ask about less at once.';
+
 // An agent's own error (its last words, or stderr) as a sentence with a way forward. The raw text stays under Details.
 export function explainError(provider: AskProvider, raw: string, opts: { localUrl?: string; localServer?: LocalServer; model?: string } = {}): { text: string; fix?: AskFix } {
   const info = PROVIDER[provider];
-  const who = info?.name ?? 'The agent';
   const company = companyOf(provider);
   const r = raw || '';
   const server = LOCAL_SERVERS[opts.localServer ?? 'ollama']?.name ?? 'the model server';
   if (/isn't on this Mac/i.test(r)) return { text: r.split('\n')[0], fix: 'install' };
   // What the app itself said, already in plain words.
   if (/^Pick one of the models/.test(r)) return { text: r.split('\n')[0], fix: 'model' };
-  if (/^(The app's lookup tools didn't start|It took more steps than an answer gets)/.test(r)) return { text: r.split('\n')[0] };
+  if (r.startsWith(NO_LIBRARY) || r.startsWith(TOO_MUCH)) return { text: r.split('\n')[0] };
   // A model on this Mac's own troubles: no tools, the server too old for Codex, or the question not fitting.
   if (provider === 'local' && /does not support tools|doesn't support tools|tools? (is|are) not supported|no tool support/i.test(r)) {
-    return { text: `${opts.model && opts.model !== 'default' ? `“${opts.model}”` : 'That model'} can't use tools, so it can't look anything up. Pick one that can, like gpt-oss, under AI Settings.`, fix: 'model' };
+    return { text: 'That model can\'t read your library. Pick another, like gpt-oss, in AI Settings.', fix: 'model' };
   }
   if (provider === 'local' && (/is too old|requires (ollama|lm studio)|update (ollama|lm studio)|minimum version/i.test(r) || (/\b404\b/.test(r) && /responses/i.test(r)))) {
-    return { text: `${server} is too old for Codex. Update it, then try again.`, fix: 'local' };
+    return { text: `Update ${server}, then try again.`, fix: 'local' };
   }
   if (/context (length|window)|maximum context|num_ctx|prompt is too long|too many tokens|input is too long/i.test(r)) {
     return provider === 'local'
-      ? { text: `The question and Codex's instructions don't fit in what ${server} keeps of a conversation. Raise its context length (64k or more) in ${server}'s settings, then try again.`, fix: 'local' }
+      ? { text: `Set ${server}'s context length to 64k or more in its settings, then try again.`, fix: 'local' }
       : { text: 'That was too much for one answer. Start a new conversation, or ask about less at once.' };
   }
   if (/^Add your .* API key first/i.test(r)) return { text: r.split('\n')[0], fix: 'key' };
   if (provider === 'local' && /ECONNREFUSED|connection refused|error sending request|failed to connect|couldn't connect|connect error|tcp connect|os error 61|no running|not running|ollama serve|is it running|unreachable/i.test(r)) {
-    return { text: `Nothing is answering at ${hostOf(opts.localUrl ?? LOCAL_SERVERS.ollama.url)}. Open ${server}, then try again.`, fix: 'local' };
+    return { text: `${server} isn't running. Open it, then try again.`, fix: 'local' };
   }
   if (provider !== 'local' && /invalid api key|invalid x-api-key|invalid_api_key|incorrect api key|\/login|not logged in|log in|sign in|signing in|401|unauthori[sz]ed|authentication|expired|credentials/i.test(r)) {
     switch (provider) {
@@ -291,27 +306,31 @@ export function explainError(provider: AskProvider, raw: string, opts: { localUr
   if (/credit balance|insufficient_quota|exceeded your current quota|billing/i.test(r)) {
     return { text: `Your ${company} account is out of credit. Add some in its console, then try again.` };
   }
-  if (/usage limit|limit reached|reached your limit|out of extra usage/i.test(r)) {
-    return { text: `You've reached your ${provider === 'codex' ? 'ChatGPT' : 'claude.ai'} usage limit for now. Try again later, or choose another way to answer under AI Settings.` };
-  }
-  if (/rate.?limit|too many requests|\b429\b|overloaded|\b529\b|\b503\b/i.test(r)) {
+  // Too many at once passes in a minute ("Rate limit reached… tokens per min"); a plan's limit, or an account's, doesn't.
+  const spent = /usage limit|reached your limit|out of extra usage/i.test(r);
+  if (!spent && /rate.?limit|too many requests|\b429\b|overloaded|\b529\b|\b503\b/i.test(r)) {
     return { text: `${provider === 'local' ? server : company} is busy right now. Try again in a minute.` };
+  }
+  if (spent || /limit reached/i.test(r)) {
+    return { text: provider === 'codex' || provider === 'claude-code'
+      ? `You've reached your ${provider === 'codex' ? 'ChatGPT' : 'claude.ai'} usage limit for now. Try again later, or choose another way to answer under AI Settings.`
+      : `Your ${company} account has reached its usage limit. Raise it in its console, or choose another way to answer under AI Settings.` };
   }
   if (provider !== 'local' && /ENOTFOUND|getaddrinfo|ETIMEDOUT|ECONNRESET|network|offline|unable to connect|connection error|timed out/i.test(r)) {
     return { text: `Couldn't reach ${company}. Check that this Mac is online, then try again.` };
   }
-  return { text: `${who} stopped before it answered.` };
+  return { text: `${info ? info.name : 'Your assistant'} stopped before it answered.` };
 }
 
 // What happens in one answer, as it streams and as it's saved.
 export type AskEvent =
   | { t: 'text'; text: string } // a piece of the answer (or a whole block, from the command-line agents)
   // What the agent thought on the way, as it sends it (a summary of its thinking): pieces as they come from Claude Code,
-  // a whole block from Codex. seconds: how long these thoughts had taken so far. Shown, never sent back to it.
+  // a whole block from Codex. seconds: how long these thoughts had taken so far. Kept, not shown, and never sent back to it.
   | { t: 'thinking'; text: string; seconds?: number }
   | { t: 'tool'; id: string; name: string; input: unknown }
   | { t: 'tool_result'; id: string; text: string; error: boolean; seconds?: number; images?: number }
-  | { t: 'notice'; text: string }
+  | { t: 'notice'; text: string } // what it's waiting for, said while it's the last thing that happened; '': the wait is over
   | { t: 'error'; text: string };
 
 export interface AskTurn {
@@ -326,6 +345,8 @@ export interface AskTurn {
   error?: string; // what went wrong, in plain words
   errorDetail?: string; // the agent's own words, shown under Details
   fix?: AskFix;
+  kept?: AskTurn; // while it's asked again: the answer it had, there again when no new one comes
+  missed?: { error: string; errorDetail?: string; fix?: AskFix }; // asked again, and that went wrong: the answer is the one from before
 }
 
 export interface AskConversation { id: string; title: string; createdAt: string; updatedAt: string; turns: AskTurn[] }
@@ -360,27 +381,6 @@ export function addEvent(turn: Pick<AskTurn, 'provider' | 'events'>, e: AskEvent
   } else turn.events.push(e);
 }
 
-// The agent's thinking in a turn, in order: each stretch of it, and how many lookups it made before the next.
-export interface Thoughts { parts: ({ kind: 'thought'; text: string } | { kind: 'looked'; n: number })[]; seconds: number }
-export function thoughtsOf(events: AskEvent[]): Thoughts {
-  const parts: Thoughts['parts'] = [];
-  let seconds = 0;
-  let looked = 0;
-  for (const e of events) {
-    if (e.t === 'tool') looked++;
-    if (e.t !== 'thinking') continue;
-    seconds += e.seconds ?? 0;
-    const text = e.text.trim();
-    if (!text) continue; // its thinking left out (Claude's, unless asked for): nothing to show
-    const prev = parts[parts.length - 1];
-    if (looked && prev) parts.push({ kind: 'looked', n: looked });
-    if (prev?.kind === 'thought' && !looked) prev.text += `\n\n${text}`;
-    else parts.push({ kind: 'thought', text });
-    looked = 0;
-  }
-  return { parts, seconds };
-}
-
 // The answer's text: the text after the last tool call (what came before it was the assistant thinking aloud).
 export function answerOf(events: AskEvent[]): string {
   let last = -1;
@@ -388,6 +388,27 @@ export function answerOf(events: AskEvent[]): string {
     if (e.t === 'tool' || e.t === 'tool_result') last = i;
   });
   return events.slice(last + 1).filter((e): e is Extract<AskEvent, { t: 'text' }> => e.t === 'text').map((e) => e.text.trim()).join('\n\n');
+}
+
+// Whether something was looked up for an answer, and came back. Codex's own shell commands aren't lookups.
+const lookedUp = (t: AskTurn) => {
+  const found = new Set(t.events.flatMap((e) => (e.t === 'tool_result' && !e.error ? [e.id] : [])));
+  return t.events.some((e) => e.t === 'tool' && e.name !== 'shell' && found.has(e.id));
+};
+// What needs no lookup: a hello or a thank you (nothing but these words), or asking about the assistant itself.
+const PLEASANTRIES = new Set(('hi hey hello yo there good morning afternoon evening night thanks thank thx you so much very a lot ok okay sure yes no yeah '
+  + 'cool nice great perfect awesome got it that bye test testing help please claude codex').split(' '));
+const ABOUT_IT = /\b(?:who|what) are you\W*$|\bwhat can (?:you|i) (?:do|ask|help)\b|\bhow do(?:es)? (?:you|this|it) work\b/i;
+// Whether an answer may not be from your data: nothing was looked up for it (a model on this Mac often skips that), nor for
+// an answer before it, which a follow-up can rest on. Never for small talk, for an answer that only asks something back or
+// offers to help, or for one that has nothing to do with you (you asked for a joke).
+export function maybeNotYours(turns: AskTurn[], at: number): boolean {
+  const t = turns[at];
+  if (!t?.answer.trim() || t.error || t.stopped || lookedUp(t)) return false;
+  if (turns.slice(0, at).some((x) => x.answer && !x.error && !x.stopped && lookedUp(x))) return false;
+  if (ABOUT_IT.test(t.question) || (t.question.toLowerCase().match(/[a-z]+/g) ?? []).every((w) => PLEASANTRIES.has(w))) return false;
+  const says = t.answer.split(/(?<=[.!?…])\s+|\n+/).filter((x) => x.trim() && !/\?\W*$/.test(x) && !/\b(?:let me know|if you|feel free|happy to)\b/i.test(x));
+  return says.length > 0 && (/\b(?:i|my|mine|myself|we|our|ours|us)\b/i.test(t.question) || says.some((x) => /\byou(?:r|rs|rself)?\b/i.test(x)));
 }
 
 // "claude-sonnet-5-5" -> "Sonnet 5.5", "gpt-6.2-sol" -> "GPT-6.2 Sol"; other names as they are.
@@ -405,28 +426,6 @@ export function modelLabel(id: string): string {
   }
   return id;
 }
-
-// One line for a tool call: the query, the search, the first line of code.
-export function describeTool(name: string, input: unknown): string {
-  const a = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
-  const line = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim();
-  switch (name) {
-    case 'sql': return line(a.query);
-    case 'search': {
-      const filters = ['source', 'kind', 'thread', 'author', 'after', 'before'].filter((k) => a[k]).map((k) => `${k} ${line(a[k])}`);
-      return [line(a.query) ? `"${line(a.query)}"` : 'by time', ...filters].join(' · '); // no words: records by time
-    }
-    case 'python': return String(a.code ?? '').split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#')) ?? '';
-    case 'read_file':
-    case 'view_image': return `record #${line(a.rowid)}${a.file !== undefined ? `, file ${line(a.file)}` : ''}`;
-    case 'shell': return line(a.command);
-    default: return typeof input === 'string' ? line(input) : line(JSON.stringify(input ?? {}));
-  }
-}
-
-export const TOOL_LABEL: Record<string, string> = {
-  sql: 'Database', search: 'Search', python: 'Python', read_file: 'Read file', view_image: 'Looked at', shell: 'Shell',
-};
 
 // A short title from the first question.
 export function titleOf(question: string): string {

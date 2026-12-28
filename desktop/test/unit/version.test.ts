@@ -63,11 +63,10 @@ test('what\'s new: every version since the one you had, up to this one', () => {
 });
 
 test('the build, in words', () => {
-  const built = { version: '0.3.0', commit: 'a1b2c3d', date: '2026-10-20T18:00:00Z' };
-  assert.equal(inZone('America/Los_Angeles', () => buildNote(built)), 'a1b2c3d, built Oct 20, 2026');
-  assert.equal(inZone('Asia/Tokyo', () => buildNote(built)), 'a1b2c3d, built Oct 21, 2026', 'the day on this Mac');
-  assert.equal(buildNote({ version: '0.3.0', commit: 'a1b2c3d', modified: true, date: null, source: true }), 'a1b2c3d with changes, run from source');
-  assert.equal(buildNote({ version: '0.3.0', commit: null, date: null }), '', 'a copy from Download ZIP, built before builds were stamped');
+  const built = { version: '0.3.0', date: '2026-10-20T18:00:00Z' };
+  assert.equal(inZone('America/Los_Angeles', () => buildNote(built)), 'built Oct 20, 2026');
+  assert.equal(inZone('Asia/Tokyo', () => buildNote(built)), 'built Oct 21, 2026', 'the day on this Mac');
+  assert.equal(buildNote({ version: '0.3.0', date: null }), '', 'run from source, or built before builds were stamped');
 });
 
 // The version is package.json's: the changelog's newest entry is it. (The README doesn't name it any more.)

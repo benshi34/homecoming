@@ -13,6 +13,9 @@ export interface JobSpec {
   args?: string[];
   stdin?: string; // e.g. the iPhone backup password: handed to the process, then dropped
   background?: boolean; // started by the app itself (the daily read, an index rebuild): runs at background priority
+  asked?: boolean; // the person asked for this read: that it found nothing is said too
+  first?: boolean; // this Mac's first read (shared/types.ts)
+  last?: boolean; // a run of its own, after everything else that's waiting: nothing is folded into it
 }
 
 export interface Job extends JobSpec {
@@ -22,8 +25,17 @@ export interface Job extends JobSpec {
   finished: string[]; // connectors this run has done, in order
   startedAt?: string;
   lastLine?: string;
+  plan?: JobView['plan'];
+  took: Record<string, number>;
+  brought: Record<string, number>;
+  currentAt?: string;
+  through?: JobView['through'];
   log: string[];
 }
+
+// What the window is told of a job.
+export const jobView = ({ id, kind, label, sourceIds, connectors, state, current, finished, startedAt, lastLine, plan, took, brought, currentAt, through, first }: Job): JobView =>
+  ({ id, kind, label, sourceIds, connectors, state, current, finished: [...finished], startedAt, lastLine, plan, took: { ...took }, brought: { ...brought }, currentAt, through, first });
 
 export type Runner = (job: Job, onEvent: (e: BridgeEvent) => void) => { done: Promise<StreamResult>; kill(): void };
 
@@ -71,13 +83,14 @@ export class JobQueue {
   }
 
   add(spec: JobSpec): Job {
-    if (MERGEABLE.includes(spec.kind)) {
-      const queued = this.jobs.find((j) => j.state === 'queued' && j.kind === spec.kind);
+    if (MERGEABLE.includes(spec.kind) && !spec.last) {
+      const queued = this.waiting(spec.kind);
       if (queued) {
         queued.sourceIds = [...new Set([...queued.sourceIds, ...spec.sourceIds])];
         queued.connectors = [...new Set([...queued.connectors, ...spec.connectors])];
         if (spec.args) queued.args = [...new Set([...(queued.args ?? []), ...spec.args])]; // an import's --reread
         if (!spec.background) delete queued.background; // someone asked for it: not in the background any more
+        if (spec.asked) queued.asked = true;
         if (spec.kind === 'connectors') queued.label = labelFor(queued);
         this.changed();
         return queued;
@@ -86,41 +99,51 @@ export class JobQueue {
       const run = this.running?.job;
       if (run && run.kind === spec.kind && spec.connectors.every((c) => run.connectors.includes(c))
         && spec.sourceIds.every((s) => run.sourceIds.includes(s)) && spec.kind === 'connectors') {
+        if (spec.asked) run.asked = true;
         return run;
       }
     }
     return this.push(spec);
   }
 
+  private waiting(kind: JobSpec['kind']): Job | undefined {
+    return this.jobs.find((j) => j.state === 'queued' && j.kind === kind && !j.last);
+  }
+
   private push(spec: JobSpec): Job {
-    const job: Job = { ...spec, id: `job-${++this.seq}`, state: 'queued', finished: [], log: [] };
-    this.jobs.push(job);
+    const job: Job = { ...spec, id: `job-${++this.seq}`, state: 'queued', finished: [], took: {}, brought: {}, log: [] };
+    const last = spec.last ? -1 : this.jobs.findIndex((j) => j.state === 'queued' && j.last);
+    this.jobs.splice(last < 0 ? this.jobs.length : last, 0, job);
     this.changed();
     this.pump();
     return job;
   }
 
-  // A setting a connector reads when its process starts has changed. If the running job still has that connector to
-  // do, it's stopped and what it hadn't finished is queued again, so the connector starts over under the new setting.
-  // Otherwise spec (when given) is queued as a run of its own, never folded into the running job: that one started
-  // under the old setting. Returns the job that will run the connector, or null.
-  restartFor(connector: string, spec?: JobSpec): Job | null {
+  // A setting some connectors read when their process starts has changed. If the running job still has one of them to
+  // do, it's stopped, and what it hadn't finished is queued again with spec's (one it had finished was read under the
+  // old setting too). Otherwise spec (when given) is queued as a run of its own, never folded into the running job:
+  // that one started under the old setting. Returns the job that will run them, or null.
+  restartFor(connectors: string[], spec?: JobSpec): Job | null {
     const run = this.running?.job;
-    if (run && run.kind === 'connectors' && run.connectors.includes(connector) && !run.finished.includes(connector)) {
-      const left = run.connectors.filter((c) => !run.finished.includes(c));
+    if (run && run.kind === 'connectors' && connectors.some((c) => run.connectors.includes(c) && !run.finished.includes(c))) {
+      const left = [...new Set([...run.connectors.filter((c) => !run.finished.includes(c)), ...(spec?.connectors ?? [])])];
       const again: JobSpec = {
-        kind: run.kind, label: '', connectors: left, ...(run.background ? { background: true } : {}),
-        sourceIds: run.sourceIds.filter((id) => {
+        kind: run.kind, label: '', connectors: left, ...(run.background ? { background: true } : {}), ...(run.asked ? { asked: true } : {}), ...(run.last ? { last: true } : {}), ...(run.first ? { first: true } : {}),
+        sourceIds: [...new Set([...run.sourceIds, ...(spec?.sourceIds ?? [])])].filter((id) => {
           const c = CATALOG.find((s) => s.id === id)?.connector;
           return !c || left.includes(c);
         }),
       };
       again.label = labelFor(again);
       this.cancel(run.id);
-      return this.push(again);
+      return this.after(again);
     }
-    if (!spec) return null;
-    return this.jobs.some((j) => j.state === 'queued' && j.kind === spec.kind) ? this.add(spec) : this.push(spec);
+    return spec ? this.after(spec) : null;
+  }
+
+  // A run of its own, once the running job is over: with the one already waiting, if there is one.
+  after(spec: JobSpec): Job {
+    return this.waiting(spec.kind) && !spec.last ? this.add(spec) : this.push(spec);
   }
 
   cancel(id: string): boolean {
@@ -167,8 +190,7 @@ export class JobQueue {
   }
 
   list(): JobView[] {
-    return this.jobs.map(({ id, kind, label, sourceIds, connectors, state, current, finished, startedAt, lastLine }) =>
-      ({ id, kind, label, sourceIds, connectors, state, current, finished: [...finished], startedAt, lastLine }));
+    return this.jobs.map(jobView);
   }
 
   get(id: string): Job | undefined {
@@ -182,8 +204,13 @@ export class JobQueue {
     job.state = 'running';
     job.startedAt = this.now().toISOString();
     const handle = this.runner(job, (e) => {
-      if (e.type === 'start') job.current = e.connector;
+      if (e.type === 'plan') job.plan = e.seconds;
+      if (e.type === 'start') Object.assign(job, { current: e.connector, currentAt: this.now().toISOString(), through: undefined });
+      if (e.type === 'progress') job.through = { done: e.done, total: e.total };
       if (e.type === 'done' && !job.finished.includes(e.connector)) job.finished.push(e.connector);
+      if (e.type === 'done' && e.seconds !== undefined) job.took[e.connector] = e.seconds;
+      if (e.type === 'error' && e.connector === job.current && job.currentAt) job.took[e.connector] = (this.now().getTime() - Date.parse(job.currentAt)) / 1000; // it's over, though not read
+      if (e.type === 'done' && e.records !== undefined) job.brought[e.connector] = e.records;
       const line = e.type === 'log' ? e.line : e.type === 'raw' ? e.line : e.type === 'error' ? `${e.connector}: ${e.error}` : null;
       if (line) {
         job.lastLine = line;
@@ -191,7 +218,7 @@ export class JobQueue {
         if (job.log.length > LOG_LINES) job.log.splice(0, job.log.length - LOG_LINES);
         for (const fn of this.lineListeners) fn(job, line);
       }
-      this.changed(e.type === 'log' || e.type === 'raw');
+      this.changed(e.type === 'log' || e.type === 'raw' || e.type === 'progress');
     });
     delete job.stdin; // the runner has written it to the process; don't keep it around
     this.running = { job, kill: handle.kill };
@@ -210,17 +237,17 @@ export class JobQueue {
 export function labelFor(job: Pick<JobSpec, 'kind' | 'connectors'>): string {
   if (job.kind === 'iphone') return 'Reading the iPhone backup';
   if (job.kind === 'import') return 'Importing downloaded exports';
-  if (job.kind === 'index') return 'Rebuilding the search index';
+  if (job.kind === 'index') return 'Updating your library';
   if (job.connectors.length > 1) return `Reading ${job.connectors.length} sources on this Mac`;
   // By its name, not the connector's ("Reading Calendar", not "Reading calendar_events").
   const c = job.connectors[0];
   return c ? `Reading ${CATALOG.find((s) => s.connector === c)?.name ?? 'this Mac'}` : 'Reading this Mac';
 }
 
-// Which sources a finished job's errors belong to. A connector error lands on the source that connector
-// reads. An import parser's error ("imports:<parser>") lands on that parser's sources: the ones this job
-// was for, else the ones that have files waiting in corpus/imports/. Anything else lands on every source
-// the job was for.
+// Which sources a finished job's errors belong to, as the reader said them (their pages say them in plain words,
+// shared/status.ts whyFailed). A connector error lands on the source that connector reads. An import parser's error
+// ("imports:<parser>") lands on that parser's sources: the ones this job was for, else the ones that have files
+// waiting in corpus/imports/. Anything else lands on every source the job was for.
 export function errorsBySource(job: Job, result: StreamResult, connectorToSource: Record<string, string>,
   importParsers: Record<string, string[]> = {}, hasFiles: (sourceId: string) => boolean = () => false): Record<string, string> {
   const out: Record<string, string> = {};
@@ -230,17 +257,17 @@ export function errorsBySource(job: Job, result: StreamResult, connectorToSource
       const cands = importParsers[parser];
       const inJob = cands.filter((c) => job.sourceIds.includes(c));
       const withFiles = cands.filter(hasFiles);
-      for (const s of inJob.length ? inJob : withFiles.length ? withFiles : cands) out[s] ??= `Couldn't read this export: the site may have changed its format. What went wrong is in the Progress log below.`;
+      for (const s of inJob.length ? inJob : withFiles.length ? withFiles : cands) out[s] ??= msg;
       continue;
     }
     const src = connectorToSource[connector];
-    if (src && job.sourceIds.includes(src)) out[src] = msg;
+    // The iPhone's says which parts weren't read; that the disk was too full for one is in what it printed.
+    const full = job.kind === 'iphone' ? job.log.filter((l) => /\bGB free\b/.test(l)).at(-1) : undefined;
+    if (src && job.sourceIds.includes(src)) out[src] = full ? `${msg} ${full}` : msg;
     else for (const s of job.sourceIds) out[s] ??= msg;
   }
   if (!Object.keys(result.errors).length && result.code !== 0 && result.code !== null) {
-    // Stopped without saying why: what it printed last is the best clue there is.
-    const last = job.log.slice(-3).join(' ').trim();
-    for (const s of job.sourceIds) out[s] = `It stopped before it finished.${last ? ` The last thing it said: ${last}` : ''}`;
+    for (const s of job.sourceIds) out[s] = 'It stopped before it finished.';
   }
   return out;
 }

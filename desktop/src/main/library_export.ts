@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { bytes } from '../shared/format.ts';
 import type { ExportPart, LibraryExportView, LibrarySizes } from '../shared/types.ts';
+import { logError } from './errors.ts';
 import type { JobQueue } from './jobs.ts';
 import { childEnv, type Paths } from './paths.ts';
 
@@ -44,7 +45,9 @@ export function resultView(r: { ok: boolean; error?: string; need?: number; free
   if (r.error === 'space') {
     return { ...v, state: 'failed', error: `That drive has ${bytes(r.free ?? 0)} free, and this needs about ${bytes(r.need ?? 0)}. Choose another place, like an external drive, or leave the downloads out.` };
   }
-  return { ...v, state: 'failed', error: `It stopped before it finished: ${r.error ?? 'no reason given'}.` };
+  const next = /no space left/i.test(r.error ?? '') ? 'There isn\'t enough space there: choose another place, like an external drive.'
+    : /permission denied|not permitted|read-only/i.test(r.error ?? '') ? 'It couldn\'t be saved there: choose another place.' : 'Try again.';
+  return { ...v, state: 'failed', error: `The export didn't finish. ${next}` };
 }
 
 export class LibraryExport {
@@ -78,8 +81,8 @@ export class LibraryExport {
       const c = spawn(this.p.python, ['-u', this.script(), 'sizes', this.p.corpus], { env: childEnv(this.p, process.env), stdio: ['ignore', 'pipe', 'pipe'] });
       let out = '';
       let err = '';
-      c.stdout.on('data', (d) => (out += d));
-      c.stderr.on('data', (d) => (err += d));
+      c.stdout.setEncoding('utf8').on('data', (d: string) => (out += d));
+      c.stderr.setEncoding('utf8').on('data', (d: string) => (err += d));
       c.on('error', reject);
       c.on('close', () => {
         try {
@@ -114,8 +117,8 @@ export class LibraryExport {
       let out = '';
       let err = '';
       let partial = '';
-      c.stdout.on('data', (d) => (out += d));
-      c.stderr.on('data', (d) => {
+      c.stdout.setEncoding('utf8').on('data', (d: string) => (out += d));
+      c.stderr.setEncoding('utf8').on('data', (d: string) => {
         partial += d;
         const lines = partial.split('\n');
         partial = lines.pop() ?? '';
@@ -144,6 +147,7 @@ export class LibraryExport {
       });
     });
     release();
+    if (!r.ok && r.error !== 'stopped' && r.error !== 'space') logError('Exporting the library', r.error);
     this.end(r);
   }
 

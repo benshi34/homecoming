@@ -20,6 +20,7 @@ test('Setup Checks: to do (what holds the rest up first), then optional, then al
     ['To do', ['retention_shell', 'retention_google', 'python_env', 'disk_space']], ['Optional', ['retention_maps', 'iphone_notifications']],
     ['All set', ['fda', 'retention_codex']],
   ], 'who you are is in General, not here');
+  assert.deepEqual(ids(listFor('setup', [v('python_env', 'done'), v('fda', 'done')])), [['To do', []], ['Optional', []], ['All set', ['fda']]], 'Python only while something\'s wrong with it');
   assert.deepEqual(setupBadge(all), { n: 3, alert: true }, 'to do, and not the one being checked, nor the optional ones');
   assert.equal(setupNeeds(all), 2, 'the ones with a dot');
   assert.deepEqual(setupBadge([v('fda', 'working'), v('disk_space', 'done')]), { n: 0, alert: false }, 'checking: nothing to do yet');
@@ -29,7 +30,7 @@ test('Setup Checks: to do (what holds the rest up first), then optional, then al
 test('In Progress is one list, by the step each source is on, the furthest along first', () => {
   const web = (id: string, section: SourceView['section'], over: Partial<SourceView> = {}) => v(id, section, { group: 'web', ...over });
   const act = (id: string) => ({ actions: [{ id, label: id, primary: true }] }) as Partial<SourceView>;
-  const mixed = [web('instagram', 'working', { needsYou: true }), web('spotify', 'working'), web('discord', 'done', { needsYou: true }), web('reddit', 'todo'),
+  const mixed = [web('instagram', 'working', { needsYou: true, requestedAt: '2026-12-01T00:00:00Z' }), web('spotify', 'working'), web('discord', 'done', { needsYou: true }), web('reddit', 'todo'),
     web('slack', 'todo', { optional: true }), web('imessage', 'todo', { group: 'mac', blockedBy: 'fda' }), web('x', 'todo'), v('fda', 'todo', { needsYou: true }),
     web('notes', 'todo', { needsYou: true, blockedBy: 'fda' }), web('photos', 'todo', { group: 'mac' }), web('calendar', 'working', { group: 'mac', queued: true }),
     web('google', 'todo', { later: true }), web('linkedin', 'working', { onTheWay: 'ready', ...act('open-ready') })];
@@ -86,6 +87,7 @@ test('Claude stopped for a sign-in: the export stays at the step it was on, with
   assert.equal(needsYou(find(stopped, 'instagram')), true);
   const rows = (vs: SourceView[]) => listFor('progress', vs)[0].rows;
   assert.equal(stepsDone(find(stopped, 'instagram')), stepsDone(find(running, 'instagram')), 'the same step');
+  assert.equal(stepWord(stepsDone(find(running, 'instagram'))), 'Added', 'not asked for until Claude has');
   const at2 = rows(stopped).filter((r) => stepsDone(r) === stepsDone(find(stopped, 'instagram')));
   assert.equal(at2[0].id, 'instagram');
   assert.equal(rows(stopped).length, rows(running).length, 'in the list once, either way');
@@ -133,13 +135,11 @@ test('set up with just this Mac: the iPhone, accounts and history settings are n
   const nv = after.find((x) => x.id === next);
   assert.ok(!nv || (!nv.later && (nv.group !== 'setup' || !!nv.needsYou)), `up next: ${next}, not a check that doesn't need you, nor one not added yet`);
   assert.ok(!nv?.optional, 'nor an optional one: what\'s not added yet comes first');
-  // The percentage is of what's been added; the phases to come still show what's ahead.
+  // The percentage is of what's been added.
   const chosen = views({ state: state((s) => { s.onboarding = { done: true, chosen: ['google_takeout', 'spotify'] }; }) });
   const p = progress(after, new Date());
   assert.ok(p.applicable < progress(chosen, new Date()).applicable);
-  assert.ok(p.phases.find((x) => x.id === 'request')!.total > 0 && p.phases.find((x) => x.id === 'iphone')!.total === 1);
-  assert.ok(!p.phases.find((x) => x.id === 'setup')!.sourceIds.includes('retention_google'), 'setting up isn\'t waiting on the history settings');
-  // Accounts chosen (the second part's Accounts page, or a setup finished before the split), or it gone through: as before.
+  // Someone asked for their accounts, before 0.6: as before.
   assert.equal(chosen.filter((x) => x.later).length, 0);
   assert.equal(views({ state: state((s) => { s.onboarding = { done: true, moreDone: true }; }) }).filter((x) => x.later).length, 0);
   // Skipped, it's the same as setting up with just this Mac; while setting up, nothing is set apart.

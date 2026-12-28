@@ -34,7 +34,6 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 REPO = Path(os.environ.get("UMP_REPO") or Path(__file__).resolve().parents[2])
 CONNECTORS = REPO / "connectors"
@@ -47,6 +46,7 @@ SECONDS = 30  # one sql or search call, at most: the tools answer one call at a 
 LONGEST = 100_000  # characters of a query
 from library_paths import record_path  # noqa: E402
 from redact import redact  # noqa: E402
+import zones  # noqa: E402
 
 TOOLS = [
     {"name": "sql",
@@ -54,8 +54,8 @@ TOOLS = [
                      "cell; raise limit/width when you need more). Table records: one row per record (rowid, source, id, kind, "
                      "ts, ts_end, author, is_me, thread, thread_name, participants, title, text, url, meta). Table fts: FTS5 over "
                      "title, text, author, thread_name, participants (JOIN fts ON fts.rowid = records.rowid WHERE fts MATCH ...). "
-                     "Extra functions: regexp(pattern, text) (also `text REGEXP pattern`), local_time(ts, 'America/Los_Angeles'), "
-                     "median(x). Aggregate in SQL rather than pulling rows to count them. A query is stopped after 30 seconds."),
+                     "Extra functions: regexp(pattern, text) (also `text REGEXP pattern`), local_time(ts) (the clock where the user "
+                     "was then, with its UTC offset; local_time(ts, 'Asia/Tokyo') for a zone of your choosing), median(x). Aggregate in SQL rather than pulling rows to count them. A query is stopped after 30 seconds."),
      "input_schema": {"type": "object", "properties": {
          "query": {"type": "string", "description": "One SQL statement (SELECT / WITH)."},
          "limit": {"type": "integer", "description": "Max rows (default 200, at most 2000)."},
@@ -82,7 +82,7 @@ TOOLS = [
     {"name": "python",
      "description": ("Run Python 3 (standard library) for analysis SQL makes awkward: reply times, streaks, joins across "
                      "sources, parsing text. Prints come back (up to 20,000 characters). Preloaded: sql(query, params=()) -> "
-                     "list of dicts from corpus.db; records(source=None) yields records as dicts from the files "
+                     "list of dicts from corpus.db; local_time(ts), as in sql; records(source=None) yields records as dicts from the files "
                      "corpus/normalized/<source>.jsonl (slower than sql: a full pass takes seconds); CORPUS, NORM, MEDIA paths. "
                      "No network; only temp is writable; 120 s limit."),
      "input_schema": {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}},
@@ -126,16 +126,23 @@ def _regexp(pattern, text):
         return 0
 
 
-def _local_time(ts, tz):
-    """'2024-05-01T03:00:00Z', 'America/Los_Angeles' -> '2024-04-30T20:00:00-07:00'."""
+_there = None  # the zones the user was in (connect() looks again)
+
+
+def local_time(ts, tz=None):
+    """'2024-05-01T03:00:00Z', 'America/Los_Angeles' -> '2024-04-30T20:00:00-07:00'. Without a zone, the one the user was
+    in then."""
+    global _there
     if not ts:
         return None
     try:
+        _there = _there or zones.then(DB)
         t = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
         if t.tzinfo is None:
             t = t.replace(tzinfo=timezone.utc)
-        return t.astimezone(ZoneInfo(tz)).isoformat(timespec="seconds")
-    except (ValueError, KeyError, Exception):
+        zone = zones.zone_of(tz) if tz else _there.zone(t)
+        return t.astimezone(zone).isoformat(timespec="seconds") if zone else None
+    except Exception:  # noqa: BLE001 - not a time, or one no calendar has
         return None
 
 
@@ -148,12 +155,15 @@ def _deny(action, *_):
 def connect(seconds=None):
     """corpus.db, read-only (and nothing attached to it). With seconds, a query running longer is stopped
     (sqlite3.OperationalError "interrupted")."""
+    global _there
     if not DB.exists():
         raise FileNotFoundError("corpus.db doesn't exist yet: read some sources first")
+    _there = None
     con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=10)
     con.execute("PRAGMA query_only = ON")
     con.create_function("regexp", 2, _regexp, deterministic=True)
-    con.create_function("local_time", 2, _local_time, deterministic=True)
+    con.create_function("local_time", 1, local_time, deterministic=True)
+    con.create_function("local_time", 2, local_time, deterministic=True)
     con.create_aggregate("median", 1, Median)
     con.set_authorizer(_deny)
     if hasattr(con, "setlimit"):  # no value made bigger than this (zeroblob of a gigabyte), in memory or out
@@ -253,8 +263,8 @@ def tool_search(a):
         if a.get(key):
             parts = [p.strip() for p in str(a[key]).split(",") if p.strip()]
             if parts:
-                where.append("(" + " or ".join(f"{col} like ?" for _ in parts) + ")")
-                args += [f"{p}%" if key == "source" else p for p in parts]
+                where.append("(" + " or ".join(f"{col} like ? escape '\\'" for _ in parts) + ")")
+                args += [f"{_like(p)}%" if key == "source" else _like(p) for p in parts]
     when = {}
     for key, op in (("after", ">="), ("before", "<")):
         if a.get(key):
@@ -269,8 +279,8 @@ def tool_search(a):
         where.append("r.is_me in (1, '1')")
     for col, key in (("r.thread_name", "thread"), ("r.author", "author")):
         if a.get(key):
-            where.append(f"{col} like ?")
-            args.append(f"%{a[key]}%")
+            where.append(f"{col} like ? escape '\\'")
+            args.append(f"%{_like(a[key])}%")
     limit = max(1, min(int(a.get("limit") or 20), 200))
     full = _yes(a.get("full"))
     order = {"rank": "rank", "time": "r.ts", "time-desc": "r.ts desc"}[sort]
@@ -309,6 +319,11 @@ def tool_search(a):
     return "\n".join(out) + f"\n({len(rows)} hit{'s' if len(rows) != 1 else ''}{', more may exist: raise limit' if len(rows) == limit else ''})", False
 
 
+def _like(s):
+    """Words as written, for a LIKE: a % or _ in them is that character, not a wildcard."""
+    return re.sub(r"([%_\\])", r"\\\1", str(s))
+
+
 def _no_matches(con, a):
     """Why a search found nothing, when it isn't the words: an empty library, or a source or kind there's none of."""
     if con.execute("select 1 from records limit 1").fetchone() is None:
@@ -317,7 +332,7 @@ def _no_matches(con, a):
         parts = [p.strip() for p in str(a.get(key) or "").split(",") if p.strip()]
         if not parts:
             continue
-        if not any(con.execute(f"select 1 from records where {col} like ? limit 1", (f"{p}%" if prefix else p,)).fetchone() for p in parts):
+        if not any(con.execute(f"select 1 from records where {col} like ? escape '\\' limit 1", (_like(p) + "%" * prefix,)).fetchone() for p in parts):
             have = [v for (v,) in con.execute(f"select distinct {col} from records where {col} is not null order by 1")]
             return f"No matches: there's no {key} {', '.join(parts)}. The library's {key}s: {', '.join(have)}."
     return "No matches. Try other words, a prefix (word*), OR, fewer filters, or the sql tool."
@@ -339,6 +354,7 @@ sys.path.insert(0, {here!r})
 import ask_tools as _t
 _con = _t.connect()
 _con.row_factory = sqlite3.Row
+local_time = _t.local_time
 
 def sql(query, params=()):
     return [dict(r) for r in _con.execute(query, params)]
@@ -390,7 +406,7 @@ def tool_python(a):
     # next call) would find it.
     scratch = os.path.realpath(tempfile.mkdtemp(prefix="ump-py-"))
     env = {"PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "ASK_ME_REDACT": "1", "CORPUS_DIR": str(CORPUS.resolve()), "UMP_REPO": str(REPO),
-           "TMPDIR": scratch, "HOME": scratch}
+           "TMPDIR": scratch, "HOME": scratch, **{k: os.environ[k] for k in ("UMP_TZ", "UMP_ZONES") if k in os.environ}}
     p = subprocess.Popen(["/usr/bin/sandbox-exec", "-p", sandbox_profile(scratch), sys.executable, "-I", "-c", boot], stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=scratch, start_new_session=True)
     try:
@@ -423,6 +439,11 @@ def _record(rowid):
     return dict(r) if r else None
 
 
+# The sources whose records can point to a file outside the library: read on this Mac from its own apps and folders, so the
+# app itself wrote the path. In anything else, an export's words could be a path to any file here.
+ON_THIS_MAC = {"imessage", "photos", "shared_photos", "documents", "voice_memos", "whatsapp", "editor_history"}
+
+
 def _record_file(a, prefer=None):
     """The path a record points to (meta.path, or meta.files[i]), resolved; or an error message. Without a file index,
     the first file with an extension in `prefer` (a photo's picture rather than its Live Photo video)."""
@@ -448,7 +469,7 @@ def _record_file(a, prefer=None):
     else:
         return None, f"Record #{r['rowid']} doesn't point to a file."
     path = Path(p).expanduser()
-    if not path.is_absolute():  # one of the library's own files: never one a ../ takes out of it
+    if not path.is_absolute() or r["source"] not in ON_THIS_MAC:  # one of the library's own files: never one a ../ takes out of it
         logical = record_path(p, CORPUS)
         path = logical.resolve()
         # The app deliberately links raw/iphone to its local decrypted mirror, outside an iCloud-synced corpus.
@@ -524,11 +545,14 @@ def tool_read_file(a):
     if not text.strip():
         return f"{path.name} has no text to read (a scan?). view_image shows {'its first page' if path.suffix.lower() == '.pdf' else 'it'} instead.", True
     offset = max(0, int(a.get("offset") or 0))
-    length = max(100, min(int(a.get("length") or 8000), 20000))
-    part = text[offset:offset + length]
-    more = len(text) - (offset + len(part))
-    head = f"{path.name}: characters {offset}-{offset + len(part)} of {len(text)}" + (f" ({more} more: offset={offset + len(part)})" if more > 0 else "")
-    return head + "\n\n" + redact(part), False
+    length = max(100, min(int(a.get("length") or 8000), CAP))
+    while True:
+        part = text[offset:offset + length]
+        more = len(text) - (offset + len(part))
+        said = f"{path.name}: characters {offset}-{offset + len(part)} of {len(text)}" + (f" ({more} more: offset={offset + len(part)})" if more > 0 else "") + "\n\n" + redact(part)
+        if len(said) <= CAP:
+            return said, False
+        length -= len(said) - CAP  # call() would cut the end off, and the next page starts after it
 
 
 def tool_view_image(a):
@@ -591,9 +615,11 @@ def call(name, a):
 
 def record_view(rowid):
     """A record as the app shows it when an answer cites it (stays on this Mac, so not blanked)."""
+    from glance import _times
     r = _record(rowid)
     if not r:
         return None
+    r["ts"], r["ts_end"] = _times(r["kind"], r["meta"], zones.then(DB), r["ts"], r["ts_end"])
     meta = json.loads(r.pop("meta") or "{}")
     files = meta.get("files") if isinstance(meta.get("files"), list) else []
     return {**r, "meta": meta, "files": [str(f) for f in files][:20]}

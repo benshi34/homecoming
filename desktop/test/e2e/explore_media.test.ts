@@ -8,10 +8,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { DESKTOP, launch, REPO, type Running, type Sandbox, sandbox, sandboxEnv } from './harness.ts';
+import { PY } from '../python.ts';
 
 let sb: Sandbox;
 let run: Running;
-const PY = process.env.UMP_PYTHON || '/usr/local/bin/python3';
 
 // Watching opens from 30 videos: the made-up library's 14, and a quiet evening a week of two more made-up channels
 // (none a long night, neither more watched than Engine Lab).

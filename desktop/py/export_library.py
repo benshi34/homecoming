@@ -10,8 +10,9 @@ attachments that came with your downloads; originals is each download as it came
 Mac as it was (raw/). Anything else in the folder (notes or research kept beside the library) isn't the library's, and
 is left out; so are links out of it, like raw/iphone, the decrypted copy of your iPhone backup, which stays where it is.
 
-The app holds its imports while this runs, so nothing in the library is written meanwhile. The database is copied
-under a read lock all the same, in case anything else writes to it. The zip is written beside <out.zip> under a
+Nothing in the library is written meanwhile: the app holds its imports, and this holds the library's lock (connectors/
+common.py library_lock), which finishes taking out a phone first if that was cut short. The database is copied under a
+read lock all the same, in case anything else writes to it. The zip is written beside <out.zip> under a
 temporary name and renamed once it's whole, so a stopped or failed export leaves nothing that looks finished.
 """
 
@@ -55,7 +56,8 @@ ABOUT = {
 
 
 def files_of(corpus: Path, parts: list[str]):
-    """(path, name in the zip) for every file the parts hold, in order; links out of the library left out."""
+    """(path, name in the zip) for every file the parts hold, in order; links out of the library left out, and what a
+    stopped read left half written beside the records."""
     for part in parts:
         for top in PARTS[part]:
             p = corpus / top
@@ -71,7 +73,7 @@ def files_of(corpus: Path, parts: list[str]):
                 dirs[:] = sorted(d for d in dirs if not (r / d).is_symlink() and (r / d) != corpus / 'raw' / 'unpacked')
                 for n in sorted(names):
                     f = r / n
-                    if n in SKIP or f.is_symlink() or not f.is_file():
+                    if n in SKIP or (part == 'records' and n.endswith('.tmp')) or f.is_symlink() or not f.is_file():
                         continue
                     yield f, f.relative_to(corpus).as_posix()
 
@@ -111,13 +113,18 @@ def write(corpus: Path, out: Path, parts: list[str]) -> dict:
     done = 0
     last = 0.0
 
-    def stop(*_):
-        raise Stopped()
-    signal.signal(signal.SIGTERM, stop)
+    # Noted, and looked at between pieces: raised wherever it came, it left a file in the zip open, which then couldn't close.
+    asked = []
+    signal.signal(signal.SIGTERM, lambda *_: asked.append(True))
+
+    def go_on():
+        if asked:
+            raise Stopped()
     lock = db_lock(corpus / 'corpus.db')
     try:
         with zipfile.ZipFile(tmp, 'w', allowZip64=True, strict_timestamps=False) as z:
             for f, name in todo:
+                go_on()
                 info = zipfile.ZipInfo.from_file(f, f'{root}/{name}', strict_timestamps=False)
                 stored = f.suffix.lower() in STORED
                 info.compress_type = zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED
@@ -125,6 +132,7 @@ def write(corpus: Path, out: Path, parts: list[str]) -> dict:
                     setattr(info, 'compress_level' if hasattr(info, 'compress_level') else '_compresslevel', 5)
                 with open(f, 'rb') as src, z.open(info, 'w', force_zip64=info.file_size > (1 << 30)) as dst:
                     while chunk := src.read(CHUNK):
+                        go_on()
                         dst.write(chunk)
                         done += len(chunk)
                         now = time.monotonic()
@@ -138,6 +146,7 @@ def write(corpus: Path, out: Path, parts: list[str]) -> dict:
             readme = README.format(when=datetime.now().strftime('%-d %B %Y at %-I:%M %p').replace('AM', 'am').replace('PM', 'pm'),
                                    contents='\n'.join(ABOUT[t] for p in parts for t in PARTS[p] if t in ABOUT and (corpus / t).exists() and not (corpus / t).is_symlink()) + '\n')
             z.writestr(f'{root}/README.txt', readme)
+        go_on()
         os.replace(tmp, out)
     except Stopped:
         tmp.unlink(missing_ok=True)
@@ -177,7 +186,12 @@ def main(argv: list[str]) -> int:
         print(json.dumps(sizes(Path(argv[1]))))
         return 0
     if len(argv) >= 4 and argv[0] == 'write':
-        print(json.dumps(write(Path(argv[1]), Path(argv[2]), argv[3].split(','))))
+        os.environ['CORPUS_DIR'] = argv[1]
+        sys.path.insert(0, str(Path(os.environ.get('UMP_REPO') or Path(__file__).resolve().parents[2]) / 'connectors'))
+        from common import library_lock
+        with library_lock():
+            r = write(Path(argv[1]), Path(argv[2]), argv[3].split(','))
+        print(json.dumps(r))
         return 0
     sys.stderr.write(__doc__)
     return 2

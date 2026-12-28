@@ -16,3 +16,12 @@ export function tieToApp(child: ChildProcess, group = false, appPid = process.pi
   child.once('exit', () => watcher.kill());
   return watcher;
 }
+
+// Quitting waits for every file the app was opening, and one can wait for good: its folder's question from macOS is still
+// on screen, or it's on a disk that stopped answering. Nothing in the app runs by then, so a shell loop of its own ends
+// it, if it's still there in 5 seconds. What the app keeps is saved before (before-quit).
+export function quitForSure(pid = process.pid) {
+  const watcher = spawn('/bin/sh', ['-c', 'for i in 1 2 3 4 5; do sleep 1; kill -0 "$1" 2>/dev/null || exit 0; done; kill -9 "$1"', 'sh', String(pid)], { detached: true, stdio: 'ignore' });
+  watcher.on('error', () => {});
+  watcher.unref();
+}

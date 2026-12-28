@@ -67,6 +67,11 @@ class MailAppTests(unittest.TestCase):
         self.assertEqual(recs["<hello@example.test>"]["meta"]["account"], "ada@outlook.test")
         self.assertFalse(recs["<hello@example.test>"]["is_me"])
 
+    def test_how_far_it_has_come(self):
+        for i in range(501):
+            self.put("Inbox.mbox", i, message(f"m{i}"))
+        self.run_py("import common, mail_app\nsaid = []\ncommon.progress = lambda *a: said.append(a)\nmail_app.main()\nassert said == [(0, 501), (500, 501)], said")
+
     def test_read_flagged_and_mails_own_category(self):
         self.put("Inbox.mbox", 5, message("deal", frm="Shop <deals@shop.test>"))
         self.put("Inbox.mbox", 6, message("note", frm="Grace <grace@example.test>"))
@@ -98,6 +103,19 @@ class MailAppTests(unittest.TestCase):
         self.run_py("import mail_app; mail_app.main()")
         self.assertEqual(json.loads((self.corpus / "manifest.json").read_text())["mail"]["notes"]["read_again"], 2)
         self.assertTrue(self.records()["<one@example.test>"]["is_me"])
+
+    def test_the_copy_left_when_another_is_deleted_has_its_own_folder(self):
+        mine = "Ada <ada@example.test>"
+        sent = self.put("Sent Messages.mbox", 1, message("both", frm=mine))
+        self.put("Inbox.mbox", 2, message("both", frm=mine))
+        self.put("Inbox.mbox", 3, message("other"))
+        self.run_py("import mail_app; mail_app.main()")
+        self.assertEqual(self.records()["<both@example.test>"]["meta"]["folder"], "Sent Messages")
+        sent.unlink()
+        for _ in range(2):
+            self.run_py("import mail_app; mail_app.main()")
+            self.assertEqual(self.records()["<both@example.test>"]["meta"]["folder"], "Inbox")
+            self.assertEqual(len(self.records()), 2)
 
     def test_what_is_cut_and_a_second_copy_are_recorded_as_left_out(self):
         raw = (b"From: Grace <grace@example.test>\nTo: Ada <ada@example.test>\nMessage-ID: <plan@example.test>\nSubject: Plan\n"

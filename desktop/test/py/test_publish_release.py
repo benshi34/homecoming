@@ -46,6 +46,7 @@ class PublishRelease(unittest.TestCase):
         for name in ("release_copy.py", "publish_release.py"):
             write(p, f"desktop/scripts/{name}", (SCRIPTS / name).read_text())
         write(p, "README.md", "# Homecoming\n\nThis is version 0.3. Clone it from github.com/benshi34/homecoming.\n")
+        write(p, "PRIVACY.md", "What leaves your Mac.\n")
         write(p, "WHAT_TO_TRY.md", "Try it.\n")
         write(p, "CHANGELOG.md", CHANGELOG)
         write(p, ".gitignore", "corpus/\nevals/\n")
@@ -53,9 +54,17 @@ class PublishRelease(unittest.TestCase):
               '    "demo": "node build.mjs && node scripts/demo.mjs",\n    "start": "node build.mjs"\n  }\n}\n')
         write(p, "desktop/README.md", "# Desktop\n\nTo show the app without anyone's real data, run the demo:\n\nnpm run demo\n\n"
               "It uses the connectors.\n")
-        for rel in ("desktop/scripts/demo.mjs", "desktop/scripts/demo_library.py", "desktop/test/e2e/demo.test.ts", "desktop/test/unit/demo.test.ts"):
+        for rel in ("desktop/scripts/demo.mjs", "desktop/scripts/demo_library.py", "desktop/test/e2e/demo.test.ts", "desktop/test/unit/demo.test.ts",
+                    "desktop/test/e2e/home.test.ts", "desktop/test/e2e/click_through.test.ts"):
             write(p, rel, "// the demo\n")
+        write(p, "desktop/test/e2e/share.test.ts", "import { prepare } from '../../scripts/demo.mjs';\n")
+        write(p, "desktop/test/e2e/first_run.test.ts", "import { launch } from './harness.ts';\n")
         write(p, "connectors/common.py", "# reads things\n")
+        for n in ("codex_loop", "index", "profiles", "revise", "sqlview", "style_bank", "t3"):
+            write(p, f"harness/{n}.py", "# the app runs on this\n")
+        write(p, "harness/agent.py", "# research only\n")
+        write(p, "training/sft_families.py", "# the app runs on this\n")
+        write(p, "training/build_sft.py", "p.add_argument('--aliases', default='Wren Altamira', help='other names')\n")
         write(p, "notes/research.md", "private notes\n")
         corpus = p / "corpus"
         write(p, "corpus/identity.json", json.dumps({"names": ["Wren Altamira"], "emails": ["wren@example.net"], "usernames": [], "phones": []}))
@@ -117,7 +126,12 @@ class PublishRelease(unittest.TestCase):
         files = set(git(clone, "ls-files").split("\n"))
         self.assertIn("CHANGELOG.md", files)
         self.assertNotIn("desktop/scripts/demo.mjs", files, "the demo never ships")
+        self.assertNotIn("desktop/test/e2e/share.test.ts", files, "nor a test that can't run without it")
+        self.assertIn("desktop/test/e2e/first_run.test.ts", files)
         self.assertNotIn("notes/research.md", files)
+        self.assertIn("harness/sqlview.py", files, "Query a Past You runs on it")
+        self.assertNotIn("harness/agent.py", files, "the rest of the research stays behind")
+        self.assertIn("default=''", (clone / "training/build_sft.py").read_text(), "without the names research runs go by")
         self.assertNotIn("corpus/identity.json", files)
         self.assertIn("This is version 0.3", (clone / "README.md").read_text(), "the committed README, not what's uncommitted here")
         self.assertEqual(git(self.private, "worktree", "list").count("\n"), 0, "its worktree of main is gone")
@@ -171,6 +185,27 @@ class PublishRelease(unittest.TestCase):
         self.assertEqual((clone / "connectors/signal.py").read_text(), "# reads Signal\n# and its calls\n")
         self.assertEqual(git(clone, "rev-parse", "HEAD~1"), self.published, "one commit on top of the merges")
         self.assertNotIn("undoing", out)
+        self.assertNotPushed()
+
+    def test_what_a_merge_on_github_added_itself_stops_it(self):
+        picked = self.community("connectors/signal.py", "# reads Signal\n", "Signal on this Mac")
+        seed = self.tmp / "seed"
+        write(seed, "connectors/fix.py", "# a fix made while merging\n")
+        git(seed, "add", "-A")
+        git(seed, "commit", "-q", "--amend", "--no-edit")
+        git(seed, "push", "-q", "-f", "origin", "main")
+        self.published = git(self.public, "rev-parse", "main")
+        git(self.private, "fetch", "-q", str(self.public), "main")
+        git(self.private, "cherry-pick", "-x", picked)
+        code, out, _ = self.publish()
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r"has 1 commit since its last release[\s\S]*Merge pull request from kit/Signal on this Mac")
+        write(self.private, "connectors/fix.py", "# a fix made while merging\n")
+        git(self.private, "add", "-A")
+        git(self.private, "commit", "-q", "-m", "The fix, too")
+        code, out, clone = self.publish()
+        self.assertEqual(code, 0, out)
+        self.assertTrue((clone / "connectors/fix.py").exists())
         self.assertNotPushed()
 
     def test_one_left_out_on_purpose_is_undone(self):

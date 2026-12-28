@@ -35,8 +35,8 @@ keeps the run's own record (status, pause, settings) in `<user data>/your-model/
 | File | |
 |---|---|
 | `job.json` | The job it was started with. A resumed run uses this one, never new settings |
-| `library.db` | The library as it was: a clone (`clonefile`), so a sync meanwhile changes nothing. Deleted at the end |
-| `known.db` | The lookup file for it (`sqlview.build`), without the people left out. Deleted at the end |
+| `library.db` | The library as it was: a clone (`clonefile`), so a sync meanwhile changes nothing. What isn't to be used is taken out of it before anything reads it: every record with the people left out, whole group chats too, and all from before the first year. Deleted at the end |
+| `known.db` | The lookup file for it (`sqlview.build`). Deleted at the end |
 | `known_train.db` | The same without the held-out weeks: every lookup before the check. Deleted at the end |
 | `plan.json` | The held-out days, and who practices when and about what. Written last in Gather |
 | `answers.jsonl` | Every answer Codex gave, by a hash of what it was asked, written down as it arrives. A run that starts again asks in the same words, and finds its answers here |
@@ -50,10 +50,15 @@ keeps the run's own record (status, pause, settings) in `<user data>/your-model/
 | `result.json` | The trained model (TrainedModel) once all six are done |
 | `compare.json` | TrainCompare[] for the result page |
 
-**Stopping it is always safe.** Pause, quit, a crash, sleep and a Codex limit are all the same thing to it: the process
+**Stopping it is always safe.** Pause, quit, a crash and a Codex limit are all the same thing to it: the process
 ends, and the same command started again reads the folder and goes on. Files only grow, a line is written whole and
 flushed, and a half-written last line is ignored. No finished item is asked for twice, and the examples it ends with are the
 same whenever it was stopped: always the first good ones, in an order set by the library and the job.
+
+**Training is paid for by the step**, so a pause or a quit in it lets the step under way finish and saves the training's place at
+Tinker first. After a quit that goes on without the app for two minutes at most. A process that just dies goes back to the last
+place saved (after step 5, then every 10), and pays for the steps since then again. A saved place is given up only when Tinker
+says it isn't there. After sleep, a training that still says something is left alone.
 
 **What it's checked on is out of sight until then.** Whole weeks, drawn evenly over the years, are held out. Before the check
 the chats, the real messages and the lookups are all read from a library without them (a day more on each side), and an
@@ -67,29 +72,35 @@ example with a held-out reply in it word for word is dropped all the same.
 {"id": "…", "name": "Ben", "zone": "America/New_York", "settings": {TrainSettings}, "targets": {TrainTargets}}
 ```
 
-`TINKER_API_KEY` is in its environment. `"atOnce"` in the job is how many Codex messages it has waiting at once (4 without it).
+`--most 5`: the dollars at Tinker the person agreed to. When the examples come to more, with what was spent already, it pauses
+before the first step (`price`) and says how much; starting it again with that is the yes. `TINKER_API_KEY` is in its environment. `"atOnce"` in the job is how many Codex messages it has waiting at once (4 without it).
 Everything it prints is one JSON object a line, in plain ASCII:
 
 ```
 {"type": "steps", "steps": [TrainStepState × 6]}                       whenever one changes (at most a few a second)
 {"type": "ask", "id": 7, "step": "write", "system": "…", "user": "…"}  a Codex message; several may be waiting at once
-{"type": "train", "k": 12, "of": 96, "loss": 1.93, "cost": 0.51}       a training step
+{"type": "train", "k": 12, "cost": 0.51}                               a training step: which, and dollars at Tinker so far
 {"type": "log", "text": "…"}                                           for the app's log: never message text
-{"type": "pause", "why": TrainPause, "text": "…"}                      it can't go on now; it exits 0 right after
+{"type": "pause", "why": TrainPause, "text": "…"}                      it can't go on now; it exits 0 right after. With "price": it needs a yes to that many dollars
 {"type": "done", "model": TrainedModel}                                all six done; exits 0
-{"type": "error", "text": "…"}                                         something is wrong that waiting won't fix; exits 1
+{"type": "error", "text": "…", "raw": "…"?}                            something is wrong that waiting won't fix; exits 1
 ```
 
-A `train` line can come again for a `k` that was there before, after training went back to its last saved place: the later one
-counts, and nothing after it from before does. `cost` counts what was done twice.
+A `train` line can come again for a `k` that was there before, after training went back to its last saved place. `cost` counts
+what was done twice.
+
+An error's `text` is shown as it is, and empty unless there's something the person can do about it: then the page says only that
+something went wrong and what it finished is saved. `raw` is what broke, for `errors.log` in the app's folder: the kind of error
+and the line it came from, never message text.
 
 The app answers an `ask` on stdin, in any order: `{"id": 7, "text": "…"}` or
 `{"id": 7, "error": "…", "why": "limit" | "signin" | "ai-off" | "network" | "other", "until": "<ISO time>"?}`. On `limit`,
 `signin` and `ai-off` it stops asking, keeps what's in hand and pauses. `network` and `other` are tried again a few times first.
-Closing its stdin ends it at once.
+Closing its stdin ends it at once. `{"stop": true}` ends it too, with a `pause` of `you`, but in training only once its place is
+saved.
 
 Other commands, one JSON object printed: `survey` (TrainSurvey; stdin `{"name", "zone"}`), `check-key` (`{"ok": true}` or
-`{"ok": false, "text"}`), `delete` (stdin `{"paths": ["tinker://…"]}`, `{"deleted": n, "failed": n}`).
+`{"ok": false, "text"}`), `delete` (stdin `{"paths": ["tinker://…"]}`, `{"deleted": n, "failed": n, "refused": n}`: refused are those of the failed that Tinker won't let this key delete).
 
 ## Using it
 

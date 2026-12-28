@@ -3,8 +3,9 @@ CORPUS_DIR pointed at a made-up corpus, make_fixtures.explore_corpus) in UTC."""
 
 import base64
 import json
-import re
 import os
+import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -218,7 +219,7 @@ class Explore(unittest.TestCase):
         self.assertIn("2024-03-14", {m["ts"][:10] for m in t["messages"]}, "the messages just before that day, for context")
         self.assertNotIn("Dinner club", json.dumps(t), "only this conversation")
         first = t["messages"][0]
-        earlier = self.run_explore("thread", str(day["rowid"]), "before", first["at"])
+        earlier = self.run_explore("thread", str(day["rowid"]), "before", first["at"], str(first["rowid"]))
         self.assertTrue(all(m["at"] < first["at"] for m in earlier["messages"]))
         self.assertIn("error", self.run_explore("thread", str(self.run_explore("places")["points"][0]["rowid"])), "a photo isn't a conversation")
 
@@ -234,7 +235,7 @@ class Explore(unittest.TestCase):
         self.assertEqual(merged["months"], self.run_explore("person", "gracehopper")["months"])
         for g in self.run_explore("groups")["groups"]:
             self.assertEqual(self.run_explore("thread", str(g["first"]["rowid"]))["explore"], {"page": "group", "key": g["key"], "name": g["name"]})
-        earlier = self.run_explore("thread", str(day["rowid"]), "before", t["messages"][0]["at"])
+        earlier = self.run_explore("thread", str(day["rowid"]), "before", t["messages"][0]["at"], str(t["messages"][0]["rowid"]))
         self.assertNotIn("explore", earlier)
         with closing(sqlite3.connect(self.corpus / "corpus.db")) as con:
             channel, dm = (con.execute("select rowid from records where thread = ? limit 1", (th,)).fetchone()[0] for th in ("chan1", "dm1"))
@@ -266,14 +267,16 @@ class Explore(unittest.TestCase):
         self.assertIn("error", self.run_explore("embed", "photos", str(day["rowid"])))
 
     def test_progress_while_building(self):
-        """An artifact being built says its steps and how far it has got, on stderr, for the loading screen."""
+        """An artifact being built says how far it has got, all its steps together, on stderr, for the loading screen."""
         env = {**self.env, "UMP_EXPLORE_CACHE": str(Path(self.tmp.name) / "fresh-cache")}
         p = subprocess.run([sys.executable, str(EXPLORE), "firsts"], capture_output=True, text=True, env=env, timeout=120)
         lines = [json.loads(line[10:]) for line in p.stderr.splitlines() if line.startswith("@progress ")]
-        self.assertEqual(lines[0], {"steps": ["Your people", "Places and countries", "Projects and apps"]})
-        self.assertTrue(any(x.get("detail") == "Reading your messages" for x in lines), "people, built inside, reports as a detail")
-        self.assertEqual(max(x.get("at", -1) for x in lines), 2)
-        self.assertNotIn("steps", json.dumps(lines[1:]), "one list of steps, even with people built inside")
+        self.assertTrue(all(set(x) == {"part"} and 0 <= x["part"] <= 1 for x in lines), "how far, and nothing about how it's made")
+        parts = [x["part"] for x in lines]
+        self.assertEqual(parts, sorted(parts), "it only moves on, even with people built inside")
+        self.assertEqual(parts[0], 0)
+        self.assertTrue(any(0 < x < 1 / 4 for x in parts), "people, built inside, moves it through the first of its four steps")
+        self.assertGreaterEqual(parts[-1], 3 / 4)
 
     def test_group_chats_from_any_app(self):
         """Groups come from how a conversation looks, not which app it's in: one Messages marks as a group, and one in an
@@ -317,6 +320,26 @@ class Explore(unittest.TestCase):
         self.assertTrue(all("ids" not in c for y in out["by_year"].values() for c in y["order"] + y["cities"]))
         self.assertNotIn("Australia", json.dumps(self.run_explore("places")), "places and trips leave them out too")
         self.assertNotIn("Australia", json.dumps(self.run_explore("firsts")))
+
+    def test_an_ocean_away_is_a_flight_however_long_after(self):
+        """The next photo months later, over an ocean: flown. A few hundred kilometers later on: not known to be."""
+        with tempfile.TemporaryDirectory() as tmp:
+            corpus = Path(make_fixtures.explore_corpus(Path(tmp).resolve() / "corpus"))
+            with closing(sqlite3.connect(corpus / "corpus.db")) as con:
+                cols = [c[1] for c in con.execute("pragma table_info(records)") if c[1] != "rowid"]
+                row = dict(zip(cols, con.execute(f"select {','.join(cols)} from records where source = 'photos' and text like '%Shinjuku%'").fetchone()))
+                for i, (ts, text, lat, lon) in enumerate((("2025-11-10T12:00:00Z", "Cape Town, South Africa", -33.92, 18.42), ("2025-11-11T12:00:00Z", "Cape Town, South Africa", -33.92, 18.42),
+                                                          ("2025-12-10T12:00:00Z", "George, South Africa", -33.96, 22.46), ("2025-12-11T12:00:00Z", "George, South Africa", -33.96, 22.46))):
+                    new = {**row, "ts": ts, "text": f"Photo\nPlace: {text}", "meta": json.dumps({"lat": lat, "lon": lon})}
+                    new.update({k: f"new-{i}" for k in ("id", "uid", "native_id") if k in new})
+                    con.execute(f"insert into records ({','.join(new)}) values ({','.join('?' * len(new))})", list(new.values()))
+                con.commit()
+            env = {**self.env, "CORPUS_DIR": str(corpus), "UMP_EXPLORE_CACHE": str(Path(tmp) / "cache")}
+            p = subprocess.run([sys.executable, str(EXPLORE), "journeys"], capture_output=True, text=True, env=env, timeout=120)
+            self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+            legs = [(leg["from"]["place"], leg["to"]["place"], leg["flew"]) for leg in json.loads(p.stdout)["legs"]]
+            self.assertIn(("Cape Town", "George", False), legs)
+            self.assertIn(("Princeton", "Cape Town", True), legs)
 
     def test_your_year(self):
         """A year as a story, from the other artifacts and that year's records."""
@@ -540,10 +563,26 @@ class ExploreMedia(unittest.TestCase):
         self.assertEqual(out["daily"]["2025-03-22"][0], out["best"]["steps"])
         self.assertEqual(out["daily"]["2025-03-22"][2], out["best"]["rowid"])
         self.assertEqual(len(s["each"]), 15)
-        self.assertEqual(s["each"][0], [*s["each"][0][:1], 23.5, 7.0, 420, s["each"][0][4]])
+        self.assertEqual(s["each"][0], [*s["each"][0][:1], 23.5, 7.0, 420, s["each"][0][4], False])
         self.assertEqual(s["each"][0][0], "2025-03-03")
         late = [n for n in s["each"] if n[1] > 24]
         self.assertEqual((late[0][0], late[0][1], late[0][3]), ("2025-03-07", 25.0, 470), "1 am on the 8th is the night of the 7th")
+
+    def test_health_from_its_own_export_is_the_same_pages(self):
+        """The Health app's export (health_export) in place of an iPhone backup's Health: the same days and nights."""
+        with tempfile.TemporaryDirectory() as t:
+            corpus = Path(t).resolve() / "corpus"
+            shutil.copytree(self.corpus, corpus)
+            con = sqlite3.connect(corpus / "corpus.db")
+            moved = con.execute("update records set source = 'health_export' where source = 'health'").rowcount
+            con.commit()
+            con.close()
+            self.assertGreater(moved, 30)
+            for op in (["movement"], ["rhythms"], ["year", "2025"]):
+                p = subprocess.run([sys.executable, str(EXPLORE), *op], capture_output=True, text=True, timeout=120,
+                                   env={**self.env, "CORPUS_DIR": str(corpus), "UMP_EXPLORE_CACHE": str(Path(t) / "cache")})
+                self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+                self.assertEqual(json.loads(p.stdout), self.run_explore(*op), op)
 
     def test_your_year_counts_what_the_pages_count(self):
         """Your Year's numbers are the other pages' numbers for that year: songs past a skip, every video service but
@@ -809,14 +848,16 @@ class CoreMemories(unittest.TestCase):
         self.assertEqual(self.out["years"], ["2025", "2024"])
         self.assertEqual((self.out["first"], self.out["last"]), ("2024-01-02", "2025-12-30"))
 
-    def test_why_each_feels_as_it_does(self):
+    def test_what_each_holds(self):
         news = self.moment("2025-06-21")
-        self.assertEqual((news["title"], news["line"], news["feeling_why"]), ("Good news", "“I got the job!!”", "4 people sent congratulations"))
+        self.assertEqual((news["title"], news["line"], news["why"][-1]), ("Good news", "“I got the job!!”", "8 texts"))
+        self.assertIn("4 people sent congratulations", news["why"])
         self.assertEqual(news["texts"][0]["text"], "I got the job!!", "your news first, then what they said")
         self.assertEqual(news["texts"][0]["from"], "You")
         self.assertIn("CONGRATS!! so proud of you", [t["text"] for t in news["texts"][:5]])
         wedding = self.moment("2024-09-14")
-        self.assertEqual((wedding["title"], wedding["photos_title"], wedding["feeling_why"]), ("A Big Day", "A Big Day", "Photos sees a wedding"))
+        self.assertEqual((wedding["title"], wedding["photos_title"]), ("A Big Day", "A Big Day"))
+        self.assertIn("A Memory in Photos", wedding["why"])
         self.assertEqual((wedding["favorites"], wedding["people"][0]["name"], wedding["people"][0]["photos"]), (10, "Katherine Johnson", 40))
         self.assertEqual(wedding["texts"][0]["text"], "thank you for coming!! ❤️", "the text with the feeling's own words first")
         self.assertIn("Wedding", wedding["scenes"])
@@ -826,11 +867,17 @@ class CoreMemories(unittest.TestCase):
         self.assertIsNotNone(trip["trip"], "it opens its trip")
         self.assertEqual(trip["texts"][0]["text"], "Japan is unreal. the shrine at dawn!!", "a text about where you were first")
         self.assertEqual(trip["people"][0]["name"], "Grace H", "Grace in its photos, by her name in Your People")
-        self.assertEqual(self.moment("2025-05-11")["feeling_why"], "Most of the photos are beach")
+        page = next(t for t in json.loads(subprocess.run([sys.executable, str(EXPLORE), "places"], capture_output=True, text=True, env=self.env,
+                                                         timeout=120).stdout)["trips"] if t["id"] == trip["trip"])
+        self.assertEqual(trip["photos"], page["photos"], "as many photos as its trip says")
         self.assertEqual(self.moment("2025-08-13")["title"], "A big day")
         self.assertEqual(self.moment("2025-11-01")["line"], "3 people said goodbye")
         first = self.moment("2024-04-10")
         self.assertEqual((first["title"], first["texts"][0]["text"]), ("First text with Grace H", "hi! it's Grace from the robotics lab"))
+        # What stands out, never how it was found or why it was given its feeling.
+        for m in self.out["moments"]:
+            self.assertNotIn("feeling_why", m)
+            self.assertNotRegex(" ".join(m["why"]), r"×|usual|heated|in your texts|Photos sees|made a Memory")
 
     def test_each_text_says_whose_when_and_which_conversation(self):
         news = self.moment("2025-06-21")
@@ -853,7 +900,7 @@ class CoreMemories(unittest.TestCase):
         talks = {m["start"]: m for m in self.out["moments"] if m["kind"] == "talk"}
         fight = talks["2025-04-06"]
         self.assertTrue(fight["id"].startswith("2025-04-06~"), "a conversation's id: its day and who")
-        self.assertEqual((fight["title"], fight["feeling_why"]), ("Talking it out with Grace", "4 heated lines in 16 minutes, then 4 apologies"))
+        self.assertEqual((fight["title"], fight["why"]), ("Talking it out with Grace", []))
         self.assertEqual((fight["cover"], fight["photos"], fight["texts"], fight["people"][0]["name"]), (None, 0, [], "Grace H"))
         t = fight["talk"]
         self.assertEqual((t["sub"], t["with"], t["from"], t["to"]), ("words", "Grace H", "2025-04-06T20:00", "2025-04-06T21:16"))
@@ -864,10 +911,9 @@ class CoreMemories(unittest.TestCase):
         self.assertEqual(t["rowid"], t["lines"][0]["rowid"], "it opens the conversation where it started")
         self.assertEqual([x["from"] for x in t["lines"][:2]], ["Grace", "You"])
         heavy = talks["2024-07-20"]
-        self.assertEqual((heavy["title"], heavy["feeling_why"]), ("A heavy talk with Alan", "5 sad lines in 21 minutes"))
-        self.assertIn("“passed away”", heavy["why"][1])
+        self.assertEqual(heavy["title"], "A heavy talk with Alan")
         love = talks["2025-10-04"]
-        self.assertEqual((love["title"], love["feeling_why"], love["talk"]["sub"]), ("The first “I love you”", "Grace said it first", "love"))
+        self.assertEqual((love["title"], love["why"][0], love["talk"]["sub"]), ("The first “I love you”", "Grace said it first", "love"))
         self.assertTrue(love["line"].startswith("With Grace, after "))
         self.assertIn("I love you", [x["text"] for x in love["talk"]["lines"]])
         with closing(sqlite3.connect(self.corpus / "corpus.db")) as con:
@@ -1010,7 +1056,7 @@ class CoreTalkStretch(unittest.TestCase):
             return m
         calm = day(evening=False)  # its sharp words that morning, hours before its paragraphs
         self.assertEqual((calm["talk"]["sub"], calm["title"], calm["feeling"]), ("serious", "A long talk with Grace", "nerves"))
-        self.assertEqual(calm["feeling_why"], "8 long texts from you both")
+        self.assertEqual(calm["why"], ["Long texts from you both"])
         self.assertFalse(any(s in [ln["text"] for ln in calm["talk"]["lines"]] for s in sharp))
         sharp_ = day(evening=True)  # among them: it is
         self.assertEqual((sharp_["title"], sharp_["feeling"]), ("Talking it out with Grace", "anger"))
@@ -1081,7 +1127,7 @@ class TheyKnow(unittest.TestCase):
     def test_who_told_on_you_and_the_ads(self):
         told = {t["name"]: t for t in self.out["told"]}
         self.assertEqual((told["Night Owl Games"]["events"], told["Night Owl Games"]["types"]), (2, {"PURCHASE": 1, "PAGE_VIEW": 1}))
-        self.assertEqual(told["Night Owl Games"]["last"], "2026-01-03T00:00:00Z")
+        self.assertEqual(told["Night Owl Games"]["last"], "2026-01-03T00:00:00+00:00")
         self.assertEqual(told["Corner Bakery"]["events"], 2, "an older import's record, its events read from the text")
         self.assertEqual(self.out["told_months"], {"2026-01": 2})
         ads = self.out["ads"]
@@ -1095,10 +1141,10 @@ class TheyKnow(unittest.TestCase):
         """What each one keeps: a service's earliest dated record and its dated records by month (ads, and each time
         a company told it what you did); every company whose ads you saw, most first, with where."""
         svc = {s["service"]: s for s in self.out["services"]}
-        self.assertEqual(svc["Facebook"]["since"], "2026-01-01T00:00:00Z", "the first time Night Owl Games told on you")
+        self.assertEqual(svc["Facebook"]["since"], "2026-01-01T00:00:00+00:00", "the first time Night Owl Games told on you")
         self.assertEqual(svc["Facebook"]["months"], {"2026-01": 2})
         self.assertEqual(svc["Instagram"]["months"], {"2026-01": 1, "2026-02": 1})
-        self.assertEqual(svc["X"]["since"], "2026-02-03T10:00:00Z")
+        self.assertEqual(svc["X"]["since"], "2026-02-03T10:00:00+00:00")
         self.assertIsNone(svc["LinkedIn"]["since"], "nothing from LinkedIn has a date")
         self.assertEqual(svc["LinkedIn"]["months"], {})
         brands = self.out["ads"]["brands"]
@@ -1159,7 +1205,7 @@ class ExploreCited(unittest.TestCase):
         t = self.run_explore("thread", str(self.rowid("That was so much fun")))
         self.assertTrue(t["more_before"])
         self.assertFalse(t["more_after"])
-        earlier = self.run_explore("thread", str(self.rowid("That was so much fun")), "before", t["messages"][0]["at"])
+        earlier = self.run_explore("thread", str(self.rowid("That was so much fun")), "before", t["messages"][0]["at"], str(t["messages"][0]["rowid"]))
         self.assertEqual([m["text"] for m in earlier["messages"]], ["an old message whose time was lost", "Can you send me the slides?", "Sure, give me a minute"])
         self.assertFalse(earlier["more_before"])
 

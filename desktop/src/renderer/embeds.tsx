@@ -6,7 +6,7 @@
 // (none with Reduce Motion), and opens what it shows: a record, a conversation, or the Explore page it's part of.
 
 import { createContext, type ReactNode, useContext, useEffect, useState } from 'react';
-import { count } from '../shared/format.ts';
+import { byClock, count } from '../shared/format.ts';
 import {
   type AgendaEmbed, type ChatEmbed, clockOf, type DayEmbed, type EmailEmbed, type EmbedData, GROUP_OF, isError, type MapEmbed, type PersonEmbed,
   type PhotosEmbed, type SongsEmbed, STREAM_GROUPS, type StreamEvent, type TheyKnowEmbed, type TrendEmbed, type TripEmbed,
@@ -108,18 +108,16 @@ export function EmbedBlock({ embed, onRecord, onConversation }: { embed: Embed; 
 }
 
 // A message's time; one with none that can be right (py/explore.py parse) says so, not a day in 1970.
-const dated = (ts: string | null) => !!ts && !Number.isNaN(new Date(ts).getTime());
-const dayOf = (ts: string | null) => (dated(ts) ? new Date(ts!).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' }) : 'No date');
-const timeOf = (ts: string | null) => (dated(ts) ? new Date(ts!).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '');
-const whenOf = (ts: string | null) => (dated(ts) ? `${dayOf(ts)}, ${timeOf(ts)}` : 'No date');
+const dayOf = (ts: string | null) => byClock(ts, { month: 'long', day: 'numeric', year: 'numeric' }) || 'No date';
+const timeOf = (ts: string | null) => byClock(ts, { hour: 'numeric', minute: '2-digit' });
+const whenOf = (ts: string | null) => (timeOf(ts) ? `${dayOf(ts)}, ${timeOf(ts)}` : 'No date');
 const lowerFirst = (s: string) => (s ? s[0].toLowerCase() + s.slice(1) : s);
 // "September 9 to 20, 2026", "September 28 to October 3, 2026", or across years in full.
 function dayRange(a: string, b: string): string {
-  const x = new Date(a), y = new Date(b);
-  if (x.toDateString() === y.toDateString()) return dayOf(a);
-  if (x.getFullYear() !== y.getFullYear()) return `${dayOf(a)} to ${dayOf(b)}`;
-  const md = (d: Date, month: boolean) => d.toLocaleDateString(undefined, month ? { month: 'long', day: 'numeric' } : { day: 'numeric' });
-  return `${md(x, true)} to ${md(y, x.getMonth() !== y.getMonth())}, ${y.getFullYear()}`;
+  if (a.slice(0, 10) === b.slice(0, 10)) return dayOf(a);
+  if (a.slice(0, 4) !== b.slice(0, 4)) return `${dayOf(a)} to ${dayOf(b)}`;
+  const md = (ts: string, month: boolean) => byClock(ts, month ? { month: 'long', day: 'numeric' } : { day: 'numeric' });
+  return `${md(a, true)} to ${md(b, a.slice(0, 7) !== b.slice(0, 7))}, ${b.slice(0, 4)}`;
 }
 
 // A few messages of one conversation: who it's with on top (which opens the whole conversation), then the bubbles.
@@ -285,7 +283,7 @@ function TrendCard({ d }: { d: TrendEmbed }) {
   );
 }
 
-const monthYear = (ts: string) => new Date(ts).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+const monthYear = (ts: string) => byClock(ts, { month: 'long', year: 'numeric' });
 
 // Someone in Your People: how much you've talked, where, since when, and how it went year to year. The head opens
 // their page in Explore; their first message opens in its conversation.
@@ -296,7 +294,7 @@ function PersonCard({ d, onConversation, onOpen }: { d: PersonEmbed; onConversat
   return (
     <div className="embed-card embed-person" data-testid="ask-person">
       <Head glyph="person" toneName="green" title={d.name} testId="ask-person-open"
-        sub={[counted(d.messages, 'message'), d.first && `since ${monthYear(d.first.ts)}`, d.last && `last ${new Date(d.last.ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`].filter(Boolean).join(' · ')}
+        sub={[counted(d.messages, 'message'), d.first && `since ${monthYear(d.first.ts)}`, d.last && `last ${byClock(d.last.ts, { month: 'short', day: 'numeric', year: 'numeric' })}`].filter(Boolean).join(' · ')}
         onClick={onOpen ? () => onOpen({ page: 'person', key: d.key, name: d.name }) : undefined}>
         <Avatar name={d.name} size={36} />
       </Head>

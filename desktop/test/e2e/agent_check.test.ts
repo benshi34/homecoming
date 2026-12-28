@@ -92,7 +92,7 @@ test('a look you stop, or take over from, isn\'t started again on the next tick;
     assert.equal(looks().length, 2, 'no more looks');
     assert.ok(saved().noChecks, 'kept');
     s = await snap(p);
-    assert.ok((find(s, 'x').notes ?? []).some((n) => /you chose Stop Checking/.test(n)));
+    assert.ok((find(s, 'x').notes ?? []).some((n) => /You told Claude to stop checking/.test(n)));
     assert.ok(!find(s, 'x').actions.some((a) => a.id === 'agent-no-checks'));
     // Look for It asks Claude again, and turns the checks back on. This one needs you; taking over isn't started again either.
     await act(p, 'x', 'agent-download');

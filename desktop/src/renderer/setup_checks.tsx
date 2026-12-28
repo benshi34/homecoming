@@ -3,7 +3,7 @@
 // What's set is out of the way under them, a slim stack that opens.
 
 import { type ReactNode, useMemo, useState } from 'react';
-import { listFor } from '../shared/lists.ts';
+import { listFor, waitsOn } from '../shared/lists.ts';
 import type { Snapshot, SourceView } from '../shared/types.ts';
 import { Glyph, SourceIcon } from './icons.tsx';
 import { QueueRow } from './in_progress.tsx';
@@ -16,7 +16,7 @@ export function SetupChecksPage({ snap, onOpen }: { snap: Snapshot; onOpen: (id:
   const all = snap.sources;
   const groups = useMemo(() => listFor('setup', all), [all]);
   const now = new Date();
-  const row = (v: SourceView) => <QueueRow key={v.id} snap={snap} v={v} onOpen={onOpen} now={now} unlocks={all.filter((s) => s.blockedBy === v.id && s.group !== 'setup')} />;
+  const row = (v: SourceView) => <QueueRow key={v.id} snap={snap} v={v} onOpen={onOpen} now={now} unlocks={waitsOn(all, v.id)} />;
   const left = groups.filter((g) => g.title !== SET && g.rows.length);
   const set = groups.find((g) => g.title === SET)?.rows ?? [];
   return (

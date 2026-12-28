@@ -1,6 +1,6 @@
 // General's parts about you and this Mac (general.tsx): who you are (seen and changed here, with any new finds to look
-// at), the region your phone numbers are in, your iPhone, the browsers it reads and opens pages in, Mail's accounts, and
-// whether documents only in the cloud are read. Everything starts as what was found; a choice here replaces it
+// at), the region your phone numbers are in, your iPhone, the browsers it reads and opens pages in, and whether documents
+// only in the cloud are read. Everything starts as what was found; a choice here replaces it
 // (src/shared/setup.ts).
 
 import { useEffect, useState } from 'react';
@@ -47,6 +47,7 @@ export function You({ snap, editing, onEdited }: { snap: Snapshot; editing?: boo
     youOpen = v;
     setOpenNow(v);
   };
+  const locked = useReadOnly();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -72,81 +73,91 @@ export function You({ snap, editing, onEdited }: { snap: Snapshot; editing?: boo
   const mac = phone?.mac;
   const regions = phone?.regions ?? [];
   return (
-    <Group title="You" footer="Who you are decides which messages, emails and posts are marked as yours. A phone number saved without its country code is read as one from your region.">
+    <Group title="You" why="So Homecoming knows which messages, emails and posts are yours.">
       <GroupRow icon={<GlyphTile glyph="person" color="blue" />} title={id?.names[0] ?? 'Who you are'} chevron={false} testId="setup-identity"
-        subtitle={<>{parts.length > 1 ? parts.slice(1).join(' · ') : id ? 'No addresses or numbers yet' : 'Not set yet'}
-          {fresh && <span className="warn-text" data-testid="setup-identity-new"><br />{check!.status}: are they yours?</span>}</>}
-        trailing={open ? <Button size="small" onClick={close} testAction="setup-identity-close">Done</Button>
+        subtitle={<>{parts.length > 1 ? parts.slice(1).join(' · ') : id ? 'No addresses or numbers yet' : snap.probeTime ? 'Not set yet' : CHECKING}
+          {fresh && <><br /><span className="warn-text" data-testid="setup-identity-new">{check!.status}: are they yours?</span></>}</>}
+        trailing={open ? <span style={{ display: 'flex', gap: 8 }}>
+          <Button size="small" onClick={close} testAction="setup-identity-close">Cancel</Button>
+          <Button size="small" kind="primary" disabled={busy || !!locked} title={locked ?? undefined} testAction="setup-identity-save"
+            onClick={() => (document.getElementById('who-you-are') as HTMLFormElement | null)?.requestSubmit()}>Save</Button></span>
           : <Button size="small" kind={fresh ? 'primary' : 'default'} onClick={() => setOpen(true)} testAction="setup-identity-change">{fresh ? 'Review…' : 'Change…'}</Button>} />
-      {open && <div className="setup-identity-form" data-testid="setup-identity-form"><IdentityPicker snap={snap} onSubmit={save} busy={busy} keep={YOU} />{error && <div className="error">{error}</div>}</div>}
+      {open && <div className="setup-identity-form" data-testid="setup-identity-form"><IdentityPicker snap={snap} onSubmit={save} busy={busy} keep={YOU} formId="who-you-are" />{error && <div className="error">{error}</div>}</div>}
       {phone && (
-        <GroupRow icon={<GlyphTile glyph="phone" color="green" />} title="Phone numbers" chevron={false} testId="setup-phone"
-          subtitle={phone.known ? `Read as ${regionName(phone.region)} (+${phone.cc})${phone.chosen ? '' : ', this Mac\'s region'}.`
-            : `${regionName(phone.region)} isn't one Homecoming knows: numbers without a country code are kept as written.`}
+        <GroupRow icon={<GlyphTile glyph="phone" color="green" />} title="Country for phone numbers" chevron={false} testId="setup-phone"
+          subtitle="For numbers saved without a country code."
           trailing={<Picker value={snap.settings.phoneRegion ?? ''} onChange={(v) => set({ phoneRegion: v })} label="Phone number region" testId="setup-phone-region"
-            options={[{ value: '', label: mac ? `This Mac's region (${regionName(mac)})` : 'This Mac\'s region' },
+            options={[{ value: '', label: mac ? `${regionName(mac)} (this Mac's region)` : 'This Mac\'s region' },
               ...regions.map((r) => ({ value: r, label: regionName(r) })).sort((a, b) => a.label.localeCompare(b.label))]} />} />
       )}
+      <Phone snap={snap} />
     </Group>
   );
 }
 
 const kindOf = (product: string) => (/^iPad/.test(product) ? 'iPad' : /^iPod/.test(product) ? 'iPod' : /^iPhone/.test(product) ? 'iPhone' : 'device');
-const backedUp = (d: string | null) => (d ? new Date(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : 'unknown');
+const dated = (d: string | null) => (d ? new Date(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : 'unknown');
 
-// Your iPhone: when a family's devices are backed up on this Mac, the one whose backup is read. Read before and not
-// picked now: what came from it can be taken out of the library.
-export function Phone({ snap }: { snap: Snapshot }) {
+// Your iPhone: the device backed up on this Mac, in one row. When several are (a family's), the one whose backup is read
+// is picked. What came from one can be taken out of the library: on its row, or on a row of its own when it isn't the one
+// picked now, or there are others to pick.
+function Phone({ snap }: { snap: Snapshot }) {
   const su = snap.setup;
+  const locked = useReadOnly();
   const [sure, setSure] = useState(false);
-  if (!su.devices.length) return null;
-  const many = su.devices.length > 1;
-  const other = su.deviceRead;
+  const many = su.devices.length > 1, one = many ? undefined : su.devices[0];
+  const read = su.deviceRead?.device ?? su.phoneRead;
+  const apart = !!su.deviceRead || many; // what was read is said apart from which one it is
+  const takeOut = !read ? undefined : sure ? (
+    <>
+      <Button size="small" onClick={() => setSure(false)} testAction="setup-device-keep">Keep It</Button>
+      <Button size="small" kind="destructive" testAction="setup-device-forget"
+        onClick={() => void api.action('iphone_backup', 'forget-phone', { confirmed: true }).then(() => setSure(false))}>Take It Out</Button>
+    </>
+  ) : <Button size="small" disabled={!!locked} title={locked ?? undefined} onClick={() => setSure(true)} testAction="setup-device-forget-ask">{apart ? 'Take It Out…' : 'Not Yours?'}</Button>;
+  const what = 'Its messages, calls, Health and apps come out, and Homecoming\'s copy of its backup is deleted. What this Mac has of its own stays. If it\'s an older phone of yours, keep it.';
   return (
-    <Group title="iPhone" testId="setup-iphone"
-      footer="Your iPhone is read from its backup on this Mac. Only that device's backup is read, even if another one's is newer.">
-      <GroupRow icon={<GlyphTile glyph="iphone" color="gray" />} title="Your iPhone" chevron={false} testId="setup-device"
-        subtitle={many ? `${su.devices.length} devices are backed up on this Mac: pick yours.` : 'The device backed up on this Mac.'}
+    <>
+      {many && <GroupRow icon={<GlyphTile glyph="iphone" color="gray" />} title="Your iPhone" chevron={false} testId="setup-device"
+        subtitle={`${su.devices.length} devices are backed up on this Mac. Only the one you pick is read.`}
         trailing={<Picker value={su.device ?? ''} onChange={(v) => { setSure(false); set({ iphoneDevice: v }); }} label="Your iPhone" testId="setup-device-pick"
-          options={su.devices.map((d) => ({ value: d.udid, label: `${d.device} (${kindOf(d.product)}, backed up ${backedUp(d.date)})` }))} />} />
-      {other && (
-        <GroupRow icon={<GlyphTile glyph="warning" color="orange" />} title={`What was read from ${other.device} is still in your library`} chevron={false}
-          testId="setup-device-read"
-          subtitle={sure ? `Its messages, calls, Health and apps come out, and the decrypted copy of its backup is deleted. What this Mac has of its own stays. If it's an older phone of yours, keep it.`
-            : 'If it isn\'t yours, take it out. If it\'s an older phone of yours, keep it: its history is yours too.'}
-          trailing={sure ? (
-            <span style={{ display: 'flex', gap: 8 }}>
-              <Button size="small" onClick={() => setSure(false)} testAction="setup-device-keep">Keep It</Button>
-              <Button size="small" kind="destructive" testAction="setup-device-forget"
-                onClick={() => void api.action('iphone_backup', 'forget-phone', { confirmed: true }).then(() => setSure(false))}>Take It Out</Button>
-            </span>
-          ) : <Button size="small" onClick={() => setSure(true)} testAction="setup-device-forget-ask">Take It Out…</Button>} />
-      )}
-    </Group>
+          options={su.devices.map((d) => ({ value: d.udid, label: `${d.device}${d.device.includes(kindOf(d.product)) ? '' : ` (${kindOf(d.product)})`}, ${dated(d.date)}` }))} />} />}
+      {!many && (one || read) && <GroupRow icon={<GlyphTile glyph="iphone" color="gray" />} title={one?.device ?? read} chevron={false} testId="setup-device"
+        subtitle={sure && !apart ? what : one ? `${one.device.includes(kindOf(one.product)) ? 'Backed up' : `${kindOf(one.product)}, backed up`} ${dated(one.date)}` : 'Read into your library'} trailing={apart ? undefined : takeOut} />}
+      {apart && read && <GroupRow icon={su.deviceRead ? <GlyphTile glyph="warning" color="orange" /> : <GlyphTile glyph="iphone" color="gray" />} chevron={false} testId="setup-device-read"
+        title={`What was read from ${read} is ${su.deviceRead ? 'still ' : ''}in your library`}
+        subtitle={sure ? what : 'Take it out if it isn\'t yours. An older phone of yours is your history too.'} trailing={takeOut} />}
+    </>
   );
 }
 
-export function Browsers({ snap }: { snap: Snapshot }) {
-  const s = snap.settings;
+// What macOS keeps closed without Full Disk Access: not empty, only not seen yet (Setup Checks has the way to turn it on).
+export const NEEDS_ACCESS = <span className="warn-text">Needs Full Disk Access.</span>;
+// Until this Mac has been looked at (snap.probeTime), nothing is said to be missing from it.
+export const CHECKING = 'Checking…';
+
+// Each browser with history on this Mac, and whether it's read.
+export function BrowserRows({ snap }: { snap: Snapshot }) {
+  const { browsers } = snap.setup;
+  if (!snap.probeTime) return <GroupRow icon={<GlyphTile glyph="compass" color="gray" />} title="Browser history" subtitle={CHECKING} chevron={false} />;
+  if (!browsers.length) return <GroupRow icon={<GlyphTile glyph="compass" color="gray" />} title="No browsers found" subtitle="Safari's history needs Full Disk Access." chevron={false} />;
+  return browsers.map((b) => (
+    <GroupRow key={b.id} icon={<GlyphTile glyph="compass" color={b.read && b.history ? 'blue' : 'gray'} />} title={`${b.name} history`} chevron={false} testId={`setup-browser-${b.id}`}
+      subtitle={!b.history ? (b.id === 'safari' && snap.setup.fda === false ? NEEDS_ACCESS : 'None on this Mac yet') : !b.read ? 'Off. What was already read stays in your library.' : b.profiles > 1 ? plural(b.profiles, 'profile') : undefined}
+      trailing={b.history ? <Toggle checked={b.read} label={`Read ${b.name} history`} testId={`toggle-history-${b.id}`}
+        onChange={(v) => void api.settings({ turn: { list: 'historyOff', id: b.id, on: v } })} /> : undefined} />
+  ));
+}
+
+// The browser each service's download page opens in: this Mac's default, or another (one you're signed in with).
+export function PageBrowserRow({ snap }: { snap: Snapshot }) {
   const su = snap.setup;
-  const off = s.historyOff ?? [];
   // The Mac's default is its own choice, listed once: not again under its name.
   const apps = su.browsers.filter((b) => b.app && b.id !== su.macBrowserId);
   return (
-    <Group title="Browsers" testId="setup-browsers"
-      footer="Turning a browser's history off stops reading it from now on; what was already read stays in your library.">
-      {su.browsers.map((b) => (
-        <GroupRow key={b.id} icon={<GlyphTile glyph="compass" color={b.read && b.history ? 'blue' : 'gray'} />} title={b.name} chevron={false} testId={`setup-browser-${b.id}`}
-          subtitle={!b.history ? 'No history on this Mac yet' : `${b.profiles > 1 ? `${plural(b.profiles, 'profile')} · ` : ''}${b.read ? 'History read' : 'History not read'}${b.app ? '' : ' (the app isn\'t in Applications)'}`}
-          trailing={b.history ? <Toggle checked={b.read} label={`Read ${b.name} history`} testId={`toggle-history-${b.id}`}
-            onChange={(v) => set({ historyOff: v ? off.filter((x) => x !== b.id) : [...off, b.id] })} /> : undefined} />
-      ))}
-      {!su.browsers.length && <GroupRow icon={<GlyphTile glyph="compass" color="gray" />} title="No browsers found" subtitle="Safari's history needs Full Disk Access." chevron={false} />}
-      <GroupRow icon={<GlyphTile glyph="external" color="blue" />} title="Open export pages in" chevron={false} testId="setup-page-browser"
-        subtitle="Where each service's download page opens, signed in as you."
-        trailing={<Picker value={su.pageBrowser && su.pageBrowser !== su.macBrowserId ? su.pageBrowser : ''} onChange={(v) => set({ pageBrowser: v })} label="Open export pages in" testId="setup-page-browser-pick"
-          options={[{ value: '', label: `${su.macBrowser} (this Mac's default)` }, ...apps.map((b) => ({ value: b.id, label: b.name }))]} />} />
-    </Group>
+    <GroupRow icon={<GlyphTile glyph="external" color="blue" />} title="Open export pages in" chevron={false} testId="setup-page-browser"
+      trailing={<Picker value={su.pageBrowser && su.pageBrowser !== su.macBrowserId ? su.pageBrowser : ''} onChange={(v) => set({ pageBrowser: v })} label="Open export pages in" testId="setup-page-browser-pick"
+        options={[{ value: '', label: `${su.macBrowser} (this Mac's default)` }, ...apps.map((b) => ({ value: b.id, label: b.name }))]} />} />
   );
 }
 
@@ -155,16 +166,8 @@ export function Browsers({ snap }: { snap: Snapshot }) {
 export function CloudFilesRow({ snap }: { snap: Snapshot }) {
   const on = !!snap.settings.cloudFiles;
   return (
-    <GroupRow icon={<GlyphTile glyph="doc" color="blue" />} title="Read documents only in iCloud or a cloud drive" chevron={false} testId="setup-cloud-files"
-      subtitle={on ? 'Read: each one is downloaded, read, and its space freed again.' : 'Not read: only their names are listed.'}
-      trailing={<Toggle checked={on} label="Read documents only in iCloud or a cloud drive" testId="toggle-cloud-files" onChange={(v) => set({ cloudFiles: v })} />} />
-  );
-}
-
-export function MailRow({ snap, onSource }: { snap: Snapshot; onSource: (id: string) => void }) {
-  const accounts = snap.setup.mail.accounts;
-  return (
-    <GroupRow icon={<GlyphTile glyph="envelope" color="blue" />} title="Mail on this Mac" testId="setup-mail" onClick={() => onSource('apple_mail')}
-      subtitle={accounts.length ? `${accounts.join(', ')}: read into your library` : 'No accounts in Mail. Add one in System Settings → Internet Accounts to have it read.'} />
+    <GroupRow icon={<GlyphTile glyph="doc" color="blue" />} title="Documents kept only in the cloud" chevron={false} testId="setup-cloud-files"
+      subtitle={on ? 'Each one is downloaded to be read.' : 'Only their names are read.'}
+      trailing={<Toggle checked={on} label="Read documents kept only in the cloud" testId="toggle-cloud-files" onChange={(v) => set({ cloudFiles: v })} />} />
   );
 }

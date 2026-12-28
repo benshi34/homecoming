@@ -207,7 +207,7 @@ test('Sites at once, in AI Settings: one at a time, the rest waiting their turn;
   const p = run.page;
   await p.locator('[data-testid=nav-ai]').click();
   const row = p.locator('[data-testid=settings-at-once]');
-  assert.match(await row.innerText(), /Sites at once[\s\S]*Each in its own tab group\. More is faster but uses more of your Claude usage\./);
+  assert.match(await row.innerText(), /Sites at once[\s\S]*More is faster, but uses more of your Claude plan\./);
   const pick = row.locator('[data-testid=setup-at-once-pick]');
   assert.equal(await pick.inputValue(), '3', 'as usual');
   assert.deepEqual(await pick.locator('option').allInnerTexts(), ['One at a time', '2 at once', '3 at once', '4 at once', '5 at once']);
@@ -227,7 +227,7 @@ test('Sites at once, in AI Settings: one at a time, the rest waiting their turn;
   assert.equal(find(s, 'spotify').status, 'Waiting: Claude is doing Instagram first');
   await p.click('[data-testid=nav-home]');
   const box = p.locator('[data-testid=home] [data-testid=claude-work]');
-  assert.match(await box.innerText(), /Claude is working on 3 services[\s\S]*2 more wait their turn: Claude works on one at a time, as set in AI Settings\./);
+  assert.match(await box.innerText(), /Claude is working on 3 services[\s\S]*2 more to go\./);
   await p.waitForTimeout(1500);
   assert.equal(atIt(await snap(p)).length, 1, 'still one at a time');
   // Three at once again, while the first is still at it: the two waiting start now.

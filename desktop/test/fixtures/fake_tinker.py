@@ -19,7 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 HOME = Path(os.environ["UMP_FAKE_TINKER_DIR"])
-SAID = {401: "Invalid API key", 402: "Billing is not set up", 404: "Path not found", 429: "Too many requests", 500: "Server error"}
+SAID = {401: "Invalid API key", 402: "Billing is not set up", 403: "Permission denied", 404: "Path not found", 429: "Too many requests", 500: "Server error"}
 
 
 class Refused(Exception):

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Bridge, type BridgeEvent, lineSplitter, parseLine } from '../../src/main/bridge.ts';
+import { errorsGoTo } from '../../src/main/errors.ts';
 import { adoptFolder, childEnv, findPython, resolvePaths, urlOverrides } from '../../src/main/paths.ts';
 import { defaultState, fileKey, normalize, Store } from '../../src/main/store.ts';
 import type { Probe } from '../../src/shared/types.ts';
@@ -21,6 +22,16 @@ describe('store', () => {
     assert.deepEqual(s.state, defaultState());
   });
 
+  test('accounts not picked, skipped before version 2, are ones not added yet; one skipped since stays skipped', () => {
+    const sources = { reddit: { skipped: 'I don\'t use it', signIn: undefined }, slack: { skipped: 'I don\'t use Slack' }, photos: { skipped: 'I don\'t use it' }, 'found:etsy': { skipped: 'I don\'t use it' } };
+    const s = normalize({ version: 1, sources });
+    assert.deepEqual([s.version, s.sources.reddit.unpicked, s.sources.reddit.skipped], [2, true, undefined]);
+    assert.equal(s.sources['found:etsy'].unpicked, true, 'a service you added too');
+    assert.equal(s.sources.slack.skipped, 'I don\'t use Slack', 'said by you');
+    assert.equal(s.sources.photos.skipped, 'I don\'t use it', 'not an account');
+    assert.equal(normalize({ version: 2, sources }).sources.reddit.skipped, 'I don\'t use it', 'once only');
+  });
+
   test('saves atomically and reloads', () => {
     const file = path.join(tmp, 'sub', 'state.json');
     const s = new Store(file);
@@ -30,6 +41,24 @@ describe('store', () => {
     assert.equal(new Store(file).state.sources.discord.requestedAt, '2026-10-08T00:00:00Z');
     assert.deepEqual(s.source('photos'), {});
     assert.ok('photos' in s.state.sources);
+  });
+
+  test('a file that can\'t be written (a full disk) stops nothing: it stays as it was, and is written once it can be', () => {
+    const file = path.join(tmp, 'state.json');
+    const s = new Store(file);
+    s.source('discord').requestedAt = '2026-10-08T00:00:00Z';
+    s.saveNow();
+    errorsGoTo(path.join(tmp, 'log'));
+    fs.mkdirSync(path.join(tmp, 'log'));
+    fs.mkdirSync(`${file}.tmp`); // nothing can be written there
+    s.source('discord').requestedAt = '2026-10-09T00:00:00Z';
+    s.saveNow();
+    s.saveNow();
+    assert.equal(new Store(file).state.sources.discord.requestedAt, '2026-10-08T00:00:00Z');
+    assert.equal(fs.readFileSync(path.join(tmp, 'log', 'errors.log'), 'utf8').match(/Saving what the app remembers/g)?.length, 1, 'said once');
+    fs.rmdirSync(`${file}.tmp`);
+    s.saveNow();
+    assert.equal(new Store(file).state.sources.discord.requestedAt, '2026-10-09T00:00:00Z');
   });
 
   test('a corrupt file is kept aside, not lost', () => {
@@ -128,7 +157,7 @@ describe('paths', () => {
     assert.equal(p.bridge, `${res}/app/py/bridge.py`);
     assert.equal(p.corpus, '/Users/ada/Homecoming');
     assert.equal(childEnv(p, {}).PYTHONDONTWRITEBYTECODE, '1');
-    assert.equal(findPython({}, (x) => x === bundled || x === '/usr/local/bin/python3', bundled), bundled, 'its own Python first');
+    assert.equal(findPython({}, (x) => x === bundled || x === '/usr/local/bin/python3', bundled, () => '3.14.0'), bundled, 'its own Python first');
     assert.equal(findPython({ UMP_PYTHON: '/x' }, () => true, bundled), '/x');
     assert.equal(resolvePaths({ HOME: '/Users/ada', CORPUS_DIR: '/c' }, `${res}/app`, '/Users/ada', true).corpus, '/c');
   });
@@ -166,8 +195,8 @@ describe('paths', () => {
   });
 
   test('python and URL overrides', () => {
-    assert.equal(findPython({}, (p) => p === '/opt/homebrew/bin/python3'), '/opt/homebrew/bin/python3');
-    assert.equal(findPython({}, () => false), 'python3');
+    assert.equal(findPython({}, (p) => p === '/opt/homebrew/bin/python3', undefined, () => '3.14.0'), '/opt/homebrew/bin/python3');
+    assert.equal(findPython({}, () => false, undefined, () => null), 'python3');
     assert.equal(findPython({ UMP_PYTHON: '/x' }, () => true), '/x');
     assert.deepEqual(urlOverrides({ UMP_URLS: '{"discord":"http://127.0.0.1:1/"}' }), { discord: 'http://127.0.0.1:1/' });
     assert.deepEqual(urlOverrides({ UMP_URLS: 'nope' }), {});
@@ -209,10 +238,28 @@ describe('bridge', () => {
     assert.equal(probe.fda, null);
   });
 
-  test('json rejects with the error text', async () => {
+  test('one that ends before reading what it was sent fails, and nothing else; letters cut between two chunks stay whole', async () => {
     const { p } = sandbox();
-    await assert.rejects(new Bridge(p).json(['nonsense']), /bridge nonsense failed \(exit 2\): unknown command nonsense/);
-    await assert.rejects(new Bridge({ ...p, python: path.join(tmp, 'no-python') }).json(['probe']), /Couldn't start/);
+    const python = path.join(tmp, 'python3');
+    fs.writeFileSync(python, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const long = 'x'.repeat(4_000_000); // more than a pipe holds, so writing it fails
+    await assert.rejects(new Bridge({ ...p, python }).json(['save'], long));
+    assert.deepEqual((await new Bridge({ ...p, python }).stream(['run'], long, () => undefined).done).code, 1);
+    fs.writeFileSync(python, '#!/usr/bin/perl\nprint "{\\"x\\":\\"a", "\\xc3\\xa9" x 200000, "\\"}\\n";\n', { mode: 0o755 });
+    assert.deepEqual(await new Bridge({ ...p, python }).json(['read']), { x: `a${'é'.repeat(200_000)}` });
+  });
+
+  test('json rejects with a plain sentence; what the bridge said goes to errors.log, once', async () => {
+    const { p } = sandbox();
+    const dir = fs.mkdtempSync(path.join(tmp, 'errors-'));
+    errorsGoTo(dir);
+    const b = new Bridge(p);
+    await assert.rejects(b.json(['nonsense']), /^Error: That didn't work\. Try again\.$/);
+    await assert.rejects(b.json(['nonsense']), /^Error: That didn't work\. Try again\.$/);
+    await assert.rejects(new Bridge({ ...p, python: path.join(tmp, 'no-python') }).json(['identify']), /^Error: Couldn't read that file\. Try again\.$/);
+    const said = fs.readFileSync(path.join(dir, 'errors.log'), 'utf8');
+    assert.equal(said.match(/bridge\.py nonsense: .*unknown command nonsense/g)?.length, 1, said);
+    assert.match(said, /bridge\.py identify: .*no-python/);
   });
 
   test('stream reports events, errors and the exit', async () => {

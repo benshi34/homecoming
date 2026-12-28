@@ -7,8 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { launch, type Running, type Sandbox, sandbox, sandboxEnv, shot, until } from './harness.ts';
+import { PY } from '../python.ts';
 
-const PY = process.env.UMP_PYTHON || '/usr/local/bin/python3';
 let sb: Sandbox;
 let run: Running;
 let drive: string;
@@ -138,4 +138,25 @@ test('Records alone: photos and downloads left out, back and forth', async () =>
   assert.ok(names.some((n) => n.endsWith('/corpus.db')));
   assert.deepEqual(names.filter((n) => /\/(media|imports|raw)\//.test(n)), []);
   await sheet.locator('button[data-action=export-done]').click();
+});
+
+test('an export under way: Update waits for it, and closing the window doesn\'t cut it off, whatever General says', async () => {
+  await run.close();
+  fs.rmSync(dest);
+  execFileSync(PY, ['-c', 'import os, sys; open(sys.argv[1], "wb").write(os.urandom(400 << 20))', path.join(sb.corpus, 'media', 'instagram', 'clip.bin')]); // long enough
+  const state = path.join(sb.userData, 'state.json');
+  const kept = JSON.parse(fs.readFileSync(state, 'utf8'));
+  fs.writeFileSync(state, JSON.stringify({ ...kept, settings: { ...kept.settings, background: false } }));
+  run = await launch(sandboxEnv(sb, { UMP_NO_AUTORUN: '1', UMP_EXPORT_TO: dest, UMP_BACKGROUND: '1' }));
+  const p = run.page;
+  await until(p, 'first probe', (x) => !!x.probeTime);
+  type Api = { libraryExport(op: string, parts: string[]): Promise<{ ok?: boolean }>; update(op: string): Promise<{ error?: string }> };
+  assert.deepEqual(await p.evaluate(() => (window as unknown as { api: Api }).api.libraryExport('start', ['records', 'media', 'originals'])), { ok: true });
+  await until(p, 'going', (x) => x.libraryExport?.state === 'running' && x.libraryExport.done > 0, 30_000);
+  assert.match((await p.evaluate(() => (window as unknown as { api: Api }).api.update('start'))).error ?? '', /being exported/);
+  await run.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+  assert.equal(fs.existsSync(dest), false, 'closed while it was still being written');
+  const end = Date.now() + 180_000; // a busy Mac writes slowly
+  while (!fs.existsSync(dest) && Date.now() < end) await new Promise((r) => setTimeout(r, 250));
+  assert.ok(zipNames(dest).some((n) => n.endsWith('clip.bin')), 'whole');
 });

@@ -25,23 +25,22 @@ open it.
                                             the latest year by default
     python3 explore.py stream [YYYY-MM]     a month as a stream of events, in order (connectors/stream.py): the latest
                                             month by default
+    python3 explore.py stream-find YYYY-MM WORDS   which of the month's records say each word, for the page's search
     python3 explore.py records ROWID,...    records in brief, for an event's list of them
-    python3 explore.py stream-build         write corpus/stream/ now (the one command here that writes; the index
-                                            rebuild also does it, for the months that changed)
     python3 explore.py thumbs ROWID,...     small JPEGs of photos, base64; and which are videos, how long
     python3 explore.py media ROWID          a photo or video's file to play on this Mac, if it's here, and its id in Photos
     python3 explore.py faces KEY|NAME ...   a picture of each person (faces.py): their card's photo, else their face in
                                             Photos, else none
-    python3 explore.py thread ROWID [before|after TS]   the conversation a message is in: its day, and a little
+    python3 explore.py thread ROWID [before|after TS EDGE]   the conversation a message is in: its day, and a little
                                             either side; or the next messages before or after a time
     python3 explore.py embed KIND SPEC      what an Ask answer shows in place: a conversation, photos, a map, a day,
                                             a chart over time, a person, an email, songs, a trip, a calendar, or what a
                                             company decided about you
 
-Times are local: this Mac's time zone (UMP_TZ to change it), or a record's own (photos and Health keep theirs).
+Times are in the zone you were in then (connectors/zones.py), or a record's own (photos and Health keep theirs), whatever
+zone this Mac is in now; only what day it is today is this Mac's (UMP_TZ to change it).
 Results are cached (UMP_EXPLORE_CACHE, else the temp folder) until corpus.db changes. While an artifact is built,
-lines on stderr starting "@progress " say how far it is (JSON: the steps, then the step at and done/total), for the
-app's loading screen.
+lines on stderr starting "@progress " say how far it is (JSON: part, 0 to 1), for the app's loading screen.
 """
 import base64
 import bisect
@@ -56,20 +55,22 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
-from zoneinfo import ZoneInfo
 
 REPO = Path(os.environ.get("UMP_REPO") or Path(__file__).resolve().parents[2])
 CORPUS = Path(os.environ.get("CORPUS_DIR") or REPO / "corpus")
 sys.path.insert(0, str(REPO / "connectors"))
+import zones  # noqa: E402
 from library_paths import photos_libraries, record_path  # noqa: E402
+from zones import local_zone, zone_of  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from faces import handle_of  # noqa: E402  (desktop/py/faces.py, beside this file)
 DB = CORPUS / "corpus.db"
 CACHE = Path(os.environ.get("UMP_EXPLORE_CACHE") or Path(tempfile.gettempdir()) / "ump-explore")
-VERSION = 13  # bump when an artifact's shape changes, so old cached results aren't served
+VERSION = 16  # bump when an artifact's shape changes, so old cached results aren't served
 
 CHATS = ("imessage", "instagram", "messenger", "discord", "phone_whatsapp", "whatsapp", "whatsapp_export")
 ONE_SIDED = {"discord"}  # exports that keep only your own messages
@@ -86,33 +87,20 @@ APP_NAMES = {"imessage": "Messages", "instagram": "Instagram", "messenger": "Mes
 
 # ---------------------------------------------------------------- basics
 
-def local_zone():
-    name = os.environ.get("UMP_TZ")
-    if not name:
-        try:  # /etc/localtime -> /var/db/timezone/zoneinfo/America/Los_Angeles
-            name = str(Path("/etc/localtime").resolve()).split("zoneinfo/", 1)[1]
-        except (IndexError, OSError):
-            name = "UTC"
-    try:
-        return ZoneInfo(name)
-    except Exception:
-        return ZoneInfo("UTC")
+TZ = local_zone()  # this Mac's, now: what day it is
+_then = None
 
 
-TZ = local_zone()
+def then():
+    """The zones you were in, as the library says (connect() looks again)."""
+    global _then
+    if _then is None:
+        _then = zones.then(DB, TZ, CACHE)
+    return _then
 
 
-def zone_of(tz):
-    """A record's own time zone: 'Asia/Tokyo', or Photos' 'GMT-0500'; None if it has none we can read."""
-    if not tz:
-        return None
-    m = re.fullmatch(r"GMT([+-])(\d\d):?(\d\d)", str(tz))
-    if m:
-        return timezone((1 if m.group(1) == "+" else -1) * timedelta(hours=int(m.group(2)), minutes=int(m.group(3))))
-    try:
-        return ZoneInfo(str(tz))
-    except Exception:
-        return None
+def today():
+    return datetime.now(TZ).date()
 
 
 # A time before 1900 or after tomorrow, or a clock's first second (a missing time read as 0: Unix's 1970, Apple's 2001,
@@ -129,9 +117,12 @@ SANE_TS = "ts >= '1900' and ts not like '1900-01-01T00:00:00%' and ts not like '
 
 def parse(ts, tz=None):
     """An ISO time from the corpus as a local datetime (UTC when it has no zone), in the record's own zone when it
-    has one, else this Mac's; or None (no time, or one that can't be right)."""
+    has one, else in the one you were in then; or None (no time, or one that can't be right)."""
     if not ts:
         return None
+    if len(str(ts)) == 10:  # a day with no time is that day anywhere
+        d = day_of(ts)
+        return midnight(d) if d else None
     try:
         t = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
     except ValueError:
@@ -141,9 +132,20 @@ def parse(ts, tz=None):
     if t.year < FIRST_YEAR or t > LATEST or t in ZEROS:
         return None
     try:
-        return t.astimezone(zone_of(tz) or TZ)
+        return t.astimezone(zone_of(tz) or then().zone(t))
     except (OverflowError, ValueError):
         return None
+
+
+def midnight(d):
+    """When a day began, where you were."""
+    return datetime(d.year, d.month, d.day, tzinfo=then().on(d))
+
+
+def utc_around(a, b):
+    """The UTC times to look between for days a to b, whatever zone each record is in: a day either side. (What's found
+    is then counted by its own local day.)"""
+    return tuple(datetime(d.year, d.month, d.day).strftime("%Y-%m-%dT%H:%M:%S") for d in (a - timedelta(days=1), b + timedelta(days=2)))
 
 
 def num(v):
@@ -162,8 +164,13 @@ def steps_of(meta):
     return max(0.0, num(meta_of(meta).get("steps")))
 
 
+def when(x):
+    """An item's time, to put items in order: as text, two zones' times aren't."""
+    return datetime.fromisoformat(x["ts"])
+
+
 def local_date(ts):
-    """The day a record's time was here (this Mac's time zone), or None."""
+    """The day a record's time was, where you were, or None."""
     if isinstance(ts, str) and len(ts) == 10:
         return day_of(ts)
     t = parse(ts)
@@ -180,55 +187,49 @@ def day_of(ts):
     return d if FIRST_YEAR <= d.year and d <= LATEST.date() and d not in {z.date() for z in ZEROS} else None
 
 
+def whole_day(ts, m):
+    """An event that's all day, by its calendar or by a date with no time. m: its meta."""
+    fields = m.get("fields") if isinstance(m.get("fields"), dict) else {}
+    return len(str(ts)) == 10 or m.get("all_day") is True or str(fields.get("All Day") or "").casefold() in ("1", "true", "yes")
+
+
 # Tests: a pause before each step, so an artifact takes long enough to watch it being built and the rest wait.
 STEP_PAUSE = float(os.environ.get("UMP_EXPLORE_STEP_MS") or 0) / 1000
 
 
 class Progress:
-    """An artifact's steps, and how far through the current one, as "@progress {json}" lines on stderr. An artifact
-    built inside another one (people, for firsts) reports as a detail of the outer one's current step, so the app
-    shows one list of steps."""
+    """How far an artifact has got, all its steps together (0 to 1), as "@progress {json}" lines on stderr. An artifact
+    built inside another one (people, for firsts) counts as that much of the outer one's current step."""
     stack = []
 
     def __init__(self, steps):
-        self.steps, self.at, self.done, self.total, self.last, self.label = steps, -1, 0, None, 0.0, None
+        self.steps, self.at, self.total, self.last = steps, 0, None, 0.0
         self.outer = Progress.stack[-1] if Progress.stack else None
         Progress.stack.append(self)
-        if not self.outer:
-            self.emit({"steps": steps})
 
     def step(self, i, total=None):
-        self.at, self.done, self.total = i, 0, total
+        self.at, self.total = i, total
         if STEP_PAUSE and not self.outer:
             time.sleep(STEP_PAUSE)  # tests: long enough to see it going
-        if self.outer:
-            self.outer.detail(self.steps[i], 0, total)
-        else:
-            self.emit({"at": i, "done": 0, "total": total})
+        self.say(0, now=True)
 
     def tick(self, done):
         """Called often (every row); writes at most ten times a second."""
-        self.done = done
-        if (done % 500 == 0 or (self.total or 0) < 5000) and time.monotonic() - self.last > 0.1:
-            self.last = time.monotonic()
-            if self.outer:
-                self.outer.detail(self.steps[self.at], done, self.total)
-            else:
-                self.emit({"at": self.at, "done": done, "total": self.total})
+        if self.total and (done % 500 == 0 or self.total < 5000):
+            self.say(min(1, done / self.total))
 
-    def detail(self, label, done, total):
-        if time.monotonic() - self.last > 0.1 or done == 0:
-            self.last = time.monotonic()
-            self.emit({"at": self.at, "detail": label, "done": done, "total": total})
-
-    def emit(self, d):
+    def say(self, within, now=False):
+        """How far through the current step it is (0 to 1)."""
+        part = (self.at + within) / self.steps
         if self.outer:
-            return
-        try:
-            sys.stderr.write("@progress " + json.dumps(d) + "\n")
-            sys.stderr.flush()
-        except (OSError, ValueError):
-            pass
+            self.outer.say(part, now)
+        elif now or time.monotonic() - self.last > 0.1:
+            self.last = time.monotonic()
+            try:
+                sys.stderr.write("@progress " + json.dumps({"part": round(part, 4)}) + "\n")
+                sys.stderr.flush()
+            except (OSError, ValueError):
+                pass
 
     def __enter__(self):
         return self
@@ -241,9 +242,15 @@ def count_where(con, where, args=()):
     return con.execute(f"select count(*) from records where {where}", args).fetchone()[0]
 
 
+class NothingYet(FileNotFoundError):
+    """No library: nothing has been read."""
+
+
 def connect():
+    global _then
+    _then = None
     if not DB.exists():
-        raise FileNotFoundError("corpus.db doesn't exist yet: read some sources first")
+        raise NothingYet("Nothing is in your library yet.")  # shared/explore.ts NOTHING_YET
     con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=10)
     con.execute("PRAGMA query_only = ON")
     con.set_authorizer(lambda action, *_: sqlite3.SQLITE_DENY if action in (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH) else sqlite3.SQLITE_OK)
@@ -262,8 +269,17 @@ def me_names():
 
 
 def key(name):
-    """A person's name, compared loosely: "Grace Hopper", "grace hopper" and "Grace  Hopper!" are one person."""
-    return re.sub(r"[\W_]+", "", str(name or "").casefold())
+    """A person's name, compared loosely: "Grace Hopper", "grace hopper" and "Grace  Hopper!" are one person. One written
+    in emoji alone is those; "?" is no name. Vowel signs are letters (किरण and करण are two people), though not the points
+    Arabic and Hebrew can go without."""
+    s = str(name or "").casefold()
+    if not s.isascii():
+        s = unicodedata.normalize("NFC", s)
+        letters = "".join(c for c in s if c.isalnum() or (unicodedata.category(c) in ("Mn", "Mc")
+                                                          and not 10 <= unicodedata.combining(c) <= 35 and not "\ufe00" <= c <= "\ufe0f"))  # those: an emoji's color
+        if letters:
+            return letters
+    return re.sub(r"[\W_]+", "", s) or re.sub(r"[\s!-~]+", "", s)
 
 
 def meta_of(m):
@@ -341,20 +357,26 @@ def km(a, b):
     return 6371 * 2 * math.asin(min(1, math.sqrt(h)))
 
 
-def cached(name, fn, *args):
-    """fn(*args), kept until corpus.db changes."""
+def db_stamp():
     try:
-        stamp = f"{DB.stat().st_mtime_ns}:{DB.stat().st_size}"
+        return f"{DB.stat().st_mtime_ns}:{DB.stat().st_size}"
     except OSError:
-        stamp = "none"
-    h = hashlib.sha1(json.dumps([VERSION, name, args, stamp, str(TZ)]).encode()).hexdigest()[:16]
+        return "none"
+
+
+def cached(name, fn, *args, now=None):
+    """fn(*args), kept until corpus.db changes. now: for one that's about today, what it takes today to be."""
+    stamp = db_stamp()
+    h = hashlib.sha1(json.dumps([VERSION, name, args, stamp, then().stamp(), str(now)]).encode()).hexdigest()[:16]
     f = CACHE / f"{name}-{h}.json"
     if f.exists():
         try:
             return json.loads(f.read_text())
-        except ValueError:
+        except (OSError, ValueError):
             pass
     out = fn(*args)
+    if db_stamp() != stamp:
+        return out  # the library changed meanwhile: this may hold what was just taken out of it
     try:
         CACHE.mkdir(parents=True, exist_ok=True)
         for old in CACHE.glob(f"{name}-*.json"):
@@ -459,8 +481,7 @@ def message_rows(con, mine, pg=None, ident=None):
 def people(con=None):
     con = con or connect()
     mine = me_names()
-    with Progress(["Reading your messages", "Adding your calls", "Finding who's in your photos",
-                   "Ranking your closest people, year by year"]) as pg:
+    with Progress(4) as pg:  # messages, calls, who's in your photos, your closest each year
         return _people(con, mine, pg)
 
 
@@ -568,8 +589,8 @@ def merge_initials(P):
         for f in ("names", "apps", "years", "handles"):
             b[f].update(a[f])
         b["names"][full] += 10 ** 9  # shown by the full name, not the initial
-        b["first"] = min(filter(None, (a["first"], b["first"])), key=lambda x: x["ts"], default=None)
-        b["last"] = max(filter(None, (a["last"], b["last"])), key=lambda x: x["ts"], default=None)
+        b["first"] = min(filter(None, (a["first"], b["first"])), key=when, default=None)
+        b["last"] = max(filter(None, (a["last"], b["last"])), key=when, default=None)
         b.setdefault("aliases", []).append(k)
     return alias
 
@@ -577,12 +598,13 @@ def merge_initials(P):
 def person(k):
     con = connect()
     mine = me_names()
-    # By any of their names: "Grace H" in Messages is Grace Hopper's page, when Your People made them one.
-    entry = next((p for p in cached("people", people)["people"] if k == p["key"] or k in p.get("aliases", [])), None)
-    k = entry["key"] if entry else k
+    # By the key Your People has them under ("instagram:alex"), or any of their names: "Grace H" in Messages is Grace
+    # Hopper's page, when Your People made them one.
+    entry = next((p for p in cached("people", people)["people"] if k == p["key"] or key(k) in (p["key"], *p.get("aliases", []))), None)
+    k = entry["key"] if entry else key(k)
     keys = {k, *(entry.get("aliases", []) if entry else [])}
     photo_keys = keys | set(entry.get("photo_keys", []) if entry else [])
-    with Progress(["Reading your messages", "Calls and photos together"]) as pg:
+    with Progress(2) as pg:  # messages, then calls and photos together
         return _person(con, mine, k, entry, keys, photo_keys, pg)
 
 
@@ -614,7 +636,7 @@ def _person(con, mine, k, entry, keys, photo_keys, pg):
     for rowid, ts, text, meta in con.execute("select rowid, ts, text, meta from records where source = 'photos' and text like '%People:%' order by ts"):
         if any(key(n) in photo_keys for n in people_in_photo(text)):
             photos.append(rowid)
-            if t := parse(ts):
+            if t := parse(ts, meta_of(meta).get("timezone")):
                 photo_months[t.strftime("%Y-%m")] += 1
     sample.sort()
     # Busiest days: the days you talked most, each with its first message.
@@ -694,9 +716,9 @@ def both_words(con, sample, name, entry, mine):
 
 def on_this_day(md=None):
     con = connect()
-    today = datetime.now(TZ).date()
+    now = today()
     try:
-        month, day = (int(x) for x in (md or today.strftime("%m-%d")).split("-"))
+        month, day = (int(x) for x in (md or now.strftime("%m-%d")).split("-"))
         date(2000, month, day)
     except ValueError:
         return {"error": f"There's no day {md} in the year."}
@@ -704,23 +726,18 @@ def on_this_day(md=None):
     merged = merged_names()
     ident = identities(con, mine)
     first = con.execute(f"select min(ts) from records where {SANE_TS}").fetchone()[0]
-    start_year = int(first[:4]) if first and first[:4].isdigit() else today.year
+    start_year = int(first[:4]) if first and first[:4].isdigit() else now.year
     years = []
-    for y in range(today.year, start_year - 1, -1):
+    for y in range(now.year, start_year - 1, -1):
         try:
             d = date(y, month, day)
         except ValueError:  # 29 February
             continue
-        if d > today:
+        if d > now:
             continue
-        # A day either side in UTC, for times written with an offset rather than Z; then only what was on this day
-        # here (a day with a clock change is 23 or 25 hours).
-        lo = datetime(y, month, day, tzinfo=TZ) - timedelta(days=1)
-        hi = datetime(y, month, day, tzinfo=TZ) + timedelta(days=2)
         rows = [r for r in con.execute("select rowid, source, kind, ts, is_me, author, thread, thread_name, participants, title, text, meta "
-                                       "from records where ts >= ? and ts < ? order by ts",
-                                       (lo.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"), hi.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")))
-                if r[1] != "health" and (day_of(r[3]) if r[2] == "event" and meta_of(r[11]).get("all_day") is True else local_date(r[3])) == d]  # Health's days: by date, below
+                                       "from records where ts >= ? and ts < ? order by ts", utc_around(d, d))
+                if r[1] not in ("health", "health_export") and (t := when_done(r[2], r[3], r[11] if r[2] in DATED_KINDS else None)) and t.date() == d]  # Health's days: by date, below
         if not rows:
             continue
         photos, places, threads, searches, watched, made, events, calls, steps = [], collections.Counter(), {}, [], [], [], [], [], None
@@ -761,15 +778,15 @@ def on_this_day(md=None):
             elif source == "calls":
                 calls.append({"name": merged.get(ident("calls", thread, thread_name, person_meta(meta)), (None, thread_name))[1], "rowid": rowid,
                               "minutes": round(num(meta_of(meta).get("seconds")) / 60, 1)})
-            elif source in ("calendar", "google_calendar") and kind == "event":
+            elif source.endswith("calendar") and kind == "event":
                 events.append({"title": (title or "")[:100], "rowid": rowid})
-            elif source == "health":
+            elif source in ("health", "health_export"):
                 continue  # Health days are dated, not timed: looked up by date below
             elif (source == "git_commits" and str(is_me) == "1") or source in ("apple_notes", "notion") or \
                     (source == "documents" and str(is_me) == "1") or kind == "post" and not meta_of(meta).get("retweet_of"):
                 made.append({"kind": made_kind(source, kind), "title": (title or (text or "").split("\n")[0])[:100], "rowid": rowid})
         # Health days are stored at local midnight without a zone: look them up by date.
-        r = con.execute("select meta from records where source = 'health' and kind = 'health_day' and ts like ?", (f"{d.isoformat()}%",)).fetchone()
+        r = con.execute("select meta from records where source in ('health', 'health_export') and kind = 'health_day' and ts like ?", (f"{d.isoformat()}%",)).fetchone()
         if r:
             steps = int(steps_of(r[0])) or None
         top = []
@@ -778,7 +795,7 @@ def on_this_day(md=None):
             apps = [a for a, _ in t.pop("apps").most_common()]
             t["rowid"], t["apps"], t["app"] = t.pop("first")[busiest], apps, " and ".join(apps)
             top.append(t)
-        entry = {"year": y, "date": d.isoformat(), "ago": today.year - y,
+        entry = {"year": y, "date": d.isoformat(), "ago": now.year - y,
                  "photos": {"count": len(photos), "videos": videos, "sample": spread(photos, 12), "ids": photos,
                             "places": [p for p, _ in places.most_common(4)]},
                  "messages": {"count": sum(t["messages"] for t in top), "threads": top, "conversations": len(top)},
@@ -798,7 +815,7 @@ def nearest_days(con, d):
     have = set()
     shown = (f"source = 'photos' or (kind = 'message' and source in ({','.join(repr(c) for c in CHATS)})) or source = 'calls' "
              f"or (kind = 'search' and source in ({','.join(repr(a) for a, _ in SEARCHES)})) or (source = 'google_activity' and kind = 'media') "
-             "or (source in ('calendar', 'google_calendar') and kind = 'event') or (source in ('git_commits', 'documents') and is_me = '1') "
+             "or (source like '%calendar' and kind = 'event') or (source in ('git_commits', 'documents') and is_me = '1') "
              "or source in ('apple_notes', 'notion') or kind = 'post'")  # what a day here shows
     dated = "length(ts) = 10 or (kind = 'event' and json_extract(meta, '$.all_day') = 1)"
     for (h,) in con.execute(f"select distinct case when {dated} then substr(ts, 1, 10) else substr(ts, 1, 13) end from records where {SANE_TS} and ({shown})"):
@@ -837,7 +854,7 @@ def made_kind(source, kind):
 # ---------------------------------------------------------------- places and trips
 
 def places():
-    with Progress(["Reading where you were", "Finding your trips", "Who you talked to on each trip"]) as pg:
+    with Progress(3) as pg:  # where you were, your trips, who you talked to on each
         return _places(connect(), pg)
 
 
@@ -1008,8 +1025,6 @@ def find_trips(con, pts, away_km=100, gap_days=2, pg=None, homes=None):
                 countries[p[4]] += 1
         far = max(photos, key=lambda p: km(h, (p[1], p[2])))
         start, end = ds[0], ds[-1]
-        lo = datetime(start.year, start.month, start.day, tzinfo=TZ).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
-        hi = (datetime(end.year, end.month, end.day, tzinfo=TZ) + timedelta(days=1)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
         out.append({"id": f"{start.isoformat()}-{i}", "start": start.isoformat(), "end": end.isoformat(),
                     "days": (end - start).days + 1, "photos": len(photos), "places": [p for p, _ in places.most_common(6)],
                     "countries": [c for c, _ in countries.most_common()], "farthest_km": round(km(h, (far[1], far[2]))),
@@ -1017,9 +1032,9 @@ def find_trips(con, pts, away_km=100, gap_days=2, pg=None, homes=None):
                     "sample": spread([p[5] for p in photos], 12), "photo_ids": [p[5] for p in photos],  # every one, in order
                     # Where it went, stop by stop (each stop's photos are the next ones in photo_ids), from home.
                     "route": trip_route(photos), "home": {"lat": h[0], "lon": h[1], "place": names[h].most_common(1)[0][0] if names[h] else None},
-                    "people": trip_people(con, lo, hi, merged, ident),
-                    "money": con.execute("select count(*) from records where source in ('phone_splitwise', 'phone_venmo') "
-                                         "and ts >= ? and ts < ?", (lo, hi)).fetchone()[0]})
+                    "people": trip_people(con, start, end, merged, ident),
+                    "money": sum(start <= (local_date(ts) or date.min) <= end for (ts,) in con.execute(
+                        "select ts from records where source in ('phone_splitwise', 'phone_venmo') and ts >= ? and ts < ?", utc_around(start, end)))})
     out.sort(key=lambda t: t["start"], reverse=True)
     return out
 
@@ -1040,16 +1055,18 @@ def merged_names():
     return out
 
 
-def trip_people(con, lo, hi, merged=None, ident=None):
-    """Who you messaged most during a trip, by the names the people artifact uses."""
+def trip_people(con, start, end, merged=None, ident=None):
+    """Who you messaged most during a trip (from one day to another), by the names the people artifact uses."""
     mine = me_names()
     merged = merged if merged is not None else merged_names()
     ident = ident or identities(con, mine)
     c = collections.Counter()
     names = {}
-    for source, thread, thread_name, participants, meta in con.execute(
-            f"select source, thread, thread_name, participants, meta from records where kind = 'message' and source in ({','.join('?' * len(CHATS))}) "
-            "and ts >= ? and ts < ?", (*CHATS, lo, hi)):
+    for ts, source, thread, thread_name, participants, meta in con.execute(
+            f"select ts, source, thread, thread_name, participants, meta from records where kind = 'message' and source in ({','.join('?' * len(CHATS))}) "
+            "and ts >= ? and ts < ?", (*CHATS, *utc_around(start, end))):
+        if not start <= (local_date(ts) or date.min) <= end:
+            continue
         who = chat_partner(source, thread_name, participants, meta_of(meta) if source in ("imessage", "discord") else {}, mine)
         k = ident(source, thread, who, person_meta(meta)) if who and key(who) not in mine else None
         if k:
@@ -1073,7 +1090,7 @@ def rhythms():
         "coding": ("Code you wrote", "(source = 'git_commits' and is_me = '1') or (source = 'ai_coding' and is_me = '1')"),
         "photos": ("Photos you took", "source = 'photos'"),
     }
-    with Progress([label for label, _ in kinds.values()] + ["Your steps"]) as pg:
+    with Progress(len(kinds) + 1) as pg:  # each kind, then your steps
         return _rhythms(con, kinds, pg)
 
 
@@ -1122,7 +1139,7 @@ def _rhythms(con, kinds, pg):
     pg.step(len(kinds))
     steps_by_day = [[] for _ in range(7)]
     steps_by_month = collections.defaultdict(list)
-    for ts, meta in con.execute("select ts, meta from records where source = 'health' and kind = 'health_day'"):
+    for ts, meta in con.execute("select ts, meta from records where source in ('health', 'health_export') and kind = 'health_day'"):
         d = day_of(ts)
         if not d:
             continue
@@ -1135,13 +1152,13 @@ def _rhythms(con, kinds, pg):
         steps = {"weekday": [round(sum(v) / len(v)) if v else 0 for v in steps_by_day],
                  "months": {m: round(sum(v) / len(v)) for m, v in sorted(steps_by_month.items())},
                  "days": sum(len(v) for v in steps_by_day), "goal": STEP_GOAL}
-    return {"kinds": out, "steps": steps, "timezone": str(TZ)}
+    return {"kinds": out, "steps": steps, "timezone": then().only()}  # None: more than one
 
 
 # ---------------------------------------------------------------- firsts
 
 def firsts():
-    with Progress(["Your people", "Places and countries", "Projects and apps"]) as pg:
+    with Progress(4) as pg:  # your people, their first messages, places and countries, projects and apps
         return _firsts(connect(), me_names(), pg)
 
 
@@ -1151,7 +1168,7 @@ def _firsts(con, mine, pg):
     pg.step(0)
     merged = merged_names()
     talked = {p["key"] for p in cached("people", people)["people"] if p["messages"] >= 20}
-    pg.step(0, count_where(con, MESSAGES))
+    pg.step(1, count_where(con, MESSAGES))
     for k, who, source, t, is_me, rowid, _ in message_rows(con, mine, pg):
         k = merged.get(k, (k,))[0]  # a name merged into another (an initial) is that person
         if k not in seen:
@@ -1160,7 +1177,7 @@ def _firsts(con, mine, pg):
     # Only people you went on to talk to: a first message nobody answered isn't much of a first.
     items = [i for i in items if i.pop("key") in talked]
     countries, first_at, place_days = set(), {}, collections.defaultdict(set)
-    for t, _, _, place, country, rowid in located(con, pg, step=1):  # where you were, not where a saved picture was
+    for t, _, _, place, country, rowid in located(con, pg, step=2):  # where you were, not where a saved picture was
         if country and country not in countries:
             countries.add(country)
             items.append({"kind": "country", "what": country, "ts": t.isoformat(), "rowid": rowid, "detail": place})
@@ -1169,7 +1186,7 @@ def _firsts(con, mine, pg):
             first_at.setdefault(place, {"kind": "place", "what": place, "ts": t.isoformat(), "rowid": rowid, "detail": country})
     # A place you were on three different days, not every café a photo happened to name.
     items += [first_at[p] for p, ds in place_days.items() if len(ds) >= 3]
-    pg.step(2)
+    pg.step(3)
     repos = set()
     for rowid, ts, thread_name, title in con.execute("select rowid, ts, thread_name, title from records where source = 'git_commits' "
                                                      "and is_me = '1' and ts is not null order by ts"):
@@ -1179,8 +1196,8 @@ def _firsts(con, mine, pg):
             items.append({"kind": "project", "what": thread_name, "ts": t.isoformat(), "rowid": rowid, "detail": (title or "")[:80]})
     def first_of(source):
         """A source's first record with a time that can be right: (rowid, local time), or None."""
-        for rowid, ts in con.execute(f"select rowid, ts from records where source = ? and {SANE_TS} order by ts limit 200", (source,)):
-            t = parse(ts)
+        for rowid, ts, meta in con.execute(f"select rowid, ts, case when kind in ('photo', 'video') then meta end from records where source = ? and {SANE_TS} order by ts limit 200", (source,)):
+            t = parse(ts, meta_of(meta).get("timezone"))
             if t:
                 return rowid, t
         return None
@@ -1190,7 +1207,7 @@ def _firsts(con, mine, pg):
         if source in ("photos", "calendar", "apple_notes", "git_commits"):
             continue  # milestones below
         r = first_of(source)
-        if r and (label not in apps or r[1].isoformat() < apps[label]["ts"]):
+        if r and (label not in apps or r[1] < when(apps[label])):
             apps[label] = {"kind": "app", "what": label, "ts": r[1].isoformat(), "rowid": r[0], "detail": None}
     items += apps.values()
     for kind_, src in (("photo", "photos"), ("note", "apple_notes"), ("commit", "git_commits")):
@@ -1198,7 +1215,7 @@ def _firsts(con, mine, pg):
         if r:
             items.append({"kind": "milestone", "what": {"photo": "Your first photo", "note": "Your first note", "commit": "Your first commit"}[kind_],
                           "ts": r[1].isoformat(), "rowid": r[0], "detail": None})
-    items.sort(key=lambda i: i["ts"])
+    items.sort(key=when)
     return {"items": items, "counts": dict(collections.Counter(i["kind"] for i in items))}
 
 
@@ -1215,7 +1232,7 @@ def made():
         "posts": ("Posts", f"kind = 'post' and {NOT_RETWEET}"),
         "photos": ("Photos", "source = 'photos'"),
     }
-    with Progress([label for label, _ in kinds.values()]) as pg:
+    with Progress(len(kinds)) as pg:
         return _made(con, kinds, pg)
 
 
@@ -1320,6 +1337,7 @@ def made_ai(con, where):
 # ---------------------------------------------------------------- listening
 
 # What the Mac said was playing (Now Playing): music apps only; the rest (Netflix, a video in a browser) is watching.
+NO_ARTIST = "Unknown artist"  # a song that doesn't say who it's by (a file of your own): counted, but in no list of artists
 MUSIC_APPS = ("spotify", "music", "tidal", "deezer", "soundcloud", "pandora", "youtube music", "amazon music", "qobuz", "bandcamp")
 QUARTER = lambda t: f"{t.year}-Q{(t.month - 1) // 3 + 1}"  # noqa: E731
 
@@ -1337,7 +1355,7 @@ def plays(con, pg=None):
             pg.tick(i)
         m = meta_of(meta)
         if source == "spotify":
-            artist, secs, via = m.get("artist"), m.get("seconds"), "Spotify"
+            artist, secs, via = m.get("artist") or (NO_ARTIST if m.get("what") == "song" else None), m.get("seconds"), "Spotify"
             if isinstance(secs, (int, float)) and secs < 30:  # Spotify counts a play from 30 seconds; less is a skip
                 continue
         elif source == "app_usage":
@@ -1358,7 +1376,7 @@ def plays(con, pg=None):
 
 
 def listening():
-    with Progress(["Songs you played", "Your artists over the years"]) as pg:
+    with Progress(2) as pg:  # songs, then artists over the years
         return _listening(connect(), pg)
 
 
@@ -1411,9 +1429,10 @@ def song_timeline(ps, n_artists=8):
         counts[i] += 1
         songs[i][(track, artist)] += 1
         latest[i][(track, artist)] = rowid
-        by_artist[artist] += 1
-        artist_steps[artist][i] += 1
-        artist_latest[artist] = rowid
+        if artist != NO_ARTIST:
+            by_artist[artist] += 1
+            artist_steps[artist][i] += 1
+            artist_latest[artist] = rowid
     top = []
     for i in range(len(keys)):
         if songs[i]:
@@ -1438,11 +1457,6 @@ def _listening(con, pg):
     months, by_hour, weekday, via = collections.Counter(), [0] * 24, [0] * 7, collections.Counter()
     first_heard = {}
     for t, track, artist, secs, rowid, src in ps:
-        a = artists.setdefault(artist, {"name": artist, "plays": 0, "seconds": 0, "first": t.isoformat(), "last": t.isoformat(), "rowid": rowid, "years": collections.Counter()})
-        a["plays"] += 1
-        a["seconds"] += secs or 0
-        a["last"], a["rowid"] = t.isoformat(), rowid
-        a["years"][str(t.year)] += 1
         tk = (track, artist)
         tr = tracks.setdefault(tk, {"title": track, "artist": artist, "plays": 0, "rowid": rowid, "first": t.isoformat()})
         tr["plays"] += 1
@@ -1452,18 +1466,26 @@ def _listening(con, pg):
         y = years[str(t.year)]
         y["plays"] += 1
         y["seconds"] += secs or 0
-        y["artists"][artist] += 1
         y["tracks"][tk] += 1
         y["hours"][t.hour] += 1
         y["weekday"][t.weekday()] += 1
-        y["latest"][artist] = y["latest"][tk] = rowid
-        first_heard.setdefault(artist, str(t.year))
-        quarters[QUARTER(t)][artist] += 1
-        quarter_rowid[(QUARTER(t), artist)] = rowid
+        y["latest"][tk] = rowid
         months[t.strftime("%Y-%m")] += 1
         by_hour[t.hour] += 1
         weekday[t.weekday()] += 1
         via[src] += 1
+        if artist == NO_ARTIST:
+            continue
+        a = artists.setdefault(artist, {"name": artist, "plays": 0, "seconds": 0, "first": t.isoformat(), "last": t.isoformat(), "rowid": rowid, "years": collections.Counter()})
+        a["plays"] += 1
+        a["seconds"] += secs or 0
+        a["last"], a["rowid"] = t.isoformat(), rowid
+        a["years"][str(t.year)] += 1
+        y["artists"][artist] += 1
+        y["latest"][artist] = rowid
+        first_heard.setdefault(artist, str(t.year))
+        quarters[QUARTER(t)][artist] += 1
+        quarter_rowid[(QUARTER(t), artist)] = rowid
     new_by_year = collections.Counter(first_heard.values())
     # Your eras: each quarter's most-played artist, when they had a real share of it; the same artist quarter after
     # quarter is one era.
@@ -1508,19 +1530,41 @@ def _listening(con, pg):
 STEP_GOAL = 10000
 
 
+def nights(con):
+    """Every night of two hours or more (less is a nap, or a night the watch was off), in order: the day it ended, its
+    minutes, bedtime (hours after midnight of the day it began: 1 am is 25), waking, rowid, the day it began, and
+    whether the minutes are asleep, or only in bed (the iPhone alone knows no more). Before noon, it began the evening
+    before."""
+    out = []
+    for rowid, ts, end, meta in con.execute("select rowid, ts, ts_end, meta from records where source in ('health', 'health_export') and kind = 'sleep' and ts is not null"):
+        m = meta_of(meta)
+        a, b = parse(ts, m.get("tz")), parse(end, m.get("tz")) if end else None
+        asleep = num(m.get("asleep_min"))
+        mins = asleep or num(m.get("in_bed_min"))
+        if a and b and mins >= 120:
+            early = a.hour < 12
+            out.append((b.date(), mins, a.hour + a.minute / 60 + 24 * early, b.hour + b.minute / 60, rowid, a.date() - timedelta(days=early), asleep > 0))
+    return sorted(out)
+
+
+def slept(ns):
+    """The nights to say how long you sleep from: time in bed only when no night has better."""
+    return [n for n in ns if n[6]] or ns
+
+
 def movement():
-    with Progress(["Your days", "Your nights", "Where you walked most"]) as pg:
+    with Progress(3) as pg:  # days, nights, where you walked most
         return _movement(connect(), pg)
 
 
 def _movement(con, pg):
     pg.step(0)
     days = {}
-    for rowid, ts, meta in con.execute("select rowid, ts, meta from records where source = 'health' and kind = 'health_day'"):
+    for rowid, ts, meta in con.execute("select rowid, ts, meta from records where source in ('health', 'health_export') and kind = 'health_day'"):
         m = meta_of(meta)
         d, steps = day_of(ts), steps_of(meta)
         if d and steps > 0:
-            days[d] = (steps, num(m.get("distance_km")), num(m.get("flights")), rowid)
+            days[d] = (steps, num(m.get("distance_km")) or None, num(m.get("flights")), rowid)  # no distance: it wasn't measured
     ordered = sorted(days)
     years = collections.defaultdict(list)
     months = collections.defaultdict(list)
@@ -1544,39 +1588,33 @@ def _movement(con, pg):
                 run = 0
         return {"days": best[0], "start": best[1], "end": best[2]}
     avg = lambda xs: round(sum(xs) / len(xs)) if xs else 0  # noqa: E731
-    dayrec = lambda d: {"date": d.isoformat(), "steps": round(days[d][0]), "km": round(days[d][1], 1), "rowid": days[d][3]}  # noqa: E731
+    walked = lambda d: days[d][1] and round(days[d][1], 1)  # noqa: E731
+    walked_in = lambda ds: round(sum(days[d][1] or 0 for d in ds)) if any(days[d][1] for d in ds) else None  # noqa: E731
+    dayrec = lambda d: {"date": d.isoformat(), "steps": round(days[d][0]), "km": walked(d), "rowid": days[d][3]}  # noqa: E731
     pg.step(1)
-    nights = []
-    for rowid, ts, end, meta in con.execute("select rowid, ts, ts_end, meta from records where source = 'health' and kind = 'sleep' and ts is not null"):
-        m = meta_of(meta)
-        a, b = parse(ts, m.get("tz")), parse(end, m.get("tz")) if end else None
-        mins = num(m.get("asleep_min")) or num(m.get("in_bed_min"))
-        if not a or not b or mins < 120:  # a nap, or a night the watch was off
-            continue
-        bed = a.hour + a.minute / 60 + (24 if a.hour < 15 else 0)  # 1 am is 25: late is later
-        began = a.date() - timedelta(days=1 if a.hour < 15 else 0)  # the evening the night began
-        nights.append((b.date(), mins, bed, b.hour + b.minute / 60, rowid, began))
-    nights.sort()
+    ns = nights(con)
     sleep = None
-    if nights:
+    if ns:
         by_year = collections.defaultdict(list)
-        for n in nights:
+        for n in ns:
             by_year[str(n[0].year)].append(n)
         med = lambda xs: round(sorted(xs)[len(xs) // 2], 2)  # noqa: E731
         bed_months = collections.defaultdict(list)
-        for n in nights:
+        for n in ns:
             bed_months[n[0].strftime("%Y-%m")].append(n[2])
-        weekdays = lambda ns: [avg([n[1] for n in ns if (n[0] - timedelta(days=1)).weekday() == w]) for w in range(7)]  # noqa: E731 - by the night it began
+        weekdays = lambda xs: [avg([n[1] for n in slept(xs) if n[5].weekday() == w]) for w in range(7)]  # noqa: E731 - by the day it began
         night = lambda n: {"date": n[0].isoformat(), "minutes": round(n[1]), "rowid": n[4]}  # noqa: E731
-        sleep = {"nights": len(nights), "avg_min": avg([n[1] for n in nights]),
-                 "years": {y: {"nights": len(v), "avg_min": avg([n[1] for n in v]), "bedtime": med([n[2] for n in v]), "wake": med([n[3] for n in v]),
-                               "weekday": weekdays(v), "longest": night(max(v, key=lambda n: n[1]))}
+        longest = lambda xs: night(max(slept(xs), key=lambda n: n[1]))  # noqa: E731
+        usual = lambda xs: {"nights": len(xs), "avg_min": avg([n[1] for n in slept(xs)]), "in_bed": not any(n[6] for n in xs)}  # noqa: E731
+        sleep = {**usual(ns),
+                 "years": {y: {**usual(v), "bedtime": med([n[2] for n in v]), "wake": med([n[3] for n in v]), "weekday": weekdays(v), "longest": longest(v)}
                            for y, v in sorted(by_year.items())},
                  "bedtime_months": {m: med(v) for m, v in sorted(bed_months.items()) if len(v) >= 5},
-                 "weekday": weekdays(nights),
-                 "longest": night(max(nights, key=lambda n: n[1])), "shortest": night(min(nights, key=lambda n: n[1])),
-                 # Every night, in order: the evening it began, bedtime (hours after midnight; 25 = 1 am), waking, minutes asleep.
-                 "each": [[n[5].isoformat(), round(n[2], 2), round(n[3], 2), round(n[1]), n[4]] for n in nights]}
+                 "weekday": weekdays(ns),
+                 "longest": longest(ns), "shortest": night(min(slept(ns), key=lambda n: n[1])),
+                 # Every night, in order: the day it began, bedtime (hours after midnight; 25 = 1 am), waking, minutes
+                 # asleep, and whether that's only time in bed.
+                 "each": [[n[5].isoformat(), round(n[2], 2), round(n[3], 2), round(n[1]), n[4], not n[6]] for n in ns]}
     pg.step(2)
     # Your biggest days (of all, and each year's), and where you were (the place your photos that day name most), and
     # steps on trips.
@@ -1599,17 +1637,17 @@ def _movement(con, pg):
     top_day = lambda d: {**dayrec(d), "place": where_on[d].most_common(1)[0][0] if where_on[d] else None, "trip": d in trip_days}  # noqa: E731
     return {
         "days": len(ordered), "first": ordered[0].isoformat() if ordered else None, "last": ordered[-1].isoformat() if ordered else None,
-        "steps": round(sum(days[d][0] for d in ordered)), "km": round(sum(days[d][1] for d in ordered)), "avg": avg([days[d][0] for d in ordered]),
+        "steps": round(sum(days[d][0] for d in ordered)), "km": walked_in(ordered), "avg": avg([days[d][0] for d in ordered]),
         "best": dayrec(top[0]) if top else None, "goal": STEP_GOAL, "goal_days": sum(1 for d in ordered if days[d][0] >= STEP_GOAL),
         "streak": streak(ordered),
-        "years": {y: {"days": len(v), "avg": avg([days[d][0] for d in v]), "steps": round(sum(days[d][0] for d in v)), "km": round(sum(days[d][1] for d in v)),
+        "years": {y: {"days": len(v), "avg": avg([days[d][0] for d in v]), "steps": round(sum(days[d][0] for d in v)), "km": walked_in(v),
                       "flights": round(sum(days[d][2] for d in v)), "best": dayrec(max(v, key=lambda d: days[d][0])),
                       "goal_days": sum(1 for d in v if days[d][0] >= STEP_GOAL), "streak": streak(v),
                       "weekday": [avg([days[d][0] for d in v if d.weekday() == w]) for w in range(7)], "top_days": [top_day(d) for d in biggest(v)]}
                   for y, v in sorted(years.items())},
         "months": {m: avg(v) for m, v in sorted(months.items())}, "weekday": [avg(v) for v in weekday],
         # Every day: its steps, km and record, for the calendar.
-        "daily": {d.isoformat(): [round(days[d][0]), round(days[d][1], 1), days[d][3]] for d in ordered},
+        "daily": {d.isoformat(): [round(days[d][0]), walked(d), days[d][3]] for d in ordered},
         "top_days": [top_day(d) for d in top],
         "trips": {"avg": avg(on_trips), "days": len(on_trips), "home_avg": avg([days[d][0] for d in ordered if d not in trip_days])} if on_trips else None,
         "sleep": sleep,
@@ -1684,7 +1722,7 @@ def first_asked(ss):
 
 
 def curiosity():
-    with Progress(["Your searches", "What you were curious about", "What you looked up before a trip"]) as pg:
+    with Progress(3) as pg:  # searches, topics, what came before a trip
         return _curiosity(connect(), pg)
 
 
@@ -1791,7 +1829,7 @@ def _curiosity(con, pg):
         asked_in[str(t.year)].append({"q": q, "ts": t.isoformat(), "rowid": rowid})
     again = lambda qs: sorted((x for x in qs if x["count"] > 1), key=lambda x: -x["count"])[:25]  # noqa: E731
     pg.step(2)
-    before = []
+    before, on = [], [t.date() for t, _, _ in ss]
     try:
         for tr in cached("places", places)["trips"]:
             start = date.fromisoformat(tr["start"])
@@ -1806,8 +1844,8 @@ def _curiosity(con, pg):
                     names |= {p.strip().casefold() for p in (m.group(1).split(",") if m else []) if len(p.strip()) > 2}
             said = re.compile(r"\b(" + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True)) + r")\b") if names else None
             hits = {}
-            for t, q, rowid in ss:
-                if said and start - timedelta(days=60) <= t.date() <= start and said.search(q.casefold()):
+            for t, q, rowid in ss[bisect.bisect_left(on, start - timedelta(days=60)):bisect.bisect_right(on, start)] if said else []:
+                if said.search(q.casefold()):
                     hits.pop(q.casefold(), None)
                     hits[q.casefold()] = {"q": q, "ts": t.isoformat(), "rowid": rowid}  # each search once, at its latest
             hits = list(hits.values())
@@ -1948,7 +1986,7 @@ def browser_watches(web, google, known, songs):
 
 
 def watching():
-    with Progress(["Videos you watched", "Channels and shows"]) as pg:
+    with Progress(2) as pg:  # videos, then channels and shows
         return _watching(connect(), pg)
 
 
@@ -2050,7 +2088,7 @@ AD_FILES = ("ads_viewed",)
 
 
 def they_know():
-    with Progress(["Advertisers that have you", "What they decided about you", "Who told them what you did elsewhere"]) as pg:
+    with Progress(3) as pg:  # advertisers, what they decided, who told them
         return _they_know(connect(), pg)
 
 
@@ -2066,9 +2104,10 @@ def _they_know(con, pg):
     adv, hows = {}, collections.defaultdict(collections.Counter)
     dated = collections.defaultdict(collections.Counter)  # service -> month -> its records with a time (when it was watching)
     first_seen = {}  # service -> its earliest record with a time
+    at = lambda ts: zones.shown(ts, then())  # by the clock where you were  # noqa: E731
     def saw(s, ts):
         if ts and re.match(r"(199\d|20\d\d)-\d\d", str(ts)) and not str(ts).startswith(("1970-01-01", "2001-01-01")):
-            dated[s][str(ts)[:7]] += 1
+            dated[s][at(str(ts))[:7]] += 1
             first_seen[s] = min(first_seen.get(s, str(ts)), str(ts))
     for rowid, source, title, meta in con.execute("select rowid, source, title, meta from records where kind = 'advertiser'"):
         m, name = meta_of(meta), (title or "").strip()
@@ -2122,12 +2161,12 @@ def _they_know(con, pg):
         types = collections.Counter(e.get("type") for e in ev if e.get("type"))
         times = sorted(e["ts"] for e in ev if e.get("ts"))
         for t in times:
-            told_months[t[:7]] += 1
+            told_months[at(t)[:7]] += 1
             saw(svc(source, m), t)
         told.append({"name": (title or "").strip() or "A company", "service": svc(source, m), "events": len(ev), "types": dict(types.most_common()),
-                     "first": times[0] if times else ts, "last": times[-1] if times else ts, "rowid": rowid,
+                     "first": at(times[0] if times else ts), "last": at(times[-1] if times else ts), "rowid": rowid,
                      # each one, for the timeline (the most recent 400)
-                     "timeline": sorted(({"type": e.get("type"), "ts": e["ts"]} for e in ev if e.get("ts")), key=lambda e: e["ts"])[-400:]})
+                     "timeline": [{"type": e.get("type"), "ts": at(e["ts"])} for e in sorted((e for e in ev if e.get("ts")), key=lambda e: e["ts"])[-400:]]})
     told.sort(key=lambda x: (-x["events"], x["name"].casefold()))
 
     # Ads you were shown: Instagram's and X's, and your Google ad activity.
@@ -2139,7 +2178,7 @@ def _they_know(con, pg):
         s = svc(source, m)
         ads[s] += 1
         if ts:
-            ad_months[ts[:7]] += 1
+            ad_months[at(ts)[:7]] += 1
             saw(s, ts)
         if s != "Google" and title and title not in ("An ad", "ads viewed"):
             ad_by[title] += 1
@@ -2169,7 +2208,7 @@ def _they_know(con, pg):
         "services": [{"service": s, "advertisers": sum(1 for a in adv.values() if s in a["services"]), "how": dict(hows[s]),
                       "decided": sum(len(g["items"]) for g in decided.values() if g["service"] == s),
                       "told": sum(1 for t in told if t["service"] == s), "ads": ads.get(s, 0),
-                      "since": first_seen.get(s), "months": dict(sorted(dated[s].items()))} for s in services],
+                      "since": at(first_seen.get(s)), "months": dict(sorted(dated[s].items()))} for s in services],
         "advertiser_list": sorted(adv.values(), key=lambda a: (-len(a["services"]), not any("list" in h for h in a["services"].values()), a["name"].casefold())),
         "decided": sorted(merged.values(), key=lambda g: (services.index(g["services"][0]) if g["services"][0] in services else 99, order[g["group"]], -len(g["items"]))),
         "told": told, "told_months": dict(sorted(told_months.items())),
@@ -2227,7 +2266,7 @@ NOT_CHATS = ("phone_airbnb",)
 
 
 def groups():
-    with Progress(["Finding your group chats", "Reading what was said", "Finding each chat's own words"]) as pg:
+    with Progress(3) as pg:  # the chats, what was said, each one's own words
         return _groups(connect(), me_names(), pg)
 
 
@@ -2474,15 +2513,15 @@ def superlatives(g, n):
 # ---------------------------------------------------------------- journeys
 
 def journeys():
-    with Progress(["Reading where you were", "Finding when you moved", "Adding it up"]) as pg:
+    with Progress(3) as pg:  # where you were, when you moved, adding it up
         return _journeys(connect(), pg)
 
 
 def _journeys(con, pg):
     """Every time you went somewhere far: consecutive places you were, from any record that says where (photos,
     videos, check-ins), more than 150 km apart. A move counts as a flight when nothing on the ground is that fast
-    (250 km/h over the whole gap, faster than a high-speed train averages), or when it crosses 2,500 km within three
-    days."""
+    (250 km/h over the whole gap, faster than a high-speed train averages), when it crosses 2,500 km within three days,
+    or when it's farther than anyone goes by land (4,500 km, over an ocean most often), however long after."""
     pts = located(con, pg)
     pg.step(1, len(pts))
     stays = []  # runs of places within 60 km of each other
@@ -2527,7 +2566,7 @@ def _journeys(con, pg):
         if d <= 150:
             continue
         hours = max(0.5, (b["start"] - a["end"]).total_seconds() / 3600)
-        flew = d >= 300 and (d / hours >= 250 or (d >= 2500 and hours <= 72))
+        flew = d >= 300 and (d / hours >= 250 or (d >= 2500 and hours <= 72) or d >= 4500)
         legs.append({"from": where(a), "to": where(b), "left": a["end"].date().isoformat(), "arrived": b["start"].date().isoformat(),
                      "km": round(d), "flew": flew, "from_rowid": a["last"], "to_rowid": b["first"]})
     by_year = collections.defaultdict(lambda: {"km": 0, "flights": 0, "legs": 0, "countries": set(), "order": {}, "cities": collections.defaultdict(lambda: {"days": set(), "rowid": None, "country": None, "ids": []})})
@@ -2699,7 +2738,6 @@ TALK_WORDS = {
     "nerves": re.compile(r"\b(nervous|anxious|anxiety|scared|terrified|freaking out|so stressed|panick\w*|hospital|surgery|emergency room|"
                          r"waiting to hear|wish me luck)\b|😰|😨", re.I),
 }
-TALK_ADJ = {"anger": "heated", "sadness": "sad", "nerves": "worried"}
 WEAK_ANGER = re.compile(r"\b(pissed|wtf|what the (?:hell|fuck)|ridiculous|so mad|so angry|unacceptable|i'?m done|stop it|whatever)\b|😤", re.I)
 SORRY = re.compile(r"\b(i'?m (?:so |really |very )?sorry|i apologi[sz]e|my bad|forgive me|i was wrong|i shouldn'?t have|i didn'?t mean|we'?re good|"
                    r"no hard feelings)\b", re.I)
@@ -2748,7 +2786,7 @@ def clip_text(s, n=160):
 
 
 def core():
-    with Progress(["Your people", "Your photos, day by day", "Your trips", "What people wrote", "Picking the moments"]) as pg:
+    with Progress(5) as pg:  # your people, photos, trips, what people wrote, picking the moments
         return _core(connect(), me_names(), pg)
 
 
@@ -2757,7 +2795,7 @@ def _core_day():
             "celebrate": collections.Counter(), "love": collections.Counter(), "worry": collections.Counter(), "sad": collections.Counter(),
             "spots": collections.Counter(), "places": collections.Counter(), "countries": collections.Counter(), "memories": [],
             "msgs": 0, "texted": collections.Counter(), "wishes": collections.defaultdict(dict), "news": [], "feel": collections.Counter(),
-            "feel_word": {}, "said": [], "plain": [], "about": {}}
+            "said": [], "plain": [], "about": {}}
 
 
 def _core_talk():
@@ -2875,10 +2913,8 @@ def _core(con, mine, pg):
             tags.add("news")
             kept = True
         for f, rx in FEEL_WORDS.items():
-            mt = rx.search(text)
-            if mt:
+            if rx.search(text):
                 d["feel"][f] += 1
-                d["feel_word"].setdefault(f, mt.group(0))
                 tags.add(f)
         if trip_words.get(t.date()) and trip_words[t.date()] & set(re.findall(r"[^\W\d_]{4,}", text.casefold())):
             tags.add("place")
@@ -2916,9 +2952,8 @@ def core_talk_text(c, loves, k, name, source, thread, t, me, rowid, text):
             c["longs"].append(t)
     s = text[:1500].replace("’", "'")
     for f, rx in TALK_WORDS.items():
-        mt = rx.search(s)
-        if mt:
-            c["hits"][f].append((t, mt.group(0).lower()))
+        if rx.search(s):
+            c["hits"][f].append(t)
     c["weak"] += bool(WEAK_ANGER.search(s))
     if SORRY.search(s):
         c["sorry"].append(t)
@@ -2927,14 +2962,14 @@ def core_talk_text(c, loves, k, name, source, thread, t, me, rowid, text):
 
 
 def densest(hits):
-    """The most of these (time, word) within TALK_WINDOW: (how many, first time, last time, their words)."""
+    """The most of these times within TALK_WINDOW: (how many, the first, the last)."""
     hits = sorted(hits)
-    best, j = (0, None, None, []), 0
+    best, j = (0, None, None), 0
     for i in range(len(hits)):
-        while hits[i][0] - hits[j][0] > TALK_WINDOW:
+        while hits[i] - hits[j] > TALK_WINDOW:
             j += 1
         if i - j + 1 > best[0]:
-            best = (i - j + 1, hits[j][0], hits[i][0], list(dict.fromkeys(w for _, w in hits[j:i + 1])))
+            best = (i - j + 1, hits[j], hits[i])
     return best
 
 
@@ -2987,12 +3022,11 @@ def core_talks(con, talks, loves, P, began):
                 z = max(z, sorry[min(len(sorry), 3) - 1])
         elif sub == "serious":
             a, z = min(c["longs"]), max(c["longs"])
-            sorry = []
         else:
-            a = datetime.combine(day + timedelta(days=1), datetime.min.time(), tzinfo=TZ)
-            z, sorry = a + timedelta(hours=NIGHT_ENDS), []
+            a = midnight(day + timedelta(days=1))
+            z = a + timedelta(hours=NIGHT_ENDS)
         out.append({"k": k, "day": day, "c": c, "sub": sub, "feeling": feeling, "score": round(score, 2), "best": b if b and b[0] >= 2 else None,
-                    "serious": serious, "longs": longs, "x": x, "usual": usual[k], "a": a, "z": z, "sorry": len(sorry), "love": None})
+                    "serious": serious, "a": a, "z": z, "love": None})
     # The first "I love you", with one of the people you text most: after a while of texting (not where your records begin).
     firsts = {p["key"]: p for p in P["people"]}
     for k, (t, rowid, me) in loves.items():
@@ -3004,8 +3038,7 @@ def core_talks(con, talks, loves, P, began):
             continue
         c = talks[(k, day)]
         out.append({"k": k, "day": day, "c": c, "sub": "love", "feeling": "love", "score": 14.0, "best": None, "serious": False,
-                    "longs": c["long_me"] + c["long_them"], "x": c["n"] / usual.get(k, 5), "usual": usual.get(k, 5),
-                    "a": t - timedelta(minutes=40), "z": t + timedelta(minutes=40), "sorry": 0, "love": (rowid, me, before)})
+                    "a": t - timedelta(minutes=40), "z": t + timedelta(minutes=40), "love": (rowid, me, before)})
     return out
 
 
@@ -3080,46 +3113,33 @@ def talk_moment(con, cand):
         return None
     # A serious talk whose stretch has none of the feeling's words in it is a long talk, not a fight or a sorrow.
     if sub == "serious" and f != "nerves" and not any(says(text) for _, _, text, _, _ in lines):
-        f, b, cand = "nerves", None, {**cand, "sorry": 0}
+        f, b = "nerves", None
     picked = next((r for r in lines if r[4]), lines[0])  # the first line it's about: where it opens, and a worry's time of day
     worried_night = picked[0].hour >= 18 or picked[0].hour < NIGHT_ENDS
     if sub == "love":
         title = "The first “I love you”"
         line = f"With {first}, after {cand['love'][2]:,} texts"
-        why = f"{'You' if cand['love'][1] else first} said it first"
-    elif sub == "night" and f == "love":
-        title, why = f"Up all night with {first}", f"{c['late']:,} texts between midnight and {NIGHT_ENDS} am"
     else:
-        title = f"A long talk with {first}" if sub == "serious" and not b and f == "nerves" else {
-            "anger": f"Talking it out with {first}", "sadness": f"A heavy talk with {first}",
-            "nerves": f"A worried {'night' if worried_night else 'day'} with {first}"}[f]
-        if sub == "words":
-            mins = round((b[2] - b[1]).total_seconds() / 60)
-            why = f"{b[0]} {TALK_ADJ[f]} lines in " + (f"{mins} minutes" if mins >= 2 else "a few minutes")
-        else:
-            why = f"{cand['longs']} long texts from you both"
-        if cand["sorry"] >= 2:
-            why += f", then {cand['sorry']} apologies"
-    if sub != "love":  # the day's talk, from its first text to its last, not only what's shown
+        title = f"Up all night with {first}" if sub == "night" and f == "love" else (
+            f"A long talk with {first}" if sub == "serious" and not b and f == "nerves" else {
+                "anger": f"Talking it out with {first}", "sadness": f"A heavy talk with {first}",
+                "nerves": f"A worried {'night' if worried_night else 'day'} with {first}"}[f])
+        # The day's talk, from its first text to its last, not only what's shown.
         line = f"{c['n']:,} texts with {first}, {clock(c['first'] or lines[0][0])} to {clock(c['last'] or lines[-1][0])}"
-    reasons = [f"{c['n']:,} texts" + (f", {round(cand['x'])}× your usual with {first}" if cand["x"] >= 2 else "")]
-    if b:
-        reasons.append(", ".join(f"“{w}”" for w in b[3][:3]))
-    if cand["serious"] and not why.startswith(f"{cand['longs']} long"):
-        reasons.append(f"{cand['longs']} long texts from you both")
-    if c["late"] >= 30 and sub != "night":
+    reasons = [f"{'You' if cand['love'][1] else first} said it first", f"After {cand['love'][2]:,} texts"] if sub == "love" else []
+    if cand["serious"]:
+        reasons.append("Long texts from you both")
+    if c["late"] >= 30:
         reasons.append(f"{c['late']:,} texts after midnight")
-    if sub == "love":
-        reasons.append(f"After {cand['love'][2]:,} texts")
     h = hashlib.sha1(str(k).encode()).hexdigest()[:6]
     return {
         "id": f"{day.isoformat()}~{h}", "kind": "talk", "start": day.isoformat(), "end": day.isoformat(), "days": 1, "title": title,
-        "line": line, "feeling": f, "feeling_why": why, "score": cand["score"], "cover": None, "sample": [], "photos": 0, "favorites": 0,
+        "line": line, "feeling": f, "score": cand["score"], "cover": None, "sample": [], "photos": 0, "favorites": 0,
         "messages": c["n"], "place": None, "country": None, "people": [{"name": name, "key": k, "photos": 0, "messages": c["n"]}],
         "why": reasons[:5], "texts": [], "scenes": [], "photos_title": None, "trip": None,
         "talk": {"sub": sub, "with": name, "key": k, "from": (c["first"] or lines[0][0]).strftime("%Y-%m-%dT%H:%M"),
                  "to": (c["last"] or lines[-1][0]).strftime("%Y-%m-%dT%H:%M"), "texts": c["n"], "more": max(0, c["n"] - len(lines)),
-                 "usual": cand["usual"], "rowid": picked[3],
+                 "rowid": picked[3],
                  "lines": [{"from": "You" if me else first, "me": me, "text": clip_text(text, 300), "rowid": rowid, "at": t.strftime("%Y-%m-%dT%H:%M")}
                            for t, me, text, rowid, _ in lines]},
     }
@@ -3232,10 +3252,8 @@ def core_moments(con, days, trips, P, known, mine, talks=()):
     picked.sort(key=lambda m: m["start"], reverse=True)
     for m in picked:
         m.pop("wished", None)
-    looked = [d for d in days.values() if d["photos"] or d["msgs"]]
     return {"moments": picked, "brightest": brightest, "counts": dict(collections.Counter(m["feeling"] for m in picked)),
             "years": sorted({m["start"][:4] for m in picked}, reverse=True),
-            "looked": {"days": len(looked), "photos": sum(len(d["photos"]) for d in looked), "messages": sum(d["msgs"] for d in looked)},
             "first": min(days).isoformat() if days else None, "last": max(days).isoformat() if days else None}
 
 
@@ -3278,7 +3296,9 @@ def core_moment(con, kind, ds, trip, days, scored, firsts, known, mine, usual_ph
     if not have:
         return None
     photos = [p for d in have for p in d["photos"]]
-    fav = sum(d["fav"] for d in have)
+    own = set((trip or {}).get("photo_ids") or ())  # a trip's own photos, as its page counts them: not one from home on its first day
+    photos = [p for p in photos if p[0] in own] or photos
+    fav = sum(p[1] for p in photos)
     msgs = sum(d["msgs"] for d in have)
     sum_of = lambda field: sum((d[field] for d in have), collections.Counter())  # noqa: E731
     faces, scenes, spots, places_, countries = (sum_of(f) for f in ("faces", "scenes", "spots", "places", "countries"))
@@ -3312,36 +3332,35 @@ def core_moment(con, kind, ds, trip, days, scored, firsts, known, mine, usual_ph
         if kind == "day" and not photos:  # only a burst of texts: its conversation is the moment, if one stands out
             return None
 
-    # The feeling, by rules: each sign adds to one, the strongest wins (FEELINGS' order breaks a tie).
-    f, why = collections.Counter(), {}
+    # The feeling, by rules: each sign adds to one, the strongest wins (FEELINGS' order breaks a tie). strongest: each
+    # feeling's biggest sign, and whether that was the words in the day's texts.
+    f, strongest = collections.Counter(), {}
 
-    def add(feeling, n, reason):
+    def add(feeling, n, words=False):
         f[feeling] += n
-        if n >= why.get(feeling, (0, ""))[0]:
-            why[feeling] = (n, reason)
+        if n >= strongest.get(feeling, (0, False))[0]:
+            strongest[feeling] = (n, words)
 
     days_n = trip["days"] if trip else len(ds)
+    long = f"{days_n} day{'' if days_n == 1 else 's'}"
     if trip:
-        add("joy", 2, f"{days_n} days away")
+        add("joy", 2)
     for cls, who in wishes.items():
-        add(WISHES[cls][1], 3 + 0.5 * min(len(who) - WISHED, 8), f"{len(who)} people {WISHES[cls][2]}")
+        add(WISHES[cls][1], 3 + 0.5 * min(len(who) - WISHED, 8))
     if len(photos) >= 5 and nature / len(photos) >= 0.45 and msgs <= 1.5 * usual_msgs * len(ds):
-        top = next((s for s, _ in scenes.most_common() if s in NATURE), "nature")
-        add("calm", 3 + 4 * (nature / len(photos) - 0.45), f"Most of the photos are {top.lower()}" if top != "nature" else "Most of the photos are nature")
+        add("calm", 3 + 4 * (nature / len(photos) - 0.45))
     for counter, feeling, need, n in ((celebrate, "joy", 3, 2.5), (love, "love", 2, 4), (worry, "nerves", 2, 3), (sad, "sadness", 2, 3)):
         if sum(counter.values()) >= max(need, 0.03 * len(photos)):  # a few of the photos, not three in a thousand
-            add(feeling, n, f"Photos sees {a_an(counter.most_common(1)[0][0].lower())}")
+            add(feeling, n)
     if first:
-        add("love", 4, f"Your first text with {short_name(first[0]['name'])}")
-    for rowid, text in news:
-        phrase = NEWS.search(text).group(0)
-        add("sadness" if "passed away" in phrase.lower() else "joy", 3, f"You wrote “{phrase}”")
+        add("love", 4)
+    for _, text in news:
+        add("sadness" if "passed away" in NEWS.search(text).group(0).lower() else "joy", 3)
     for k, n in feel.items():
         if n >= 3 and n / max(1, msgs) >= 0.03:  # a few texts, and enough of the day's, not a word in passing
-            word = next((d["feel_word"][k] for d in have if k in d["feel_word"]), "")
-            add(k, min(3.0, 0.5 * n), f"“{word}” in your texts" if word.strip() else "The words in your texts")
+            add(k, min(3.0, 0.5 * n), words=True)
     if not f:
-        add("joy", 1, "A day you took many photos" if photos else "A day you talked a lot")
+        add("joy", 1)
     feeling = max(FEELINGS, key=lambda k: (f[k], -FEELINGS.index(k)))
 
     # Who was there: the people in its photos, then those you texted most.
@@ -3368,7 +3387,7 @@ def core_moment(con, kind, ds, trip, days, scored, firsts, known, mine, usual_ph
     top_wish = max(wishes, key=lambda c: len(wishes[c]), default=None)
     if kind == "trip":
         title = trip_title(trip["places"], trip["countries"])
-        line = f"{days_n} days in {and_list(trip['places'][:2]) or title}{with_text}"
+        line = f"{long} in {and_list(trip['places'][:2]) or title}{with_text}"
     elif kind == "first":
         title = f"First text with {short_name(first[0]['name'])}"
         line = f"The first of {first[0]['messages']:,} texts with {short_name(first[0]['name'].split()[0])}"
@@ -3382,19 +3401,15 @@ def core_moment(con, kind, ds, trip, days, scored, firsts, known, mine, usual_ph
     # Why it stands out, in plain words.
     reasons = []
     if trip:
-        reasons.append(f"{days_n} days away" + (f", {trip['farthest_km']:,} km from home" if trip.get("farthest_km", 0) >= 300 else ""))
+        reasons.append(f"{long} away" + (f", {trip['farthest_km']:,} km from home" if trip.get("farthest_km", 0) >= 300 else ""))
     if photos:
-        ratio = len(photos) / usual_photos / len(ds)
-        reasons.append(f"{len(photos):,} {'photo' if len(photos) == 1 else 'photos'}" + (f", {fav} of them favorites" if fav > 1 else ", one a favorite" if fav else "")
-                       + (f" ({round(ratio)}× a usual day)" if len(ds) == 1 and ratio >= 3 else ""))
-    if named:
-        reasons.append(f"Photos made a Memory of it: “{named[0]}”")
-    elif memories:
-        reasons.append("Photos made a Memory of it")
+        reasons.append(f"{len(photos):,} {'photo' if len(photos) == 1 else 'photos'}" + (f", {fav} of them favorites" if fav > 1 else ", one a favorite" if fav else ""))
+    if memories:
+        reasons.append("A Memory in Photos")
     for cls, w in sorted(wishes.items(), key=lambda kv: -len(kv[1])):
         reasons.append(f"{len(w)} people {WISHES[cls][2]}")
     if msgs >= 3 * usual_msgs * len(ds):
-        reasons.append(f"{round(msgs / usual_msgs / len(ds))}× your usual texts")
+        reasons.append(f"{msgs:,} texts")
     if first:
         reasons.append(f"The first of {first[0]['messages']:,} texts with {short_name(first[0]['name'])}")
 
@@ -3416,7 +3431,7 @@ def core_moment(con, kind, ds, trip, days, scored, firsts, known, mine, usual_ph
             say(rowid, short_name(name or "Someone"), text)
     said = [x for d in have for x in d["said"]]
     # The feeling's own words when words (or a feeling a trip doesn't bring) made it; then texts about where you were.
-    own = feeling not in ("joy", "love") or why[feeling][1].endswith("in your texts")
+    own = feeling not in ("joy", "love") or strongest[feeling][1]
     for rowid, frm, text, tags in sorted(said, key=lambda x: (not (own and feeling in x[3]), "place" not in x[3], len(x[2]) < 8, x[1] != "You")):
         say(rowid, frm, text)
     for rowid, frm, text, _ in [x for d in have for x in d["plain"]]:
@@ -3430,15 +3445,11 @@ def core_moment(con, kind, ds, trip, days, scored, firsts, known, mine, usual_ph
     start, end = (trip["start"], trip["end"]) if trip else (ds[0].isoformat(), ds[-1].isoformat())
     return {
         "id": start, "kind": kind, "start": start, "end": end, "days": days_n, "title": title, "line": line, "feeling": feeling,
-        "feeling_why": why[feeling][1], "score": round(score, 2), "cover": cover, "sample": sample[:12], "photos": len(photos),
+        "score": round(score, 2), "cover": cover, "sample": sample[:12], "photos": len(photos),
         "favorites": fav, "messages": msgs, "place": place, "country": country, "people": who, "why": reasons[:5], "texts": texts,
         "scenes": [s for s, _ in scenes.most_common(8) if s not in ("People", "Clothing", "Outdoor", "Sky")][:6],
         "photos_title": named[0] if named else None, "trip": trip["id"] if trip else None, "wished": len(wishes.get(top_wish, {})) if top_wish else 0,
     }
-
-
-def a_an(word):
-    return f"{'an' if word[:1] in 'aeiou' else 'a'} {word}"
 
 
 # ---------------------------------------------------------------- your year
@@ -3523,32 +3534,48 @@ def year_shots(con, shots):
         for s in left:
             s["score"] += 0.4 * math.log2(busy[s["at"].date()])  # a day of many photos: a day out
         got = []
-        while left and len(got) < each:
-            s = max(left, key=lambda s: (s["score"] - 0.8 * sum(min(3, seen[x]) for x in s["like"]) - 8 * (s["file"] in files), -s["rowid"]))
-            left.remove(s)
-            if viewable(con, [s["rowid"]]):
-                got.append(s)
-                seen.update(s["like"])
-                files.update([s["file"]] if s["file"] else [])
-                left = [x for x in left if x["at"].date() != s["at"].date()]
+        while len(got) < each:
+            left.sort(key=lambda s: (s["score"] - 0.8 * sum(min(3, seen[x]) for x in s["like"]) - 8 * (s["file"] in files), -s["rowid"]), reverse=True)
+            i = next((i for i, s in enumerate(left) if viewable(con, [s["rowid"]])), None)
+            if i is None:
+                break
+            s = left[i]
+            got.append(s)
+            seen.update(s["like"])
+            files.update([s["file"]] if s["file"] else [])
+            left = [x for x in left[i + 1:] if x["at"].date() != s["at"].date()]  # the ones before it have no picture here
         if got:
             out[mo] = got
     return out
 
 
+DID = f"kind not in ({','.join(repr(k) for k in NOT_YOURS)}) and source != 'shared_photos'"
+DATED_KINDS = ("photo", "video", "event")
+DATED = f"case when kind in {DATED_KINDS} then meta end"  # the meta when_done needs
+
+
+def when_done(kind, ts, meta):
+    """When something was, by where it was: a photo in its own zone, a whole day on its date. meta: DATED's."""
+    m = meta_of(meta) if meta else {}
+    return parse(str(ts)[:10]) if kind == "event" and whole_day(ts, m) else parse(ts, m.get("timezone"))
+
+
 def years_present(con):
     """Years with something of what you did in them (twenty records or more), newest first."""
-    rows = con.execute(f"select substr(ts, 1, 4) y, count(*) from records where {SANE_TS} "
-                       f"and kind not in ({','.join(repr(k) for k in NOT_YOURS)}) group by y").fetchall()
-    today = datetime.now(TZ).year
-    return [y for y, n in sorted(rows, reverse=True) if n >= 20 and y.isdigit() and int(y) <= today]
+    n = collections.Counter({int(y): c for y, c in con.execute(f"select substr(ts, 1, 4), count(*) from records where {SANE_TS} and {DID} group by 1") if y.isdigit()})
+    for y in {x for y in n for x in (y - 1, y)}:  # around midnight on New Year's Eve, the year it was where you were
+        for kind, ts, meta in con.execute(f"select kind, ts, {DATED} from records where {SANE_TS} and {DID} and ts >= ? and ts < ?",
+                                          (f"{y:04d}-12-31", f"{y + 1:04d}-01-02")).fetchall():
+            t = when_done(kind, ts, meta)
+            if t:
+                n[int(ts[:4])] -= 1
+                n[t.year] += 1
+    return [str(y) for y in sorted(n, reverse=True) if n[y] >= 20 and y <= today().year]
 
 
 def year(y):
     con = connect()
-    steps = ["Your people", "Your places", "Your journeys", "Your rhythms", "Your firsts", "What you made",
-             "Your listening, watching and searches", "The year, day by day"]
-    with Progress(steps) as pg:
+    with Progress(8) as pg:
         pg.step(0)
         P = cached("people", people)
         pg.step(1)
@@ -3568,10 +3595,7 @@ def year(y):
 
 
 def _year(con, y, P, PL, J, R, F, M, media, pg):
-    today = datetime.now(TZ).date()
-    lo = datetime(int(y), 1, 1, tzinfo=TZ).astimezone(timezone.utc) - timedelta(days=1)
-    hi = datetime(int(y) + 1, 1, 1, tzinfo=TZ).astimezone(timezone.utc) + timedelta(days=1)
-    rng = (lo.strftime("%Y-%m-%dT%H:%M:%S"), hi.strftime("%Y-%m-%dT%H:%M:%S"))
+    now = today()
     pg.tick(0)
     counts, apps, day_counts, day_kinds = collections.Counter(), collections.Counter(), collections.Counter(), collections.defaultdict(collections.Counter)
     sent = received = 0
@@ -3583,10 +3607,9 @@ def _year(con, y, P, PL, J, R, F, M, media, pg):
     msg_months = [[0, 0] for _ in range(12)]
     msg_days = collections.Counter()
     for i, (rowid, source, kind, ts, is_me, meta, text) in enumerate(con.execute(
-            f"select rowid, source, kind, ts, is_me, case when kind in ('photo', 'video') then meta end, case when kind = 'photo' then text end from records "
-            f"where ts >= ? and ts < ? and kind not in ({','.join(repr(k) for k in NOT_YOURS)}) and source != 'shared_photos'", rng)):
+            f"select rowid, source, kind, ts, is_me, {DATED}, case when kind = 'photo' then text end from records where ts >= ? and ts < ? and {DID}", utc_around(date(int(y), 1, 1), date(int(y), 12, 31)))):
         pg.tick(i)
-        t = parse(ts, meta_of(meta).get("timezone") if meta else None)
+        t = when_done(kind, ts, meta)
         if not t or t.year != int(y):
             continue
         if kind == "media" and source in ("spotify", "app_usage"):
@@ -3668,7 +3691,7 @@ def _year(con, y, P, PL, J, R, F, M, media, pg):
                     "commits": made_y.get("code", 0), "notes and documents": made_y.get("writing", 0), "posts": made_y.get("posts", 0),
                     "AI conversations": made_y.get("ai", 0)})
     return {
-        "year": y, "years": years_present(con), "so_far": int(y) == today.year, "through": today.isoformat() if int(y) == today.year else None,
+        "year": y, "years": years_present(con), "so_far": int(y) == now.year, "through": now.isoformat() if int(y) == now.year else None,
         "counts": {k: n for k, n in numbers.most_common() if n},
         "months": {k: v for k, v in by_month.items() if any(v)},
         "days": {"made": {d: n for d, n in sorted(made_by_day.items()) if n}, "steps": {d: round(s) for d, s in sorted(steps)},
@@ -3702,12 +3725,13 @@ def _year(con, y, P, PL, J, R, F, M, media, pg):
 
 # ---------------------------------------------------------------- a conversation
 
-def thread(rowid, direction=None, edge=None, limit=60):
+def thread(rowid, direction=None, at=None, edge=None, limit=60):
     """The conversation around a message, both sides, as a chat app shows it: every message and reaction in its
     thread that local day (or the 300 nearest, on a very long day), plus a dozen before and after so it doesn't
-    start mid-sentence. With direction "before"/"after" and the edge message's time, the next `limit` that way."""
+    start mid-sentence. With direction "before"/"after" and the edge message's time and rowid, the next `limit` that
+    way (many messages can have one time: some apps keep only the minute)."""
     con = connect()
-    if not re.fullmatch(r"\d+", str(rowid)):
+    if not re.fullmatch(r"\d+", str(rowid)) or (direction and not re.fullmatch(r"\d+", str(edge))):
         return {"error": "not a message in a conversation"}
     r = con.execute("select rowid, source, kind, thread, thread_name, participants, ts, meta from records where rowid = ?",
                     (int(rowid),)).fetchone()
@@ -3718,30 +3742,30 @@ def thread(rowid, direction=None, edge=None, limit=60):
     base = f"select {cols} from records where source = ? and thread = ? and kind in ('message', 'reaction') and ts is not null"
 
     def take(where, args, order, n):
-        rows = con.execute(f"{base} and {where} order by ts {order} limit {int(n)}", (source, th, *args)).fetchall()
+        rows = con.execute(f"{base} and {where} order by ts {order}, rowid {order} limit {int(n)}", (source, th, *args)).fetchall()
         return rows if order == "asc" else rows[::-1]
 
-    if direction in ("before", "after") and edge:
-        rows = take("ts < ?", (edge,), "desc", limit) if direction == "before" else take("ts > ?", (edge,), "asc", limit)
+    here = (ts, int(rowid))
+    if direction:
+        edge = (at, int(edge))
+        rows = take("(ts, rowid) < (?, ?)", edge, "desc", limit) if direction == "before" else take("(ts, rowid) > (?, ?)", edge, "asc", limit)
     elif not parse(ts):
         # A message with no time that can be right: the ones kept either side of it, and it.
-        rows = take("ts < ?", (ts,), "desc", 30) + take("ts >= ?", (ts,), "asc", 30) if ts else []
+        rows = take("(ts, rowid) < (?, ?)", here, "desc", 30) + take("(ts, rowid) >= (?, ?)", here, "asc", 30)
         if not any(x[0] == int(rowid) for x in rows):
             rows += con.execute(f"select {cols} from records where rowid = ?", (int(rowid),)).fetchall()
     else:
-        t = parse(ts)
-        lo = datetime(t.year, t.month, t.day, tzinfo=TZ).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
-        hi = (datetime(t.year, t.month, t.day, tzinfo=TZ) + timedelta(days=1)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
-        day = take("ts >= ? and ts < ?", (lo, hi), "asc", 301)
+        d = local_date(ts)
+        day = [x[:2] for x in con.execute(f"select ts, rowid from ({base} and ts >= ? and ts < ?)", (source, th, *utc_around(d, d))) if local_date(x[0]) == d] or [here]
+        lo, hi = min(day), max(day)
         if len(day) > 300:  # a very long day: the 300 around this message
-            day = take("ts < ?", (ts,), "desc", 150) + take("ts >= ?", (ts,), "asc", 150)
-            rows = day
+            rows = take("(ts, rowid) < (?, ?)", here, "desc", 150) + take("(ts, rowid) >= (?, ?)", here, "asc", 150)
         else:
-            rows = take("ts < ?", (lo,), "desc", 12) + day + take("ts >= ?", (hi,), "asc", 12)
+            rows = take("(ts, rowid) < (?, ?)", lo, "desc", 12) + take("(ts, rowid) between (?, ?) and (?, ?)", (*lo, *hi), "asc", 300) + take("(ts, rowid) > (?, ?)", hi, "asc", 12)
     out = _messages(rows)
-    first, last = (rows[0][1], rows[-1][1]) if rows else (ts, ts)
-    more = lambda op, t: con.execute(f"select 1 from records where source = ? and thread = ? and kind in ('message', 'reaction') "
-                                     f"and ts {op} ? limit 1", (source, th, t)).fetchone() is not None
+    first, last = ((r[1], r[0]) for r in (rows[0], rows[-1])) if rows else (here, here)
+    more = lambda op, x: con.execute(f"select 1 from records where source = ? and thread = ? and kind in ('message', 'reaction') "
+                                     f"and (ts, rowid) {op} (?, ?) limit 1", (source, th, *x)).fetchone() is not None
     page = {} if direction else {"explore": explore_page(con, source, th, thread_name, participants, meta, rows)}
     return {"rowid": int(rowid), **_who(con, source, th, thread_name, participants, meta), "messages": out,
             "more_before": more("<", first), "more_after": more(">", last), **page}
@@ -3906,13 +3930,6 @@ def _dates(spec, most=366, ahead=False):
     return a, min(b, a + timedelta(days=most - 1))
 
 
-def _utc_between(a, b):
-    """The UTC times to look between for local days a to b: a day either side, for records in their own zones."""
-    lo = datetime(a.year, a.month, a.day, tzinfo=TZ) - timedelta(days=1)
-    hi = datetime(b.year, b.month, b.day, tzinfo=TZ) + timedelta(days=2)
-    return lo.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"), hi.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
-
-
 def _iso(t):
     return t.isoformat(timespec="seconds") if t else None
 
@@ -3947,7 +3964,7 @@ def _map_points(pts, a=None, b=None):
 
 
 def _located_between(con, a, b):
-    return located(con, between=_utc_between(a, b))
+    return located(con, between=utc_around(a, b))
 
 
 def embed_map(con, spec):
@@ -3971,16 +3988,16 @@ def embed_day(con, spec):
         return {"error": "not a day"}
     d = span[0]
     st = _stream()
-    lo = datetime(d.year, d.month, d.day, tzinfo=st.TZ)
+    lo = datetime(d.year, d.month, d.day)
     r = st.between(lo, lo + timedelta(days=1), con)
     events = [{k: v for k, v in e.items() if k != "refs"} for e in r["events"]]
     if not events:
         return {"error": "nothing that day"}
     photos = [p for e in events for p in (e.get("photos") or [])]
-    pics = thumbs(middle_out(photos)[:12], 240)
-    cover = [int(k) for k in pics][:4]
+    pics = pictures(middle_out(photos)[:12], 240)
+    cover = list(pics)[:4]
     return {"kind": "day", "date": d.isoformat(), "events": events[:DAY_EVENTS], "more": max(0, len(events) - DAY_EVENTS),
-            "records": r["records"], "photos": len(photos), "cover": [{"rowid": k, "thumb": pics[str(k)]} for k in cover]}
+            "records": r["records"], "photos": len(photos), "cover": [{"rowid": k, "thumb": pics[k]} for k in cover]}
 
 
 # What a chart over time can show, in plain words: [one, many], and whether it's an average a day (or night).
@@ -4002,7 +4019,7 @@ def _by_month(con, where, args=()):
     in its month here."""
     out = collections.Counter()
     for hour, n in con.execute(f"select substr(ts, 1, 13), count(*) from records where ({where}) and ts is not null and {SANE_TS} group by 1", args):
-        t = parse(f"{hour}:00:00Z") if len(hour or "") == 13 else (datetime.fromisoformat(hour).replace(tzinfo=TZ) if re.fullmatch(DATE, hour or "") else None)
+        t = parse(f"{hour}:00:00Z") if len(hour or "") == 13 else (parse(hour) if re.fullmatch(DATE, hour or "") else None)
         if t:
             out[t.strftime("%Y-%m")] += n
     return out
@@ -4105,20 +4122,18 @@ def embed_trend(con, spec):
         label = f"Videos you watched: “{filt}”" if filt else label
     elif what == "steps":
         days = collections.defaultdict(list)
-        for ts, meta in con.execute("select ts, meta from records where source = 'health' and kind = 'health_day'"):
+        for ts, meta in con.execute("select ts, meta from records where source in ('health', 'health_export') and kind = 'health_day'"):
             d, n = day_of(ts), steps_of(meta)
             if d and n > 0:
                 days[d.strftime("%Y-%m")].append(n)
         months = {m: round(sum(v) / len(v)) for m, v in days.items()}
-    else:  # sleep: nights of two hours or more, as Moving and Sleep counts them
-        nights = collections.defaultdict(list)
-        for ts, end, meta in con.execute("select ts, ts_end, meta from records where source = 'health' and kind = 'sleep' and ts is not null"):
-            m = meta_of(meta)
-            b = parse(end, m.get("tz")) if end else None
-            mins = num(m.get("asleep_min")) or num(m.get("in_bed_min"))
-            if b and mins >= 120:
-                nights[b.strftime("%Y-%m")].append(mins / 60)
-        months = {m: round(sum(v) / len(v), 1) for m, v in nights.items()}
+    else:  # sleep: as Moving and Sleep counts it
+        ns = slept([n for n in nights(con) if not years or years[0] <= n[0].strftime("%Y") <= years[1]])
+        by_month = collections.defaultdict(list)
+        for n in ns:
+            by_month[n[0].strftime("%Y-%m")].append(n[1] / 60)
+        months = {m: round(sum(v) / len(v), 1) for m, v in by_month.items()}
+        label = label if ns and ns[0][6] else "Time in bed"
     months = {m: v for m, v in sorted(months.items()) if v and (not years or years[0] <= m[:4] <= years[1])}
     if not months:
         return {"error": "nothing to chart"}
@@ -4203,9 +4218,9 @@ def embed_trip(con, spec):
     if not t:
         return {"error": "no trip then"}
     a, b = date.fromisoformat(t["start"]), date.fromisoformat(t["end"])
-    pics = thumbs(t["sample"][:6], 360)
+    pics = pictures(t["sample"][:6], 360)
     return {"kind": "trip", "trip": t, "map": _map_points(_located_between(con, a, b), a, b),
-            "thumbs": [{"rowid": int(k), "thumb": v} for k, v in pics.items()]}
+            "thumbs": [{"rowid": k, "thumb": v} for k, v in pics.items()]}
 
 
 def _planned(ts, tz=None):
@@ -4218,7 +4233,7 @@ def _planned(ts, tz=None):
     if t.year < FIRST_YEAR or t.year > LATEST.year + 10 or t in ZEROS:
         return None
     try:
-        return t.astimezone(zone_of(tz) or TZ)
+        return t.astimezone(zone_of(tz) or then().zone(t))
     except (OverflowError, ValueError):
         return None
 
@@ -4227,9 +4242,9 @@ def _event_of(rowid, source, ts, ts_end, title, text, thread, meta):
     m = meta_of(meta)
     fields = m.get("fields") if isinstance(m.get("fields"), dict) else {}
     tz = m.get("timezone") or fields.get("Timezone")
-    all_day = m.get("all_day") is True or str(fields.get("All Day") or "").casefold() in ("1", "true", "yes")
-    if all_day:
-        whole = lambda x: (lambda t: t.date() if t else None)(_planned(str(x)[:10] + "T12:00:00")) if x else None  # noqa: E731
+    all_day = whole_day(ts, m)
+    if all_day:  # its dates as written, not moved to another zone
+        whole = lambda x: (lambda t: t.date() if t else None)(_planned(str(x)[:10], "UTC")) if x else None  # noqa: E731
         start, end = whole(ts), whole(ts_end)
         if start and end and end > start:
             end -= timedelta(days=1)  # a calendar keeps the start of the day after
@@ -4250,7 +4265,7 @@ def embed_agenda(con, spec):
     cal = "kind = 'event' and source like '%calendar%'"
     span = _dates(spec, AGENDA_DAYS, ahead=True)
     if span:
-        lo, hi = _utc_between(*span)
+        lo, hi = utc_around(*span)
         rows = con.execute(f"select {cols} from records where {cal} and ts >= ? and ts < ? order by ts", (lo, hi)).fetchall()
     else:
         ids = _ids(spec, MAX_EVENTS)
@@ -4315,32 +4330,45 @@ def stream_month(m=None):
     con = connect()
     have = st.months(con)
     if not m or not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", m) or not FIRST_YEAR <= int(m[:4]) <= LATEST.year:
-        m = have[0]["month"] if have else datetime.now(TZ).strftime("%Y-%m")
-    with Progress(["Reading the month", "Putting it in order"]) as pg:
+        m = have[0]["month"] if have else f"{today():%Y-%m}"
+    with Progress(2) as pg:  # reading the month, putting it in order
         pg.step(0)
         r = st.month(m, con, progress=lambda done, total: (pg.step(0, total) if done == 0 else pg.tick(done)))
         pg.step(1)
     y, mm = map(int, m.split("-"))
-    f = st.OUT / f"{m}.jsonl"
-    return {"month": m, "label": datetime(y, mm, 1).strftime("%B %Y"), "months": have, "records": r["records"],
-            "left_out": r["left_out"], "file": str(f) if f.exists() else None,
+    anything = bool(have) or con.execute("select 1 from records limit 1").fetchone() is not None  # with no month to show: only things with no date, or later ones
+    return {"month": m, "label": datetime(y, mm, 1).strftime("%B %Y"), "months": have, "anything": anything,
             "events": [{k: v for k, v in e.items() if k != "refs"} for e in r["events"]]}
 
 
+def stream_find(m, q):
+    """{"said": {word: rowids}}: the records in and around a month that say each word of a search, for the page's search (an event
+    comes with its first few lines only)."""
+    st = _stream()
+    out = {w: [] for w in q.lower().split()}
+    for rowid, *said in connect().execute("select rowid, title, text, author, thread_name from records where ts >= ? and ts < ?",
+                                          st.utc_around(*st.month_range(m))):
+        hay = "\n".join(x for x in said if x).lower()
+        for w, found in out.items():
+            if w in hay:
+                found.append(rowid)
+    return {"said": out}
+
+
 def records_brief(rowids):
-    """Each record in a line or two, in order: when, which app, who, what."""
+    """Each record in a line or two, in the order asked for: when, which app, who, what."""
     st = _stream()
     con = connect()
     marks = ",".join("?" * len(rowids))
-    out = []
+    out = {}
     for rowid, source, kind, ts, author, is_me, thread_name, title, text, url, meta in con.execute(
             f"select rowid, source, kind, ts, author, is_me, thread_name, title, text, url, meta from records where rowid in ({marks})", rowids):
         mt = meta_of(meta)
         t = parse(ts, mt.get("timezone") or mt.get("tz"))
-        out.append({"rowid": rowid, "ts": t.isoformat(timespec="seconds") if t else None, "app": st.app_name(source), "kind": kind,
+        out[rowid] = {"rowid": rowid, "ts": t.isoformat(timespec="seconds") if t else None, "app": st.app_name(source), "kind": kind,
                     "who": "You" if str(is_me) == "1" or author == "me" else (author or thread_name), "title": st.clip(title, 120) or None,
-                    "text": st.clip(text, 280) or None, "url": url, "message": kind == "message"})
-    return sorted(out, key=lambda x: x["ts"] or "")
+                    "text": st.clip(text, 280) or None, "url": url, "message": kind == "message"}
+    return [out[r] for r in rowids if r in out]
 
 
 def summary():
@@ -4433,6 +4461,11 @@ def thumbs(rowids, size=360):
     return out
 
 
+def pictures(rowids, size):
+    """thumbs' pictures alone, by row number: without what it says of the videos among them."""
+    return {int(k): v for k, v in thumbs(rowids, size).items() if k != "videos"}
+
+
 VIDEO_EXT = (".mov", ".mp4", ".m4v")
 PHOTOS_SOURCES = ("photos", "shared_photos")
 PHOTOS_ID = re.compile(r"[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}")
@@ -4518,8 +4551,8 @@ def main(argv):
         out = cached("people", people)
         out = {**out, "people": [{k: v for k, v in p.items() if k != "handles"} for p in out["people"]]}
     elif cmd == "person":
-        k = key(rest[0] if rest else "")
-        out = cached(f"person-{k}", person, k) if k else {"error": "Which person?"}
+        k = rest[0] if rest else ""
+        out = cached(f"person-{hashlib.sha1(k.encode()).hexdigest()[:12]}", person, k) if key(k) else {"error": "Which person?"}
     elif cmd == "places":
         out = cached("places", places)
     elif cmd == "rhythms":
@@ -4537,25 +4570,23 @@ def main(argv):
     elif cmd == "journeys":
         out = cached("journeys", journeys)
     elif cmd == "core":
-        out = cached("core", core)
+        out = cached("core-v2", core)  # v2: what stands out in plain words, without how it was found
     elif cmd == "year":
         y = rest[0] if rest and rest[0].isdigit() else None
         if not y:
             ys = years_present(connect())
-            y = ys[0] if ys else str(datetime.now(TZ).year)
-        out = cached(f"year-{int(y)}", year, str(int(y))) if FIRST_YEAR <= int(y) <= LATEST.year else {"error": f"Nothing could be from {y}."}
+            y = ys[0] if ys else str(today().year)
+        now = today() if int(y) == today().year else today().year  # this year goes on; another changes only in the years beside it
+        out = cached(f"year-{int(y)}", year, str(int(y)), now=now) if FIRST_YEAR <= int(y) <= LATEST.year else {"error": f"Nothing could be from {y}."}
     elif cmd == "stream":
         m = rest[0] if rest else None
-        out = cached(f"stream-{m or 'latest'}-v{_stream().VERSION}", stream_month, m)  # new rules, new events
-        f = _stream().OUT / f"{out['month']}.jsonl"
-        out["file"] = str(f) if f.exists() else None  # written since it was cached, perhaps
-    elif cmd == "stream-build":
-        index = _stream().build(log=lambda line: None)
-        out = {"months": len(index), "events": sum(v["events"] for v in index.values())}
+        out = cached(f"stream-{m or 'latest'}-v{_stream().VERSION}", stream_month, m, now=f"{today():%Y-%m}")  # new rules, new events
+    elif cmd == "stream-find":
+        out = stream_find(*rest[:2]) if len(rest) > 1 and re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", rest[0]) else {"error": "Which month?"}
     elif cmd == "records":
         out = records_brief([int(x) for x in (rest[0] if rest else "").split(",") if x.strip().isdigit()][:2000])
     elif cmd == "thread":
-        out = thread(rest[0] if rest else "", *(rest[1:3] if len(rest) >= 3 else ()))
+        out = thread(rest[0] if rest else "", *(rest[1:4] if len(rest) >= 4 else ()))
     elif cmd == "embed":
         out = embed(rest[0] if rest else "", rest[1] if len(rest) > 1 else "")
     elif cmd == "thumbs":
@@ -4573,5 +4604,5 @@ def main(argv):
 if __name__ == "__main__":
     try:
         main(sys.argv[1:])
-    except FileNotFoundError as e:
+    except NothingYet as e:
         sys.stdout.write(json.dumps({"error": str(e)}))

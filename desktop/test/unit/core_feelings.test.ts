@@ -10,7 +10,7 @@ import { CORE_AGAIN, CORE_BATCH, CORE_PROMPT, cleanLine, CoreFeelingsFile, coreP
 import { aiFor, type CoreFeelings, type CoreMoment, coreRead } from '../../src/shared/explore.ts';
 
 const moment = (id: string, over: Partial<CoreMoment> = {}): CoreMoment => ({
-  id, kind: 'day', start: id, end: id, days: 1, title: 'Good news', line: '4 people sent congratulations', feeling: 'joy', feeling_why: '4 people sent congratulations',
+  id, kind: 'day', start: id, end: id, days: 1, title: 'Good news', line: '4 people sent congratulations', feeling: 'joy',
   score: 12, glow: 0.5, cover: 1, sample: [1, 2], photos: 2, favorites: 0, messages: 9, place: null, country: null,
   people: [{ name: 'Grace Hopper', key: 'gracehopper', photos: 0, messages: 3 }], why: ['4 people sent congratulations'],
   texts: [{ from: 'You', text: 'I got the job!!', rowid: 10, me: true, key: null, at: '2025-06-21T09:00', chat: 'a1' },
@@ -36,7 +36,7 @@ test('the request is the one shown before it was built, and each moment carries 
   // Not the rules' feeling or line, its score, its photos' rowids or anyone's key.
   const p = corePrompt([trip, moment('2025-06-21')]);
   assert.ok(p.startsWith(`${CORE_PROMPT}\n\nMoments:\n[\n{"id":"2025-03-20"`));
-  assert.doesNotMatch(p, /gracehopper|"feeling_why"|"score"|"sample"|congratulations"/);
+  assert.doesNotMatch(p, /gracehopper|"why"|"score"|"sample"|congratulations"/);
   assert.equal(JSON.parse(p.slice(p.indexOf('Moments:\n') + 9)).length, 2, 'the moments are a JSON list');
 });
 
@@ -44,11 +44,11 @@ test('a conversation is asked about as one: its date, who it was with, and its t
   const lines = Array.from({ length: 24 }, (_, i) => ({ from: i % 2 ? 'You' : 'Grace', me: i % 2 === 1, text: `line ${i}`, rowid: 200 + i, at: `2025-04-05T20:${String(i).padStart(2, '0')}` }));
   const talk = moment('2025-04-05~abc123', { kind: 'talk', start: '2025-04-05', end: '2025-04-05', cover: null, sample: [], photos: 0, texts: [],
     people: [{ name: 'Grace Hopper', key: 'gracehopper', photos: 0, messages: 40 }],
-    talk: { sub: 'words', with: 'Grace Hopper', key: 'gracehopper', from: '2025-04-05T20:00', to: '2025-04-05T20:23', texts: 40, usual: 6, rowid: 200, lines, more: 16 } });
+    talk: { sub: 'words', with: 'Grace Hopper', key: 'gracehopper', from: '2025-04-05T20:00', to: '2025-04-05T20:23', texts: 40, rowid: 200, lines, more: 16 } });
   assert.deepEqual(promptMoment(talk), {
     id: '2025-04-05~abc123', kind: 'conversation', date: '2025-04-05', who: ['Grace Hopper'], texts: lines.slice(0, 20).map((x) => `${x.from}: ${x.text}`),
   });
-  assert.doesNotMatch(corePrompt([talk]), /gracehopper|"rowid"|"usual"|"sub"/, 'not its key, rowids or how the rules found it');
+  assert.doesNotMatch(corePrompt([talk]), /gracehopper|"rowid"|"sub"/, 'not its key, rowids or how the rules found it');
 });
 
 test('a reply is read for the moments asked about, its feelings known ones, its captions short and plain', () => {
@@ -86,11 +86,11 @@ test('moments are read a batch at a time, asked once more when a reply has no JS
   assert.deepEqual(kept.map((k) => k.length), [CORE_BATCH, CORE_BATCH, 3]);
   // Twice with nothing it can read: it stops, keeping the batches before.
   const kept2: number[] = [];
-  await assert.rejects(readMoments(ms, async (prompt) => (prompt.includes('"m0"') ? answer(prompt) : 'no'), (got) => kept2.push(Object.keys(got).length)), /didn’t answer/);
+  await assert.rejects(readMoments(ms, async (prompt) => (prompt.includes('"m0"') ? answer(prompt) : 'no'), (got) => kept2.push(Object.keys(got).length)), { message: 'That didn’t work. Try again.', detail: 'two replies with no JSON object in them' });
   assert.deepEqual(kept2, [CORE_BATCH]);
 });
 
-test('the feelings are kept in their file: the assistant\'s, read again or forgotten, and your own', () => {
+test('the feelings are kept in their file: the assistant\'s, read again, and your own', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'core-feelings-'));
   const file = path.join(dir, 'core-feelings.json');
   const a = new CoreFeelingsFile(file);
@@ -114,16 +114,12 @@ test('the feelings are kept in their file: the assistant\'s, read again or forgo
   b.addAi('Codex', { x: { feeling: 'nerves', line: 'The big interview', read: 'abc' } });
   assert.equal(new CoreFeelingsFile(file).get().ai.x.read, 'abc');
   b.recolor('z', 'sadness');
-  b.clearAi();
-  assert.deepEqual(new CoreFeelingsFile(file).get(), { ai: {}, by: null, at: null, mine: { z: 'sadness' }, hidden: [] }, 'forgetting the assistant\'s keeps yours');
-  // Hidden: kept, each once; shown again one at a time or all at once; forgetting the assistant's keeps them hidden.
+  // Hidden: kept, each once; shown again one at a time or all at once.
   b.hide('x', true);
   b.hide('y', true);
   b.hide('x', true);
   assert.deepEqual(new CoreFeelingsFile(file).get().hidden, ['x', 'y']);
   b.hide('x', false);
-  assert.deepEqual(b.get().hidden, ['y']);
-  b.clearAi();
   assert.deepEqual(new CoreFeelingsFile(file).get().hidden, ['y']);
   b.hide(null, false);
   assert.deepEqual(new CoreFeelingsFile(file).get().hidden, []);
@@ -145,7 +141,7 @@ test('the assistant\'s color is kept while the moment says what it read; a conve
   const day = moment('2025-06-21');
   const line = (rowid: number) => ({ from: 'Grace', me: false, text: `line ${rowid}`, rowid, at: '2025-04-05T20:00' });
   const talk = moment('2025-04-05~abc123', { kind: 'talk', texts: [], talk: { sub: 'words', with: 'Grace Hopper', key: 'gracehopper', from: '2025-04-05T20:00',
-    to: '2025-04-05T21:00', texts: 40, usual: 6, rowid: 200, lines: [line(200), line(201), line(202)], more: 37 } });
+    to: '2025-04-05T21:00', texts: 40, rowid: 200, lines: [line(200), line(201), line(202)], more: 37 } });
   const f = (ai: CoreFeelings['ai']): CoreFeelings => ({ ai, by: 'Codex', at: null, mine: {}, hidden: [] });
   const joy = { feeling: 'joy' as const, line: 'Big news' };
   assert.equal(aiFor(day, f({ [day.id]: { ...joy, read: coreRead(day) } }))?.feeling, 'joy', 'read from what it says now');

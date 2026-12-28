@@ -17,6 +17,7 @@ Cleaning, all counted in the manifest's notes:
 - objects.type 2 rows are deleted samples (no value); apps that re-sync (Eight Sleep) leave thousands.
 - exact duplicates (same type, source app, interval and value) are dropped: Eight Sleep writes each sleep
   stage and heart-rate reading twice per sync and re-syncs nights.
+- a night two trackers recorded counts once in the summaries (sleep_minutes).
 - physically impossible samples are dropped (more than CAPS per minute, intervals under a minute counted as
   one minute): e.g. a 2019 phone glitch logged 72,722 steps and 40 km in six minutes.
 
@@ -74,6 +75,48 @@ SAMPLE_NAMES = {7: ("Steps", "steps", 1), 8: ("Walking + running distance", "m",
                 61: ("Respiratory rate", "breaths/min", 60), 173: ("Headphone audio level", "dB", 1),
                 187: ("Walking speed", "m/s", 1), 188: ("Step length", "m", 1), 182: ("Double support time", "%", 100),
                 194: ("Walking asymmetry", "%", 100), 2: ("Height", "m", 1), 3: ("Weight", "kg", 1)}
+
+
+def day_record(day, d, tz):
+    """A day's record from its figures ({field: value}, LABELS' fields and heart_rate_min/max), read by the clock of tz."""
+    parts = [LABELS[f].format(d[f]) for f in LABELS if f in d]
+    if "heart_rate_min" in d:
+        parts[parts.index(LABELS["heart_rate_bpm"].format(d["heart_rate_bpm"]))] += \
+            f" ({d['heart_rate_min']:.0f}–{d['heart_rate_max']:.0f})"
+    return {"id": f"day:{day}", "kind": "health_day", "ts": f"{day}T00:00:00", "author": "me", "is_me": True,
+            "title": f"Health {day}", "text": f"Health {day} ({tz or 'UTC'}): " + ", ".join(parts),
+            "meta": {**{k: round(v, 3) for k, v in d.items()}, "tz": tz}}
+
+
+def night_record(key, a, b, stages, tz):
+    """A night's (or a nap's) record: from a to b, each on the clock of tz, with the minutes of each stage."""
+    asleep = sum(stages[k] for k in ("asleep", "core", "deep", "rem") if k in stages)
+    detail = ", ".join(f"{k} {v / 60:.1f} h" for k, v in stages.items() if k not in ("asleep", "in_bed") and v)
+    # Stage data needs a sleep tracker; the iPhone's Bedtime feature (2017-19) only logged time in bed.
+    head = f"Slept {asleep / 60:.1f} h" if asleep else f"In bed {stages.get('in_bed', 0) / 60:.1f} h"
+    return {"id": f"sleep:{key}", "kind": "sleep", "ts": a.astimezone(timezone.utc).isoformat(),
+            "ts_end": b.astimezone(timezone.utc).isoformat(), "author": "me", "is_me": True, "title": f"Sleep {b.date().isoformat()}",
+            "text": f"{head}, {a:%a %b %d %H:%M} to {b:%H:%M} ({tz or 'UTC'})" + (f"; {detail}" if detail else ""),
+            "meta": {"asleep_min": round(asleep), **{f"{k}_min": round(v) for k, v in stages.items() if k != "asleep"}, "tz": tz}}
+
+
+def measurement_record(key, field, value, when):
+    """A height or a weight, when it was taken (on its own clock)."""
+    return {"id": f"body:{key}", "kind": "measurement", "ts": when.astimezone(timezone.utc).isoformat(), "author": "me", "is_me": True,
+            "title": field.replace("_", " "), "text": f"{field.replace('_', ' ')}: {value:g} ({when.date().isoformat()})",
+            "meta": {field: value}}
+
+
+RING_FIELDS = ("energy_burned", "energy_burned_goal", "move_minutes", "brisk_minutes", "brisk_minutes_goal", "active_hours",
+               "active_hours_goal", "steps", "walk_distance", "flights")
+
+
+def rings_shown(ring):
+    """A day's Activity rings in words, from RING_FIELDS."""
+    return (f"move {ring.get('energy_burned') or 0:.0f}/{ring.get('energy_burned_goal') or 0:.0f} kcal"
+            + (f", exercise {ring['brisk_minutes']:.0f} min" if ring.get("brisk_minutes") is not None else "")
+            + (f", stand {ring['active_hours']:.0f} h" if ring.get("active_hours") is not None else "")
+            + (f", {ring['steps']:.0f} steps" if ring.get("steps") else ""))
 
 
 def type_name(t):
@@ -243,14 +286,8 @@ def _samples(con):
             name, unit, mult = SAMPLE_NAMES.get(t, (f"Health type {t}", "", 1))
             extra = {}
             if ring is not None:
-                extra = {k: ring.get(k) for k in ("energy_burned", "energy_burned_goal", "move_minutes", "brisk_minutes",
-                                                  "brisk_minutes_goal", "active_hours", "active_hours_goal", "steps",
-                                                  "walk_distance", "flights") if ring.get(k) is not None}
-                name = "Activity rings"
-                shown = (f"move {ring.get('energy_burned') or 0:.0f}/{ring.get('energy_burned_goal') or 0:.0f} kcal"
-                         + (f", exercise {ring['brisk_minutes']:.0f} min" if ring.get("brisk_minutes") is not None else "")
-                         + (f", stand {ring['active_hours']:.0f} h" if ring.get("active_hours") is not None else "")
-                         + (f", {ring['steps']:.0f} steps" if ring.get("steps") else ""))
+                extra = {k: ring.get(k) for k in RING_FIELDS if ring.get(k) is not None}
+                name, shown = "Activity rings", rings_shown(ring)
             elif t == SLEEP:
                 name, shown = "Sleep", SLEEP_STAGES.get(v, f"stage {v}")
             elif q is not None:
@@ -267,6 +304,28 @@ def _samples(con):
                   meta={k: x for k, x in (("type", t), ("value", q * mult if q is not None else v), ("unit", unit or None),
                                           ("app", app), ("device", r["origin_product_type"]), ("tz", r["tz_name"])) if x is not None}
                   | extra)
+
+
+def sleep_minutes(samples):
+    """A night's samples, (start, end, stage, source) in order of time, as minutes in each stage, a moment two trackers
+    both recorded counted once: as the one with more of the night in stages (core, deep, REM) has it, and as plain
+    "asleep" only where none has a stage. Time in bed is counted apart: sleep happens in it."""
+    staged = Counter()
+    for s, e, stage, source in samples:
+        if stage in ("core", "deep", "rem"):
+            staged[source] += e - s
+    minutes = {stage: 0.0 for _, _, stage, _ in samples}
+    counted = {True: [], False: []}  # the time counted so far (in bed, and the rest), as (start, end) that don't overlap
+    for s, e, stage, source in sorted(samples, key=lambda x: (x[2] == "asleep", -staged[x[3]], str(x[3]), x[0], x[1])):
+        before, now = counted[stage == "in_bed"], []
+        for a, b in sorted([*before, (s, max(s, e))]):
+            if now and a <= now[-1][1]:
+                now[-1] = (now[-1][0], max(now[-1][1], b))
+            else:
+                now.append((a, b))
+        minutes[stage] += (sum(b - a for a, b in now) - sum(b - a for a, b in before)) / 60  # only what it adds
+        counted[stage == "in_bed"] = now
+    return minutes
 
 
 def summaries():
@@ -316,7 +375,7 @@ def _summaries(con):
             a[3] = v if a[3] is None else max(a[3], v)
             tzs.setdefault(day, tz)
         elif t == SLEEP and r["value"] is not None:
-            sleep.append((r["start_date"], r["end_date"], r["value"], tz, r["data_id"]))
+            sleep.append((r["start_date"], r["end_date"], r["value"], tz or "", r["data_id"], r["source_id"]))
         elif t in BODY and r["quantity"] is not None:
             body.append((r, BODY[t]))
         else:
@@ -345,45 +404,24 @@ def _summaries(con):
             for _ in range(n):
                 w.left_out("another_devices_count_of_the_same_day", "daily totals", detail=field, tally=True)
         for day in sorted(days):
-            d = days[day]
-            parts = [LABELS[f].format(d[f]) for f in LABELS if f in d]
-            if "heart_rate_min" in d:
-                parts[parts.index(LABELS["heart_rate_bpm"].format(d["heart_rate_bpm"]))] += \
-                    f" ({d['heart_rate_min']:.0f}–{d['heart_rate_max']:.0f})"
-            w.add(id=f"day:{day}", kind="health_day", ts=f"{day}T00:00:00", author="me", is_me=True,
-                  title=f"Health {day}", text=f"Health {day} ({tzs.get(day) or 'UTC'}): " + ", ".join(parts),
-                  meta={**{k: round(v, 3) for k, v in d.items()}, "tz": tzs.get(day)})
+            w.add(**day_record(day, days[day], tzs.get(day)))
 
         # Sleep: samples within 2 hours of each other form one session.
         sleep.sort()
         sessions, cur = [], None
-        for s, e, v, tz, did in sleep:
+        for s, e, v, tz, did, source in sleep:
             if cur and s - cur["end"] <= 7200:
                 cur["end"] = max(cur["end"], e)
             else:
-                cur = {"start": s, "end": e, "tz": tz, "id": did, "stages": defaultdict(float)}
+                cur = {"start": s, "end": e, "tz": tz or None, "id": did, "samples": []}
                 sessions.append(cur)
-            cur["stages"][SLEEP_STAGES.get(v, f"value_{v}")] += (e - s) / 60
+            cur["samples"].append((s, e, SLEEP_STAGES.get(v, f"value_{v}"), source))
         for x in sessions:
-            st = x["stages"]
-            asleep = sum(st[k] for k in ("asleep", "core", "deep", "rem") if k in st)
-            a, b = local(x["start"], x["tz"]), local(x["end"], x["tz"])
-            detail = ", ".join(f"{k} {v / 60:.1f} h" for k, v in st.items() if k not in ("asleep", "in_bed") and v)
-            # Stage data needs a sleep tracker; the iPhone's Bedtime feature (2017-19) only logged time in bed.
-            head = f"Slept {asleep / 60:.1f} h" if asleep else f"In bed {st.get('in_bed', 0) / 60:.1f} h"
-            w.add(id=f"sleep:{x['id']}", kind="sleep", ts=(APPLE_EPOCH + timedelta(seconds=x["start"])).isoformat(),
-                  ts_end=(APPLE_EPOCH + timedelta(seconds=x["end"])).isoformat(), author="me", is_me=True,
-                  title=f"Sleep {b.date().isoformat()}",
-                  text=f"{head}, {a:%a %b %d %H:%M} to {b:%H:%M} ({x['tz'] or 'UTC'})"
-                       + (f"; {detail}" if detail else ""),
-                  meta={"asleep_min": round(asleep), **{f"{k}_min": round(v) for k, v in st.items()}, "tz": x["tz"]})
+            w.add(**night_record(x["id"], local(x["start"], x["tz"]), local(x["end"], x["tz"]), sleep_minutes(x["samples"]), x["tz"]))
 
         for r, (field, mult) in body:
-            when = local(r["start_date"], r["tz_name"])
-            w.add(id=f"body:{r['data_id']}" + (f"@{round(r['at'], 3)}" if r["at"] is not None else ""), kind="measurement", ts=(APPLE_EPOCH + timedelta(seconds=r["start_date"])).isoformat(),
-                  author="me", is_me=True, title=field.replace("_", " "),
-                  text=f"{field.replace('_', ' ')}: {r['quantity'] * mult:g} ({when.date().isoformat()})",
-                  meta={field: r["quantity"] * mult})
+            key = f"{r['data_id']}" + (f"@{round(r['at'], 3)}" if r["at"] is not None else "")
+            w.add(**measurement_record(key, field, r["quantity"] * mult, local(r["start_date"], r["tz_name"])))
 
 
 if __name__ == "__main__":

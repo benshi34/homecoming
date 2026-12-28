@@ -52,7 +52,7 @@ export type YInput = { text: string } | { topic: string; exchanges?: number };
 // Their side (typed or generated), and the reply as you.
 export interface YTurn {
   texts: { text: string; at: string }[];
-  partner?: { topic: string }; // present on model-written turns, including when the model chose the topic
+  partner?: { topic: string; left?: number }; // present on model-written turns, including when the model chose the topic; left: the exchanges still to write when it started, with it
   theirs?: YTheirs; // another you's text, written by the model: its lookups
   at: string; // the reply's time, on the conversation's clock (the library is cut here)
   otherAt?: string; // with another you: the time on its clock (its library is cut here), kept to its day as `at` is
@@ -68,6 +68,8 @@ export interface YTurn {
   errorDetail?: string;
   fix?: AskFix;
   stopped?: boolean;
+  kept?: YTurn; // while another is written: the reply it had, there again when no new one comes
+  missed?: { error: string; errorDetail?: string; fix?: AskFix }; // writing another went wrong: the reply is the one from before
 }
 
 export interface YConversation {
@@ -87,10 +89,11 @@ export type YStage = 'preparing' | 'partner' | 'writing' | 'waiting';
 export const PREPARING = 'Getting your library ready…';
 export const WAITS: Partial<Record<YStage, string>> = {
   preparing: PREPARING,
-  waiting: 'Waiting for Tinker…', // your own model, when it's slow to answer
+  waiting: 'Waiting for your model…', // your own, when it's slow to answer
 };
 
-// Said one after another while a text is written, in an order of their own each time: nonsense, on purpose.
+// Said one after another while a text is written, or an answer in Ask, in an order of their own each time: nonsense, on purpose
+// (verbs.tsx shows them).
 export const VERBS = [
   'Scramboozling', 'Chronoboozling', 'Reminiscing', 'Past-selfing', 'Nostalgizing', 'Time-noodling', 'Flashbacking', 'Rewinding',
   'Throwbacking', 'Déjà-vuing', 'Wormholing', 'Yesteryearing', 'Memory-laning', 'Era-hopping', 'Hindsighting', 'Re-cringing',
@@ -114,9 +117,9 @@ export function verbs(random: () => number = Math.random): string[] {
 export type YEvent = { t: 'stage'; stage: YStage };
 export type YPush = { id: string; turn: number; event?: YEvent; conversation?: YConversation };
 
-export interface YOpened { conversation: YConversation | null; messages: YMessage[]; running: boolean; stage?: YStage }
+export interface YOpened { conversation: YConversation | null; messages: YMessage[]; running: boolean; stage?: YStage; exchanges?: number } // exchanges: how many it was asked for, while they're written
 
-// An idea for what to text as them (desktop/py/ideas.py): the text to put in the box, and where it came from. kind:
+// An idea for what to text as them (desktop/py/ideas.py): the text to put in the box, and what of yours it came from (why, '' for none). kind:
 // your chat with them, photos of you two, a trip of yours, the day itself, or one of the study's everyday prompts.
 export interface YIdea { text: string; why: string; kind: 'chat' | 'photos' | 'trip' | 'date' | 'everyday' | 'self' }
 export const IDEAS_SHOWN = 3; // at once; Other Ideas shows the next ones, and after the last, the first again
@@ -161,7 +164,7 @@ export function versionMark(v: string): string {
 
 // What a past you knows, in a line over the thread.
 export function versionNote(v: string): string | null {
-  return v === NOW ? null : `This is you on ${dayOf(v)}. Nothing after that day is known: not in this chat, not in your library.`;
+  return v === NOW ? null : `You on ${dayOf(v)}. Knows nothing after that day.`;
 }
 
 // The time on a conversation's clock: now; or, for a past you, this time of day on that 15 December. Never at or
@@ -231,7 +234,7 @@ export function selfGap(version: string, other: string, now: Date): string {
 // Over a chat between two yous: who they are, and what each knows.
 export function selvesNote(version: string, other: string): string {
   const one = versionLabel(version);
-  return `${one} and ${versionLabel(other).replace(/^You/, 'you')}. Each knows their life only up to their own day, and what the other tells them.`;
+  return `${one} and ${versionLabel(other).replace(/^You/, 'you')}. Each knows only their own life so far.`;
 }
 
 // Ideas for what the other you might bring up: from a you before, what came since; from a you after, what's now.

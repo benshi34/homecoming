@@ -1,43 +1,60 @@
 // Home, the window's first page: made to bring you back into your library, with few words and pictures doing the telling.
-// A moment from this day in another year; a card for each way in (Ask, Query a Past You, Explore), each with one thing to
-// do; a few things to try, ticked as they're done (gone once they all are); and one line on the library. What it shows is
-// worked out in shared/home.ts.
+// A few things from Explore, a different few each day (home_finds.tsx); a card for each other way in (Ask, Query a Past
+// You), each with one thing to do; a few sources to add next; a few things to try, ticked as they're done (gone once they all are); and one line on the
+// library. What it shows is worked out in shared/home.ts. Until the tutorial's done, it's that instead (tutorial.tsx).
 
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { BY_ID } from '../shared/catalog.ts';
 import { count } from '../shared/format.ts';
-import { agoText, askIdea, greeting, momentOf, pastYous, thingsToTry, type TryId } from '../shared/home.ts';
-import { type OnThisDay, type People } from '../shared/explore.ts';
-import type { Nav } from '../shared/lists.ts';
-import { offersMore, progress } from '../shared/progress.ts';
+import { askIdea, fillPlaces, firstRead, greeting, pastYous, someOf, type Suggestion, suggestions, thingsToTry, type TryId } from '../shared/home.ts';
+import { type People } from '../shared/explore.ts';
+import { type Nav, waitsOn } from '../shared/lists.ts';
+import { progress } from '../shared/progress.ts';
+import { tutorialOn } from '../shared/tutorial.ts';
 import type { Snapshot } from '../shared/types.ts';
 import { NOW } from '../shared/yourself.ts';
 import { api } from './api.ts';
 import { askWith } from './ask.tsx';
 import { ClaudeWork } from './claude_work.tsx';
-import { Avatar, counted, exploreOpen, type ExplorePage, Mosaic, useArtifact } from './explore.tsx';
-import { Glyph } from './icons.tsx';
+import { Avatar, counted, explorePageTitle, useArtifact, type Visit } from './explore.tsx';
+import { FindGrid, FindRoom, useFinds } from './home_finds.tsx';
+import { Glyph, SourceIcon } from './icons.tsx';
+import { addToQueue } from './queue.ts';
+import { TutorialHome } from './tutorial.tsx';
 import { Portrait } from './yourself_slider.tsx';
-import { yourselfAt } from './yourself.tsx';
-import { AiMark, Button, Spinner } from './ui.tsx';
+import { ReadingBanner } from './ready.tsx';
+import { pickedPortraits, yourselfAt } from './yourself.tsx';
+import { AiMark, Button, Spinner, useReadOnly } from './ui.tsx';
 
 // Its parts rise in the first time it opens, not every time you come back to it (as Explore's tiles).
 let homeSeen = false;
 
-export function HomePage({ snap, go, onJump, onAssistant, onMore }: {
-  snap: Snapshot; go: (n: Nav) => void; onJump: (id: string) => void; onAssistant: () => void; onMore: () => void;
+export function HomePage({ snap, go, onExplore, onJump, onAssistant, onTutorial, onSkipTutorial }: {
+  onTutorial: () => void; onSkipTutorial: () => void; snap: Snapshot; go: (n: Nav) => void; onExplore: (v: Visit, from?: HTMLElement) => void; onJump: (id: string) => void; onAssistant: () => void;
 }) {
   const [enter] = useState(() => !homeSeen);
   useEffect(() => void (homeSeen = true), []);
   const now = new Date();
   const prog = progress(snap.sources, now);
-  const explore = (page: ExplorePage) => {
-    exploreOpen(page);
-    go('explore');
-  };
+  // What to bring in next: once this Mac's been checked, and setting up is done (that's what to do first).
+  const settled = snap.loaded !== false && !!snap.probeTime && snap.onboarding.done;
+  const toAdd = useMemo(() => (settled ? suggestions(snap) : []), [settled, snap.sources, snap.discovery]);
+  // This Mac's first read, under way: what it's reading, rather than that there's nothing.
+  const reading = firstRead(snap.sources);
+  // Full Disk Access, still to be turned on (or gone off): the first thing to do, as most of this Mac waits on it.
+  const fda = snap.loaded !== false && snap.onboarding.done ? snap.sources.find((v) => v.id === 'fda' && v.section === 'todo') : undefined;
+  const room = snap.loaded !== false && snap.onboarding.done ? snap.sources.find((v) => v.id === 'disk_space' && v.needsYou) : undefined; // too full to show what was read
+  const next = (
+    <>
+      {/* Add More is Add Sources… already, with nothing in yet. */}
+      {settled && <AddNext ranked={toAdd} onMore={snap.summary.records || reading.length ? () => go('more') : undefined}
+        onOpen={(s) => (s.slug ? go('more') : onJump(s.id))} />}
+    </>
+  );
   const doTry = (id: TryId) => {
     if (id === 'ask' || id === 'yourself') go(id);
-    else if (id === 'iphone') (offersMore(snap.onboarding) ? onMore() : onJump('iphone_backup'));
-    else explore(id === 'day' ? 'on-this-day' : 'people'); // Share… is on Your People
+    else if (id === 'iphone') onJump('iphone_backup');
+    else onExplore({ tile: id === 'day' ? 'on-this-day' : 'people' }); // Share… is on Your People
   };
   return (
     <div className={`home ${enter ? 'enter' : ''}`} data-testid="home">
@@ -57,46 +74,68 @@ export function HomePage({ snap, go, onJump, onAssistant, onMore }: {
         </div>
       )}
 
-      {!snap.summary.records ? (
+      {fda && (
+        <div className="home-banner" data-testid="home-fda">
+          <span className="home-banner-mark"><Glyph name="lock" size={18} /></span>
+          <b>{fda.detail ? 'Full Disk Access is off' : 'Allow Full Disk Access'}<small>{someOf(waitsOn(snap.sources, 'fda').filter((v) => v.group === 'mac').map((v) => v.name)) || 'Your iPhone'} can’t be read without it</small></b>
+          <Button kind="primary" onClick={() => onJump('fda')} testAction="home-allow-fda">Allow…</Button>
+        </div>
+      )}
+      {room && (
+        <div className="home-banner" data-testid="home-room">
+          <span className="home-banner-mark"><Glyph name="warning" size={18} /></span>
+          <b>Make room on this Mac<small>{room.status}</small></b>
+          <Button kind="primary" onClick={() => onJump('disk_space')} testAction="home-room">Show…</Button>
+        </div>
+      )}
+      {snap.onboarding.done && reading.length > 0 && (
+        <ReadingBanner snap={snap} reading={reading} />
+      )}
+
+      {tutorialOn(snap.onboarding) ? (
+        // Nothing else to do here until it's done, or skipped.
+        <TutorialHome state={snap.onboarding.tutorial!} onGo={onTutorial} onSkip={onSkipTutorial} />
+      ) : snap.loaded === false ? (
+        // Not read yet, which isn't empty: its room, until it is.
+        <FindRoom />
+      ) : !snap.summary.records ? (
         snap.onboarding.done && (
-          <div className="home-banner" data-testid="home-start">
-            <span className="home-banner-mark"><Glyph name="layers" size={18} /></span>
-            <b>Nothing in your library yet</b>
-            {/* The Setup Assistant's second part (your iPhone and accounts) while it's still to go through, else Add More. */}
-            <Button kind="primary" onClick={() => (offersMore(snap.onboarding) ? onMore() : go('more'))} testAction="home-add">Add Sources…</Button>
-          </div>
+          <>
+            {!reading.length && <div className="home-banner" data-testid="home-start">
+              <span className="home-banner-mark"><Glyph name="layers" size={18} /></span>
+              <b>Nothing in your library yet</b>
+              <Button kind={fda ? 'default' : 'primary'} onClick={() => go('more')} testAction="home-add">Add Sources…</Button>
+            </div>}
+            {next}
+          </>
         )
       ) : (
         <>
-          <Moment onOpen={() => explore('on-this-day')} enter={enter} />
-          <div className="home-cards">
-            <AskCard onOpen={(q) => {
-              if (q) askWith(q);
-              go('ask');
-            }} />
-            <PastYouCard onOpen={(v) => {
-              if (v) yourselfAt(v);
-              go('yourself');
-            }} />
-            <ExploreCard onOpen={() => go('explore')} onPeople={() => explore('people')} />
-          </div>
-          <Tries snap={snap} onDo={doTry} />
+          <WaysIn snap={snap} go={go} onExplore={onExplore} enter={enter} quiet={reading.length > 0} />
+          {next}
+          <Tries snap={snap} onDo={doTry} iphoneSuggested={toAdd.some((s) => s.id === 'iphone_backup')} />
         </>
       )}
 
       <div className="home-status" data-testid="home-status">
-        <button className="home-status-main" onClick={() => go('done')} data-action="home-collected">
-          <b>{prog.collected}</b> {prog.collected === 1 ? 'source' : 'sources'} · <b>{count(snap.summary.records)}</b> records
-        </button>
-        <StatusNext snap={snap} waiting={prog.waiting.length} onJump={onJump} />
+        {snap.loaded === false ? <span className="home-status-next"><Spinner size={11} />Opening your library…</span> : (
+          <>
+            {(prog.collected > 0 || !reading.length) && (
+              <button className="home-status-main" onClick={() => go('done')} data-action="home-collected">
+                <b>{prog.collected}</b> {prog.collected === 1 ? 'source' : 'sources'} · <b>{count(snap.summary.records)}</b> {snap.summary.records === 1 ? 'record' : 'records'}
+              </button>
+            )}
+            {!tutorialOn(snap.onboarding) && <StatusNext snap={snap} waiting={prog.waiting.length} onJump={onJump} offered={(!!fda && snap.next === 'fda') || (!!room && snap.next === 'disk_space') || toAdd.some((s) => s.id === snap.next)} />}
+          </>
+        )}
       </div>
     </div>
   );
 }
 
-// The one thing to do next, with Show; else what's on its way.
-function StatusNext({ snap, waiting, onJump }: { snap: Snapshot; waiting: number; onJump: (id: string) => void }) {
-  const next = snap.sources.find((v) => v.id === snap.next);
+// The one thing to do next, with Show (not one said above: a source offered to add, or Full Disk Access); else what's on its way.
+function StatusNext({ snap, waiting, onJump, offered }: { snap: Snapshot; waiting: number; onJump: (id: string) => void; offered: boolean }) {
+  const next = offered ? undefined : snap.sources.find((v) => v.id === snap.next);
   if (!snap.probeTime) return <span className="home-status-next" data-testid="home-next"><Spinner size={11} />Checking this Mac…</span>;
   if (next) {
     return (
@@ -109,25 +148,25 @@ function StatusNext({ snap, waiting, onJump }: { snap: Snapshot; waiting: number
   return waiting ? <span className="home-status-next" data-testid="home-next">{waiting} on the way</span> : null;
 }
 
-// This day in another year (Explore's On This Day): its photos, or the faces of who you wrote to, and how long ago.
-function Moment({ onOpen, enter }: { onOpen: () => void; enter: boolean }) {
-  const today = new Date();
-  const md = `${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-  const otd = useArtifact<OnThisDay>('on-this-day', [md]);
-  const y = momentOf(otd.data);
-  if (!y) return null;
-  const top = y.messages.threads[0];
-  const sub = [y.photos.count ? counted(y.photos.count, 'photo') : !top ? counted(y.messages.count, 'message') : '', top ? `with ${top.name}` : ''].filter(Boolean).join(' · ');
-  const photos = y.photos.sample.length > 0;
+// What Home found in Explore, then the cards for Ask and Query a Past You; with nothing found yet (a library just begun),
+// a card for Explore too.
+function WaysIn({ snap, go, onExplore, enter, quiet }: { snap: Snapshot; go: (n: Nav) => void; onExplore: (v: Visit, from?: HTMLElement) => void; enter: boolean; quiet: boolean }) {
+  const { finds, ids } = useFinds(quiet);
   return (
-    <button className={`home-moment ${photos ? 'photo' : 'faces'}`} onClick={onOpen} data-testid="home-moment" data-year={y.year}>
-      {photos ? <div className={`home-moment-bg ${enter ? 'settle' : ''}`}><Mosaic ids={y.photos.sample} /></div>
-        : <div className="home-moment-faces">{y.messages.threads.slice(0, 5).map((t, i) => <Avatar key={i} name={t.name} who={t.key ?? (t.group ? null : t.name)} size={56} />)}</div>}
-      <span className="home-moment-front">
-        <span className="home-moment-title">{agoText(y)}</span>
-        {sub && <span className="home-moment-sub">{sub}</span>}
-      </span>
-    </button>
+    <>
+      {ids.length > 0 && <FindGrid finds={finds} ids={ids} enter={enter} onVisit={onExplore} onAll={() => go('explore')} />}
+      <div className={`home-cards ${ids.length ? 'two' : ''}`}>
+        <AskCard onOpen={(q) => {
+          if (q) askWith(q);
+          go('ask');
+        }} />
+        <PastYouCard records={snap.summary.records} names={snap.identity?.names ?? []} onOpen={(v) => {
+          if (v) yourselfAt(v);
+          go('yourself');
+        }} />
+        {!ids.length && <ExploreCard snap={snap} onOpen={() => go('explore')} onPeople={() => onExplore({ tile: 'people' })} />}
+      </div>
+    </>
   );
 }
 
@@ -158,27 +197,35 @@ function AskCard({ onOpen }: { onOpen: (q?: string) => void }) {
 }
 
 // Query a Past You: you in a few years (a photo of you from each, when Photos knows your face), and a past you to text.
-// Found once a window: it's a look through your photos.
-let yous: { shown: string[]; pick: string | null; pics: Record<string, string> } | null = null;
-function PastYouCard({ onOpen }: { onOpen: (version?: string) => void }) {
+// Found once for the library as it is (records) and who you are in it (names, and the photos picked as you: who): it's a
+// look through your photos.
+let yous: { records: number; who: string; shown: string[]; pick: string | null; pics: Record<string, string> } | null = null;
+function PastYouCard({ records, names, onOpen }: { records: number; names: string[]; onOpen: (version?: string) => void }) {
+  const who = JSON.stringify([names, pickedPortraits()]);
   const [got, setGot] = useState(yous);
   useEffect(() => {
-    if (yous) return;
+    if (yous?.records === records && yous.who === who) return;
     let live = true;
     void (async () => {
       const versions = await api.yourself({ op: 'versions' });
       if (!Array.isArray(versions)) return;
       const { shown, pick } = pastYous(versions, new Date());
+      // The same years as before, with their pictures (without, the photos may have been read since).
+      if (yous?.who === who && yous.shown.join() === shown.join() && Object.keys(yous.pics).length) {
+        yous = { ...yous, records };
+        if (live) setGot(yous);
+        return;
+      }
       const found = await api.yourself({ op: 'portraits', versions: shown });
       const firsts = 'error' in found ? [] : shown.map((v) => found[v]?.[0]).filter((p) => !!p);
       const made = firsts.length ? await api.yourself({ op: 'pictures', photos: firsts }) : {};
       const pics: Record<string, string> = {};
       if (!('error' in made) && !('error' in found)) for (const v of shown) if (found[v]?.[0] && made[found[v][0].rowid]) pics[v] = made[found[v][0].rowid];
-      yous = { shown, pick, pics };
+      yous = { records, who, shown, pick, pics };
       if (live) setGot(yous);
     })();
     return () => void (live = false);
-  }, []);
+  }, [records, who]);
   return (
     <Card title="Query a Past You" icon={<Glyph name="bubbles" size={13} />} testId="home-yourself" onOpen={() => onOpen()}
       picture={
@@ -195,21 +242,82 @@ function PastYouCard({ onOpen }: { onOpen: (version?: string) => void }) {
   );
 }
 
-// Explore: the faces of who you talk to most, and Your People.
-function ExploreCard({ onOpen, onPeople }: { onOpen: () => void; onPeople: () => void }) {
-  const people = useArtifact<People>('people').data?.people.slice(0, 5) ?? [];
+// Explore: the faces of who you talk to most, and Your People; with no one yet, what's in your library so far, or being read.
+function ExploreCard({ snap, onOpen, onPeople }: { snap: Snapshot; onOpen: () => void; onPeople: () => void }) {
+  const a = useArtifact<People>('people');
+  const people = a.data?.people.slice(0, 5) ?? [];
+  const done = snap.sources.filter((v) => v.group !== 'setup' && v.section === 'done' && v.records > 0).sort((x, y) => y.records - x.records);
+  const reading = firstRead(snap.sources);
+  const has = people.length || (a.loading && !reading.length) ? [] : (done.length ? done : reading).slice(0, 4);
   return (
     <Card title="Explore" icon={<Glyph name="compass" size={13} />} testId="home-explore" onOpen={onOpen}
-      picture={<div className="home-faces">{people.map((p, i) => <span key={p.key} style={{ zIndex: 5 - i }}><Avatar name={p.name ?? p.key} who={p.key} size={i === 0 ? 64 : 48} /></span>)}</div>}
-      action={<button className="home-chip" onClick={onPeople} data-action="home-people">Your People</button>} />
+      picture={has.length ? <div className="home-has" data-testid="home-has">{has.map((v) => <SourceIcon key={v.id} id={v.id} group={v.group} name={v.name} size={48} />)}</div>
+        : <div className="home-faces">{people.map((p, i) => <span key={p.key} style={{ zIndex: 5 - i }}><Avatar name={p.name ?? p.key} who={p.key} size={i === 0 ? 64 : 48} /></span>)}</div>}
+      action={has.length ? <button className="home-chip" onClick={onOpen} data-action="home-explore">Look Around</button>
+        : <button className="home-chip" onClick={onPeople} data-action="home-people">Your People</button>} />
+  );
+}
+
+// A few sources to add next, each with what it would do for you. Add puts one in your queue as Add More does, says so
+// for a moment where it was, and the next takes its place; the rest are in Add More.
+const ADDED_MS = 1400;
+const whyText = ({ why: w }: Suggestion): string => (!w ? ''
+  : 'opens' in w ? `Opens ${explorePageTitle(w.opens)} in Explore` : 'app' in w ? `On your ${w.app}` : 'visits' in w ? counted(w.visits, 'visit')
+  : 'signedIn' in w ? 'You’re signed in to it' : 'Already on this Mac');
+function AddNext({ ranked, onOpen, onMore }: { ranked: Suggestion[]; onOpen: (s: Suggestion) => void; onMore?: () => void }) {
+  const locked = useReadOnly();
+  const [added, setAdded] = useState<ReadonlyMap<string, { s: Suggestion; done: boolean }>>(new Map()); // done: in your queue, so said
+  const adding = useRef(new Set<string>()); // at once, before the next draw: a double click adds it once
+  const places = useRef<string[]>([]);
+  places.current = fillPlaces(places.current, ranked.map((s) => s.id), new Set(added.keys()));
+  const shown = places.current.map((id) => added.get(id)?.s ?? ranked.find((s) => s.id === id)!);
+  const add = async (s: Suggestion, icon?: Element | null) => {
+    if (locked || adding.current.has(s.id)) return;
+    adding.current.add(s.id);
+    setAdded((m) => new Map(m).set(s.id, { s, done: false }));
+    const id = s.slug ? (await api.action('*', 'add-service', { slug: s.slug })).id : s.id;
+    if (id && await addToQueue([id], icon, !!s.slug)) { // else it stays, to add again (the demo's library is kept as it is)
+      setAdded((m) => new Map(m).set(s.id, { s, done: true }));
+      await new Promise((r) => setTimeout(r, ADDED_MS));
+    }
+    adding.current.delete(s.id);
+    setAdded((m) => new Map([...m].filter(([k]) => k !== s.id)));
+  };
+  if (!shown.length) return null;
+  return (
+    <section className="home-next" data-testid="home-add-next">
+      <div className="home-head"><h3>Add to Your Library</h3>
+        {onMore && <button className="home-more" onClick={onMore} data-action="home-add-more">Add More<Glyph name="chevronRight" size={11} strokeWidth={2.4} /></button>}</div>
+      <div className="home-row">
+        {shown.map((s) => [s, added.get(s.id)?.done] as const).map(([s, done]) => (
+          <div key={s.id} role="button" tabIndex={0} className="home-source" data-testid={`suggest-${s.id}`} onClick={() => onOpen(s)}
+            onKeyDown={(e) => {
+              if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+              e.preventDefault();
+              onOpen(s);
+            }}>
+            <span className="home-source-top">
+              <span className="home-source-icon"><SourceIcon id={s.id} group={s.group} name={s.name} size={40} /></span>
+              <span onClick={(e) => e.stopPropagation()}>
+                <button className={`home-chip ${done ? 'done' : ''}`} disabled={!!locked || added.has(s.id)} title={locked ?? undefined} data-action="home-suggest-add"
+                  onClick={(e) => void add(s, e.currentTarget.closest('.home-source')?.querySelector('.home-source-icon'))}>
+                  <Glyph name={done ? 'check' : 'plus'} size={11} strokeWidth={2.6} />{done ? 'Added' : 'Add'}</button>
+              </span>
+            </span>
+            <b className="truncate">{s.name}</b>
+            <span className="home-source-why truncate">{whyText(s) || BY_ID[s.id]?.blurb}</span>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 
 // Things to try: each a click away, ticked once done; gone when all of them are.
-function Tries({ snap, onDo }: { snap: Snapshot; onDo: (id: TryId) => void }) {
+function Tries({ snap, onDo, iphoneSuggested }: { snap: Snapshot; onDo: (id: TryId) => void; iphoneSuggested: boolean }) {
   const [asked, setAsked] = useState(false);
   useEffect(() => void api.ask({ op: 'list' }).then((l) => setAsked(Array.isArray(l) && l.length > 0)), []);
-  const list = thingsToTry(snap, asked);
+  const list = thingsToTry(snap, asked, iphoneSuggested);
   const done = list.filter((t) => t.done).length;
   if (done === list.length) return null;
   return (

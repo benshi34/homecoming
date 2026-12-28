@@ -5,7 +5,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -47,22 +46,16 @@ class ShapeBoundaries(unittest.TestCase):
                             {'source': 'calendar', 'kind': 'event', 'ts': '2024-06-01T00:00:00Z',
                              'title': 'Day off', 'meta': {'all_day': True}},
                             {'source': 'calendar', 'kind': 'event', 'ts': '2024-06-01T01:00:00Z', 'title': 'Late meeting'}])
-        self.addCleanup(time.tzset)
-        with patch.dict(os.environ, {'TZ': 'America/Los_Angeles'}):
-            time.tzset()
+        with patch.dict(os.environ, {'UMP_TZ': 'America/Los_Angeles'}):
             g = glance.glance(db, ['health', 'google_calendar', 'calendar'])
             self.assertEqual(g['months'], {'2024-05': 1, '2024-06': 3})
             self.assertEqual(sum(g['hours']), 1, 'only the timed meeting has an hour')
-        time.tzset()
 
     def test_health_zoned_day_uses_the_timezone_it_was_recorded_in(self):
         db = self.database([{'source': 'health', 'kind': 'health_day', 'ts': '2024-05-31T18:00:00Z',
                              'meta': {'steps': 10000, 'timezone': 'Asia/Tokyo'}}])
-        self.addCleanup(time.tzset)
-        with patch.dict(os.environ, {'TZ': 'America/Los_Angeles'}):
-            time.tzset()
+        with patch.dict(os.environ, {'UMP_TZ': 'America/Los_Angeles'}):
             self.assertEqual(glance.glance(db, ['health'])['months'], {'2024-06': 1})
-        time.tzset()
 
     def test_stream_date_only_calendar_event_is_all_day(self):
         db = self.database([{'source': 'google_calendar', 'kind': 'event', 'ts': '2024-06-01',

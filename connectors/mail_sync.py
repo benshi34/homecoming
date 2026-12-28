@@ -218,12 +218,13 @@ class ExportFeed:
             self.store.commit()
 
     def close(self):
-        """Remember the export as fed, and write the account's records with its messages in them."""
+        """Write the account's records with the export's messages in them, and only then remember it as fed: a read
+        stopped before they're written is done again."""
         if not self.same:
-            if self.stamp is not None:
-                self.store.set("export_files", self.stamp)
             self.store.commit()
             write_records(self.acct, self.store, notes={"export_unreadable": self.unreadable})
+            if self.stamp is not None:
+                self.store.set("export_files", self.stamp)
         self.store.close()
 
 

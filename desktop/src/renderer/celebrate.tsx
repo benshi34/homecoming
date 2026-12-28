@@ -5,11 +5,13 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { BY_ID } from '../shared/catalog.ts';
-import { count, waitRange } from '../shared/format.ts';
+import { count, waitRange, years } from '../shared/format.ts';
+import { inQueue } from '../shared/lists.ts';
 import { progress } from '../shared/progress.ts';
+import { collected as inLibrary, SOURCE_STOPS, towardStop } from '../shared/collection.ts';
 import type { SourceView } from '../shared/types.ts';
 import { SourceIcon } from './icons.tsx';
-import { reducedMotion } from './ui.tsx';
+import { reducedMotion, settled } from './ui.tsx';
 
 interface Moment {
   key: string;
@@ -20,7 +22,7 @@ interface Moment {
   before: number; // the share collected before and after, 0..1
   after: number;
   collected: number;
-  of: number;
+  of: number; // 0: not said
   milestone?: string;
 }
 
@@ -30,44 +32,54 @@ const HOME_MS = 2600, ASKED_MS = 2000;
 const ACTIVE = new Set(['web', 'guided', 'iphone']);
 const MILESTONES: [number, string][] = [[1, 'Everything is home!'], [0.75, 'Three quarters home!'], [0.5, 'Halfway home!'], [0.25, 'A quarter of the way home!']];
 
-const years = (a?: string | null, b?: string | null) => {
-  const x = a?.slice(0, 4), y = b?.slice(0, 4);
-  return !x ? '' : !y || x === y ? x : `${x} to ${y}`;
-};
-
 // What changed between snapshots that's worth a moment: sources that came home, and exports just asked for. Nothing
 // on the first snapshot with the library read (what was already there isn't news), nor before it (everything looks
 // empty then).
-function useMoments(sources: SourceView[], loaded: boolean): { now: Moment | null; done: () => void } {
+// hold: not yet (setting up before its last page, or this Mac's first read): what comes home meanwhile is one moment, once
+// it's over.
+function useMoments(sources: SourceView[], loaded: boolean, chosen: string[] | undefined, hold: boolean, teaching: boolean): { now: Moment | null; done: () => void } {
   const prev = useRef<Map<string, { section: string; records: number; requestedAt?: string }> | null>(null);
   // Every source seen collected since the window opened (and what was already, then): home once, not again after a re-read.
   const ever = useRef(new Set<string>());
+  const held = useRef(hold);
   const [queue, setQueue] = useState<Moment[]>([]);
   useEffect(() => {
     if (!loaded) return;
     const before = prev.current;
+    if (hold && before) return void (held.current = true);
     prev.current = new Map(sources.map((v) => [v.id, { section: v.section, records: v.records, requestedAt: v.requestedAt }]));
     const seen = new Set(ever.current);
-    for (const v of sources) if (v.section === 'done' && v.records > 0) ever.current.add(v.id);
+    // It's over: what's read counts, even if it's being read again just now (your name marks what's yours).
+    const over = held.current && !hold;
+    held.current = hold;
+    const isHome = (v: SourceView) => v.records > 0 && (v.section === 'done' || (over && v.group === 'mac' && v.section === 'working'));
+    // (Read already when the window opened, and being read again just then: a new version of the app reads every export again.)
+    for (const v of sources) if (isHome(v) || (!before && v.records > 0)) ever.current.add(v.id);
     if (!before) return;
     const was = (id: string) => before.get(id);
     // Home for the first time: not read again (a daily read, a fresh export of one already in), which passes through On its way.
-    const home = sources.filter((v) => v.group !== 'setup' && v.section === 'done' && v.records > 0 && was(v.id) && was(v.id)!.section !== 'done' && !seen.has(v.id));
-    const asked = sources.filter((v) => v.requestedAt && v.section !== 'done' && was(v.id) && !was(v.id)!.requestedAt);
+    const home = sources.filter((v) => v.group !== 'setup' && isHome(v) && was(v.id) && was(v.id)!.section !== 'done' && !seen.has(v.id));
+    // An export asked for (a step ticked on something you do by hand asks nobody).
+    const asked = sources.filter((v) => v.group === 'web' && v.requestedAt && v.section !== 'done' && was(v.id) && !was(v.id)!.requestedAt);
     if (!home.length && !asked.length) return;
     const now = Date.now();
     // Where the whole collection stood, and stands: what the progress bar fills from and to.
     const ago = progress(sources.map((v) => (was(v.id) ? { ...v, section: was(v.id)!.section as SourceView['section'], records: was(v.id)!.records, requestedAt: was(v.id)!.requestedAt } : v)), new Date());
     const p = progress(sources, new Date());
     const share = (x: { collected: number; applicable: number }) => (x.applicable ? x.collected / x.applicable : 0);
-    const milestone = home.length ? MILESTONES.find(([at]) => share(ago) < at && share(p) >= at)?.[1] : undefined;
-    const base = { before: share(ago), after: share(p), collected: p.collected, of: p.applicable };
+    // Before the iPhone and accounts are gone through, this Mac isn't all of it: no share, nor "Everything is home!".
+    const partly = sources.some((v) => v.later && !v.unpicked);
+    // One of Collected's stops passed (50, 100, 200 sources) is the bigger news.
+    const n = inLibrary(sources).length;
+    const stop = home.length && towardStop(n).reached > towardStop(n - home.length).reached ? SOURCE_STOPS[towardStop(n).reached - 1] : undefined;
+    const milestone = stop ? `${stop} sources!` : home.length && !partly ? MILESTONES.find(([at]) => share(ago) < at && share(p) >= at)?.[1] : undefined;
+    const base = { before: share(ago), after: share(p), collected: p.collected, of: partly ? 0 : p.applicable };
     const out: Moment[] = [];
     const mine = home.filter((v) => ACTIVE.has(v.group));
     const mac = home.filter((v) => !ACTIVE.has(v.group));
     for (const v of mine) {
       const span = years(v.first, v.last);
-      out.push({ key: `home:${v.id}:${now}`, kind: 'home', ids: [v.id], title: `${v.name} is home`, sub: `${count(v.records)} ${v.records === 1 ? 'record' : 'records'}${span ? ` · ${span}` : ''}`, ...base });
+      out.push({ key: `home:${v.id}:${now}`, kind: 'home', ids: [v.id], title: `${v.name} is home`, sub: `${count(v.records)} ${v.records === 1 ? 'record' : 'records'}${span ? ` · ${span}` : ''}${v.warnings[0]?.startsWith('Couldn\'t read') ? ' · part of it couldn\'t be read' : ''}`, ...base });
     }
     if (mac.length) {
       const n = mac.reduce((a, v) => a + v.records, 0);
@@ -75,10 +87,10 @@ function useMoments(sources: SourceView[], loaded: boolean): { now: Moment | nul
         sub: `${count(n)} ${n === 1 ? 'record' : 'records'}`, ...base });
     }
     if (out.length && milestone) out[out.length - 1].milestone = milestone;
-    // Asking for the last export there is to ask for is a milestone of its own: one was just asked for, and now every
+    // Asking for the last export there is to ask for (yours, the optional ones you picked too) is a milestone of its own: one was just asked for, and now every
     // one has been (the timeline counts one Claude is still asking for as asked, so it can't say; and with several asked
     // one after another, only the last one gets it).
-    const web = sources.filter((v) => v.group === 'web' && v.section !== 'unavailable' && (!v.optional || v.section === 'done'));
+    const web = sources.filter((v) => v.group === 'web' && v.section !== 'unavailable' && !v.deferred && (!v.optional || v.section === 'done' || inQueue(v) || !!chosen?.includes(v.id)));
     const allAsked = asked.length > 0 && web.length > 0 && web.every((v) => !!v.requestedAt || v.section === 'done' || v.status.startsWith('Found'));
     for (const v of asked) {
       const w = BY_ID[v.id]?.waitHours;
@@ -88,13 +100,21 @@ function useMoments(sources: SourceView[], loaded: boolean): { now: Moment | nul
     }
     if (allAsked) out[out.length - 1].milestone = 'Every export is asked for!';
     setQueue((q) => [...q, ...out].slice(-4));
-  }, [sources, loaded]);
-  return { now: queue[0] ?? null, done: () => setQueue((q) => q.slice(1)) };
+  }, [sources, loaded, hold]);
+  const now = (teaching ? queue.find((m) => m.kind === 'asked') : queue[0]) ?? null;
+  return { now, done: () => setQueue((q) => q.filter((m) => m !== now)) };
 }
 
-export function Celebrations({ sources, loaded = true }: { sources: SourceView[]; loaded?: boolean }) {
-  const { now, done } = useMoments(sources, loaded);
-  if (!now) return null;
+// teaching: the tutorial is over the window. What it's about (the export just asked for) is celebrated; what comes home
+// meanwhile waits for it to be over.
+export function Celebrations({ sources, chosen, loaded = true, hold = false, teaching = false }: { sources: SourceView[]; chosen?: string[]; loaded?: boolean; hold?: boolean; teaching?: boolean }) {
+  const { now, done } = useMoments(sources, loaded, chosen, hold, teaching);
+  // Not over a page still moving into place (the Setup Assistant's last one).
+  const [ready, setReady] = useState<Moment | null>(null);
+  useEffect(() => {
+    if (now) void settled().then(() => setReady(now), () => setReady(now));
+  }, [now]);
+  if (!now || ready !== now) return null;
   return <Celebration key={now.key} m={now} onDone={done} />;
 }
 
@@ -139,7 +159,7 @@ function Celebration({ m, onDone }: { m: Moment; onDone: () => void }) {
           <span>{m.title}</span>
         </div>
         <div className="celebrate-sub">{m.sub}</div>
-        {m.kind === 'home' && (
+        {m.kind === 'home' && m.of > 0 && (
           <div className="celebrate-progress">
             <div className="celebrate-bar"><i style={{ width: `${Math.round(fill * 100)}%` }} /></div>
             <span>{m.collected} of {m.of} sources collected</span>
@@ -152,7 +172,7 @@ function Celebration({ m, onDone }: { m: Moment; onDone: () => void }) {
 }
 
 // Confetti from the middle of the window, up and out, then down with gravity, turning as it falls. Returns a stop.
-function confetti(c: HTMLCanvasElement, n: number, puff: boolean): () => void {
+export function confetti(c: HTMLCanvasElement, n: number, puff: boolean): () => void {
   const dpr = window.devicePixelRatio || 1;
   const w = (c.width = window.innerWidth * dpr), h = (c.height = window.innerHeight * dpr);
   const ctx = c.getContext('2d');

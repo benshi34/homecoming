@@ -5,8 +5,9 @@
 // fetched. Everything animates in once and holds still under Reduce Motion; anything from a record opens it.
 
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import type { HomeBase, Journeys, JourneyPlace, Leg, PassportStamp, Places, Trip, TripStop, World } from '../shared/explore.ts';
+import { type HomeBase, type Journeys, type JourneyPlace, type Leg, overDateLine, type PassportStamp, type Places, type Trip, type TripStop, type World } from '../shared/explore.ts';
 import { count } from '../shared/format.ts';
+import { placeYears } from '../shared/share_places.ts';
 import {
   atDateLine, Avatar, counted, dayLabel, Eyebrow, flagOf, monthYear, Num, Segmented, shortRange, tone, tripTitle,
   useKept, useSize, useThumbs, wrap,
@@ -17,12 +18,12 @@ import { Button, reducedMotion } from './ui.tsx';
 
 // ---------------------------------------------------------------- maps
 
-const merc = (lat: number) => Math.log(Math.tan(Math.PI / 4 + (Math.max(-85, Math.min(85, lat)) * Math.PI) / 360)) * (180 / Math.PI);
-type Box = { x0: number; x1: number; y0: number; y1: number }; // longitude, and Mercator y in degrees
+export const merc = (lat: number) => Math.log(Math.tan(Math.PI / 4 + (Math.max(-85, Math.min(85, lat)) * Math.PI) / 360)) * (180 / Math.PI);
+export type Box = { x0: number; x1: number; y0: number; y1: number }; // longitude, and Mercator y in degrees
 const WORLD_BOX = { x0: -180, x1: 180, y0: merc(-58), y1: merc(78) };
 
 // A box around these places, padded, at least `min` degrees across, grown on its short side to the w:h of the map.
-function fit(pts: { lat: number; lon: number }[], w: number, h: number, min = 1, pad = 0.1): Box {
+export function fit(pts: { lat: number; lon: number }[], w: number, h: number, min = 1, pad = 0.1): Box {
   let b = pts.length ? { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity } : { ...WORLD_BOX };
   for (const p of pts) b = { x0: Math.min(b.x0, p.lon), x1: Math.max(b.x1, p.lon), y0: Math.min(b.y0, merc(p.lat)), y1: Math.max(b.y1, merc(p.lat)) };
   const px = (b.x1 - b.x0) * pad, py = (b.y1 - b.y0) * pad;
@@ -33,7 +34,7 @@ function fit(pts: { lat: number; lon: number }[], w: number, h: number, min = 1,
   if (bw / bh > aspect) { const g = (bw / aspect - bh) / 2; b = { ...b, y0: b.y0 - g, y1: b.y1 + g }; } else { const g = (bh * aspect - bw) / 2; b = { ...b, x0: b.x0 - g, x1: b.x1 + g }; }
   return b;
 }
-const proj = (b: Box, w: number, h: number) => ({
+export const proj = (b: Box, w: number, h: number) => ({
   x: (lon: number) => ((lon - b.x0) / (b.x1 - b.x0)) * w,
   y: (lat: number) => ((b.y1 - merc(lat)) / (b.y1 - b.y0)) * h,
 });
@@ -56,12 +57,11 @@ const piecesOf = (() => {
 })();
 
 // The land in a box as one path; the land a world over either side too, for a box past the date line.
-function landPath(world: World | null, box: Box, w: number, h: number): string {
+export function landPath(world: World | null, box: Box, w: number, h: number): string {
   if (!world || !w || !h) return '';
   const P = proj(box, w, h);
   let d = '';
   for (const shift of [0, -360, 360]) {
-    if ((shift === -360 && box.x1 <= 180) || (shift === 360 && box.x0 >= -180)) continue;
     for (const { r, b } of piecesOf(world)) {
       if (b.x1 + shift < box.x0 || b.x0 + shift > box.x1 || b.y1 < box.y0 || b.y0 > box.y1) continue;
       let last = '';
@@ -79,7 +79,7 @@ function landPath(world: World | null, box: Box, w: number, h: number): string {
 
 // Faint lines of latitude and longitude, a few across the box, so a map of somewhere inland isn't a blank.
 const unmerc = (y: number) => ((2 * Math.atan(Math.exp((y * Math.PI) / 180)) - Math.PI / 2) * 180) / Math.PI;
-function graticule(box: Box, w: number, h: number): string {
+export function graticule(box: Box, w: number, h: number): string {
   const step = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30].find((s) => (box.x1 - box.x0) / s <= 7) ?? 30;
   const P = proj(box, w, h);
   let d = '';
@@ -106,7 +106,7 @@ function usePlay(playing: boolean, at: number, steps: number, step: (i: number) 
   }, [playing, at, steps]);
 }
 
-const hashOf = (s: string) => { let h = 7; for (const c of s) h = (h * 31 + c.codePointAt(0)!) | 0; return Math.abs(h); };
+export const hashOf = (s: string) => { let h = 7; for (const c of s) h = (h * 31 + c.codePointAt(0)!) | 0; return Math.abs(h); };
 const nextDay = (d: string) => new Date(Date.parse(`${d}T12:00:00Z`) + 864e5).toISOString().slice(0, 10);
 const weekdayDay = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 const shortKm = (n: number) => (n >= 100_000 ? `${Math.round(n / 1000)}k` : n >= 10_000 ? `${(n / 1000).toFixed(0)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : count(Math.round(n)));
@@ -115,26 +115,19 @@ const shortKm = (n: number) => (n >= 100_000 ? `${Math.round(n / 1000)}k` : n >=
 
 const photosIn = (p: Places['points'][number], y: string) => (p.years ? p.years[y] ?? 0 : p.first.slice(0, 4) <= y && y <= p.last.slice(0, 4) ? p.photos : 0);
 
-// Every year from the first with a photo somewhere to the last, none skipped.
-function yearSpan(d: Places): string[] {
-  const ys = d.points.flatMap((p) => (p.years ? Object.keys(p.years) : [p.first.slice(0, 4), p.last.slice(0, 4)])).sort();
-  if (!ys.length) return [];
-  return Array.from({ length: +ys[ys.length - 1] - +ys[0] + 1 }, (_, i) => String(+ys[0] + i));
-}
-
 // Every country, from the first day you were there; from the counts alone (no dates) for a library built before.
-const stampsOf = (d: Places): PassportStamp[] => d.passport ?? Object.entries(d.countries).map(([country, photos]) => ({
+export const stampsOf = (d: Places): PassportStamp[] => d.passport ?? Object.entries(d.countries).map(([country, photos]) => ({
   country, photos, first: d.first ?? '', last: d.last ?? '', days: 0, places: [], years: [], trips: d.trips.filter((t) => t.countries.includes(country)).length, rowid: 0,
 }));
-const homeCountryOf = (d: Places) => {
+export const homeCountryOf = (d: Places) => {
   const h = [...(d.homes ?? [])].sort((a, b) => b.days - a.days)[0];
   return h?.country ?? Object.keys(d.countries)[0] ?? null;
 };
 
 // The hero: where you've been, and a scrubber under it to go through the years (or play them), the places of a year
 // lit and the ones before it faded, a place new that year ringed.
-export function PlacesHero({ data, world, onRecord }: { data: Places; world: World | null; onRecord: (n: number) => void }) {
-  const years = useMemo(() => yearSpan(data), [data]);
+export function PlacesHero({ data, world, onRecord, share }: { data: Places; world: World | null; onRecord: (n: number) => void; share?: ReactNode }) {
+  const years = useMemo(() => placeYears(data), [data]);
   const [picked, setYear] = useKept('places-year', 'all');
   const [zoom, setZoom] = useKept<'yours' | 'world'>('map-zoom', 'yours');
   const [playing, setPlaying] = useState(false);
@@ -154,6 +147,7 @@ export function PlacesHero({ data, world, onRecord }: { data: Places; world: Wor
       <div className="map-bar">
         <Segmented glass value={zoom} onChange={setZoom} items={[{ id: 'yours', label: 'Where You\'ve Been' }, { id: 'world', label: 'World' }]} />
       </div>
+      {share && <div className="map-share">{share}</div>}
       <div className="atlas-foot">
       <div className="map-overlay glass-panel atlas-stats">
         <Eyebrow glyph="globe">{all ? 'Places and Trips' : `Places and Trips in ${y}`}</Eyebrow>
@@ -163,9 +157,9 @@ export function PlacesHero({ data, world, onRecord }: { data: Places; world: Wor
           <div><b><Num value={places} id="places-places" /></b><span>{places === 1 ? 'place' : 'places'}</span></div>
         </div>
         <div className="map-note" key={y}>
-          {all ? `${counted(data.photos_with_place, 'photo')} with a place, ${span}`
+          {all ? `${counted(data.photos_with_place, 'photo')}, ${span}`
             : fresh.length ? <>First time in {fresh.map((s) => <span key={s.country} className="atlas-new">{flagOf(s.country) ?? ''} {s.country}</span>)}</>
-            : `${counted(perYear[y] ?? 0, 'photo')} with a place`}
+            : counted(perYear[y] ?? 0, 'photo')}
         </div>
       </div>
       {years.length > 1 && (
@@ -183,12 +177,13 @@ function Atlas({ points, world, onRecord, year, zoom }: { points: Places['points
   const w = size.w, h = Math.round(Math.min(540, Math.max(360, w * 0.54)));
   // Fit the places where 98% of the photos are, so one far-off stray doesn't zoom the map out to the world; the same
   // box for every year, so scrubbing doesn't move the map.
-  const box = useMemo(() => {
-    if (zoom === 'world' || !points.length) return fit([{ lon: -180, lat: -58 }, { lon: 180, lat: 78 }], w, h, 1, 0);
+  const [box, un] = useMemo(() => {
+    if (zoom === 'world' || !points.length) return [fit([{ lon: -180, lat: -58 }, { lon: 180, lat: 78 }], w, h, 1, 0), (lon: number) => lon] as const;
     const sorted = [...points].sort((a, b) => b.photos - a.photos);
     const total = points.reduce((a, p) => a + p.photos, 0);
     let acc = 0;
-    return fit(sorted.filter((p) => (acc += p.photos) - p.photos < total * 0.98), w, h, 4, 0.08);
+    const core = sorted.filter((p) => (acc += p.photos) - p.photos < total * 0.98), near = overDateLine(core.map((p) => p.lon));
+    return [fit(core.map((p) => ({ lat: p.lat, lon: near(p.lon) })), w, h, 4, 0.08), near] as const;
   }, [zoom, points, w, h]);
   const land = useMemo(() => landPath(world, box, w, h), [world, box, w, h]);
   const P = proj(box, w, h);
@@ -203,7 +198,7 @@ function Atlas({ points, world, onRecord, year, zoom }: { points: Places['points
           <rect width={w} height={h} className="map-sea" />
           <path d={land} className="map-land" />
           {order.map((p, i) => {
-            const x = P.x(p.lon), yy = P.y(p.lat);
+            const x = P.x(un(p.lon)), yy = P.y(p.lat);
             if (x < -20 || x > w + 20 || yy < -20 || yy > h + 20) return null;
             const n = all ? p.photos : photosIn(p, year), first = p.first.slice(0, 4);
             const state = all ? 'on' : first > year ? 'later' : n === 0 ? 'past' : first === year ? 'new' : 'on';
@@ -257,11 +252,11 @@ function YearScrubber({ years, counts, value, playing, onChange, onPlay }: { yea
           if (step) { e.preventDefault(); onChange(years[Math.max(0, Math.min(years.length - 1, at < 0 ? (step > 0 ? 0 : years.length - 1) : at + step))]); }
           if (e.key === 'Home') onChange(years[0]);
           if (e.key === 'End') onChange(years[years.length - 1]);
-          if (e.key === 'Escape') onChange('all');
+          if (e.key === 'Escape' && value !== 'all') { e.stopPropagation(); onChange('all'); } // on All already, Esc is Back
         }}>
         {at >= 0 && <span className="atlas-thumb" style={{ left: `${(at / years.length) * 100}%`, width: `${100 / years.length}%` }} />}
         {years.map((y, i) => (
-          <span key={y} className={`atlas-tick ${i === at ? 'on' : ''} ${counts[y] ? '' : 'none'}`} data-year={y} title={`${y}: ${counted(counts[y] ?? 0, 'photo')} with a place`}>
+          <span key={y} className={`atlas-tick ${i === at ? 'on' : ''} ${counts[y] ? '' : 'none'}`} data-year={y} title={`${y}: ${counted(counts[y] ?? 0, 'photo')}`}>
             <i style={{ height: counts[y] ? 3 + 15 * Math.sqrt(counts[y] / max) : 2, animationDelay: `${300 + i * 40}ms` }} />
             <b>{(years.length - 1 - i) % every === 0 ? y : ''}</b>
           </span>
@@ -287,7 +282,6 @@ export function PlacesBody({ data, onOpen, onRecord }: { data: Places; onOpen: (
         <h3 className="section-title">{country ? `Trips to ${country}` : 'Trips'}</h3>
         {country && <button className="chip trips-filter" onClick={() => pick(null)} data-testid="trips-filter">{flagOf(country) ?? ''} {country}<Glyph name="xmark" size={10} strokeWidth={2.4} /></button>}
       </div>
-      <p className="section-note">Days in a row whose photos are more than 100 km from home.</p>
       <TripPostcards trips={country ? data.trips.filter((t) => t.countries.includes(country)) : data.trips} onOpen={onOpen} keep={country ?? 'all'} />
       <h3 className="section-title">Passport</h3>
       <p className="section-note">Every country, stamped the first time you were there. Click a stamp for its trips.</p>
@@ -444,6 +438,14 @@ function TripPostcard({ t, i, onOpen }: { t: Trip; i: number; onOpen: () => void
 
 const STAMP_TONES = ['red', 'blue', 'green', 'purple', 'orange', 'indigo', 'teal', 'pink', 'brown'];
 const STAMP_SHAPES = ['rect', 'round', 'oval'];
+// A country's stamp is always the same: its shape, its ink, and how it's turned (degrees).
+export function stampLook(country: string): { shape: string; tone: string; turn: number } {
+  const h = hashOf(country);
+  return {
+    shape: country.length > 10 ? STAMP_SHAPES[h % 2 ? 0 : 2] : STAMP_SHAPES[h % STAMP_SHAPES.length], // round only fits a short name
+    tone: STAMP_TONES[(h >> 2) % STAMP_TONES.length], turn: ((h >> 5) % 13) - 6,
+  };
+}
 
 // A passport: a stamp for every country, the first time you were there, in the order you went. A stamp straightens
 // up on hover; a click shows that country's trips (or, with none, the first photo there).
@@ -454,12 +456,11 @@ function Passport({ stamps, home, picked, onPick, onRecord }: { stamps: Passport
     <div className="passport" data-testid="passport">
       {hover.card}
       {stamps.map((s, i) => {
-        const h = hashOf(s.country);
-        const shape = s.country.length > 10 ? STAMP_SHAPES[h % 2 ? 0 : 2] : STAMP_SHAPES[h % STAMP_SHAPES.length]; // round only fits a short name
+        const { shape, tone: ink, turn } = stampLook(s.country);
         const on = picked === s.country;
         return (
           <button key={s.country} className={`stamp ${shape} ${on ? 'on' : ''}`} data-testid="stamp" aria-pressed={on}
-            style={{ ...tone(STAMP_TONES[(h >> 2) % STAMP_TONES.length]), '--rot': `${((h >> 5) % 13) - 6}deg`, animationDelay: `${150 + Math.min(i, 30) * 55}ms` } as CSSProperties}
+            style={{ ...tone(ink), '--rot': `${turn}deg`, animationDelay: `${150 + Math.min(i, 30) * 55}ms` } as CSSProperties}
             aria-label={`${s.country}: first ${s.first ? dayLabel(s.first) : ''}${s.places.length ? `, in ${s.places.join(', ')}` : ''}. ${counted(s.photos, 'photo')}${s.trips ? `, ${counted(s.trips, 'trip')}` : ''}`}
             {...hover.bind({ key: `stamp ${s.country}`, photos: s.sample ?? (s.rowid ? [s.rowid] : []), title: s.country, flag: flagOf(s.country),
               rows: [[count(s.photos), s.photos === 1 ? 'photo' : 'photos'], ...(s.trips ? [[count(s.trips), s.trips === 1 ? 'trip' : 'trips'] as [string, string]] : [])],
@@ -496,19 +497,25 @@ export function TripStamp({ t }: { t: Trip }) {
         <text x="66" y="63" textAnchor="middle" className="postmark-big">{t.days}</text>
         <text x="66" y="78" textAnchor="middle" className="postmark-small">{t.days === 1 ? 'DAY' : 'DAYS'}</text>
       </svg>
-      <div className="postage"><div className="postage-in">
-        <span className="postage-flag">{(c && flagOf(c)) || '✈︎'}</span>
-        <span className="postage-name">{c ?? 'Trip'}</span>
-        <span className="postage-year">{t.start.slice(0, 4)}</span>
-      </div></div>
+      <Postage t={t} />
     </div>
   );
 }
+export function Postage({ t }: { t: Trip }) {
+  const c = t.countries[0];
+  return (
+    <div className="postage"><div className="postage-in">
+      <span className="postage-flag">{(c && flagOf(c)) || '✈︎'}</span>
+      <span className="postage-name">{c ?? 'Trip'}</span>
+      <span className="postage-year">{t.start.slice(0, 4)}</span>
+    </div></div>
+  );
+}
 
-type TripDay = { n: number; date: string; stops: { s: TripStop; i: number; ids: number[] }[]; ids: number[] };
+export type TripDay = { n: number; date: string; stops: { s: TripStop; i: number; ids: number[] }[]; ids: number[] };
 
 // The trip's days, each with its stops and their photos (a stop's photos are the next ones in photo_ids).
-function tripDays(t: Trip): TripDay[] {
+export function tripDays(t: Trip): TripDay[] {
   const ids = t.photo_ids ?? [];
   const by = new Map<string, TripDay['stops']>();
   let at = 0;
@@ -534,6 +541,14 @@ export function TripDays({ t, world, onRecord }: { t: Trip; world: World | null;
   const [playing, setPlaying] = useState(false);
   const withPhotos = days.filter((d) => d.ids.length || d.stops.length).map((d) => d.n);
   usePlay(playing, withPhotos.indexOf(day), withPhotos.length, (i) => setDay(withPhotos[i]), () => { setDay(0); setPlaying(false); }, 2000);
+  // The day picked stays in sight in the list, which scrolls by itself (the page doesn't move).
+  const itin = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    const ol = itin.current, row = ol?.querySelector<HTMLElement>('[aria-pressed=true]')?.parentElement;
+    if (!ol || !row) return;
+    if (row.offsetTop < ol.scrollTop) ol.scrollTop = row.offsetTop;
+    else if (row.offsetTop + row.offsetHeight > ol.scrollTop + ol.clientHeight) ol.scrollTop = row.offsetTop + row.offsetHeight - ol.clientHeight;
+  }, [day]);
   if (!t.route?.length) return null;
   const d = days.find((x) => x.n === day);
   const choose = (n: number) => { setPlaying(false); setDay(n); };
@@ -554,7 +569,7 @@ export function TripDays({ t, world, onRecord }: { t: Trip; world: World | null;
       </header>
       <div className="trip-days-top">
         <RouteMap t={t} days={days} day={day} world={world} onRecord={onRecord} onDay={choose} />
-        <div className="itin-box"><ol className="itinerary" data-testid="itinerary">
+        <div className="itin-box"><ol className="itinerary" data-testid="itinerary" key={t.id} ref={itin}>
           {days.map((x) => (
             <li key={x.date}>
               <button className={`itin-day ${day === x.n ? 'on' : ''} ${x.stops.length ? '' : 'quiet'}`} onClick={() => choose(day === x.n ? 0 : x.n)} data-testid="itin-day" aria-pressed={day === x.n}>
@@ -669,7 +684,9 @@ function RouteMap({ t, days, day, world, onRecord, onDay }: { t: Trip; days: Tri
             const n = dayOf.get(i + 1) ?? 0;
             return <path key={i} d={arc(pts[i], b)} pathLength={1} className={`route-leg ${rel(n)}`} style={{ animationDelay: `${150 + Math.round((i / Math.max(1, pts.length - 1)) * 1300)}ms` }} />;
           })}
-          {stops.map((s, i) => {
+          {/* The day picked last, so it's on top where another day's stop is in the same place. */}
+          {stops.map((_, i) => i).sort((a, b) => Number(rel(dayOf.get(a) ?? 0) === 'now') - Number(rel(dayOf.get(b) ?? 0) === 'now')).map((i) => {
+            const s = stops[i];
             const n = dayOf.get(i) ?? 0, r = 3.5 + 6 * Math.sqrt(s.photos / maxP);
             return (
               <g key={i} className={`route-stop ${rel(n)}`} data-testid="route-stop" onClick={() => onRecord(s.rowid)}
@@ -756,7 +773,7 @@ export function JourneyNumbers({ legs, y, onOpen }: { legs: Leg[]; y: string; on
           <div className="jn-label">In the air</div>
           <div className="jn-big"><Num value={Math.round(hours)} id="jn-hours" /><small> hours</small></div>
           <HourDots hours={hours} />
-          <div className="jn-sub">{flown ? `${count(Math.round(flown))} km flown, about ${hours >= 48 ? `${Math.round(hours / 24)} days` : `${Math.round(hours)} hours`} nonstop at a plane's speed` : 'No flights'}</div>
+          <div className="jn-sub">{flown ? `${count(Math.round(flown))} km flown, about ${hours >= 48 ? `${Math.round(hours / 24)} days` : `${Math.round(hours)} hours`} in the air` : 'No flights'}</div>
         </div>
       </div>
       <Passes legs={legs} onOpen={onOpen} />
@@ -859,7 +876,7 @@ export function DeparturesBoard({ legs, y, onOpen }: { legs: Leg[]; y: string; o
       <div className="board-head">
         <div>
           <h3 className="section-title">{y === 'all' ? 'Every journey' : `Every journey in ${y}`}</h3>
-          <p className="section-note">A flight is a move nothing on the ground could have made as fast. Click one for the first photo when you got there.</p>
+          <p className="section-note">Click one for the first photo when you got there.</p>
         </div>
         <Segmented value={kind} onChange={setKind} items={[
           { id: 'all', label: <>All<span>{count(legs.length)}</span></>, testId: 'board-all' },

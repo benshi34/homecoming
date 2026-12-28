@@ -1,22 +1,25 @@
 // Collected's Your Sources: a card for each of your sources, the most first. Each card has one of its records, picked
-// at random: a message as it was sent, a photo, a song, a note, a day on the calendar; under it, the source's name and
+// at random and drawn as the thing it is (source_faces.tsx: a stretch of a conversation, a call, a few photos, a day on
+// the calendar), or plainly, with its title and a line, when it has no shape of its own; under it, the source's name and
 // how much there is. Two ways to see them: a carousel, one row going slowly by, round and round (the cards nearest the
 // middle a little bigger; still while the pointer's on it, and not at all with Reduce Motion), or a grid that stays
 // put. Shuffle picks other records. A card's record opens (a message in its conversation); its name opens the source's
 // page.
 
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type FaceOf, faceOf } from '../shared/cards.ts';
 import type { SourceStats } from '../shared/collection.ts';
-import { count } from '../shared/format.ts';
+import { byClock, count } from '../shared/format.ts';
 import type { SampleRecord, SourceView } from '../shared/types.ts';
 import { api } from './api.ts';
-import { Segmented, useThumbs } from './explore.tsx';
+import { Segmented, type Thumbed, useThumbs } from './explore.tsx';
 import { edgeFades } from './edge_fades.ts';
 import { Glyph, SourceIcon } from './icons.tsx';
 import { describe, GLYPH, useOpener } from './samples.tsx';
+import { Face, SAYS_WHEN } from './source_faces.tsx';
 import { reducedMotion } from './ui.tsx';
 
-type Cards = Record<string, SampleRecord[]>;
+type Cards = Record<string, SampleRecord[]>; // each card's record, then what's drawn with it (py/glance.py cards)
 
 // Kept while the app's open, so the cards are the same each time you come back; Shuffle picks new ones.
 let kept: Cards | null = null;
@@ -61,8 +64,9 @@ export function SourceCards({ items, stats, onOpen }: { items: SourceView[]; sta
   const [cards, shuffle] = useCards(items.map((v) => v.id));
   const [view, setView] = useState<View>(savedView);
   const { open, sheets } = useOpener();
-  const photos = useMemo(() => items.flatMap((v) => (cards?.[v.id] ?? []).filter((r) => r.kind === 'photo' || r.kind === 'video').map((r) => r.rowid)), [items, cards]);
+  const photos = useMemo(() => items.flatMap((v) => (cards?.[v.id] ?? []).filter((r) => r.kind === 'photo' || r.kind === 'video' || r.meta.picture === true).map((r) => r.rowid)), [items, cards]);
   const thumbs = useThumbs(photos, 480);
+  const faces = useMemo(() => new Map(items.map((v) => [v.id, faceOf(cards?.[v.id] ?? [])])), [items, cards]);
   const pick = (v: View) => {
     setView(v);
     try {
@@ -71,7 +75,7 @@ export function SourceCards({ items, stats, onOpen }: { items: SourceView[]; sta
   };
   const card = (v: SourceView, dup = false) => {
     const r = cards?.[v.id]?.[0];
-    return <Card key={`${dup ? 'b' : 'a'}:${v.id}`} v={v} r={r} s={stats?.[v.id]} dup={dup} waiting={!cards} thumb={r ? thumbs.get(r.rowid) : undefined} onOpen={onOpen} onRecord={open} />;
+    return <Card key={`${dup ? 'b' : 'a'}:${v.id}`} v={v} r={r} s={stats?.[v.id]} f={faces.get(v.id) ?? null} thumbs={thumbs} dup={dup} waiting={!cards} onOpen={onOpen} onRecord={open} />;
   };
   return (
     <section className="group" data-testid="src-cards" data-view={view}>
@@ -133,8 +137,8 @@ function Carousel({ n, render }: { n: number; render: (dup: boolean) => ReactNod
     for (const c of el.querySelectorAll<HTMLElement>('.rec-card')) {
       at.push({ x: c.offsetLeft, w: c.offsetWidth });
       const d = Math.min(1, Math.abs(c.offsetLeft + c.offsetWidth / 2 - mid) / (half + c.offsetWidth / 2));
-      c.style.setProperty('--s', (1 - SHRINK * d * d).toFixed(3));
-      c.style.setProperty('--o', (1 - DIM * d * d).toFixed(3));
+      c.style.setProperty('--rec-s', (1 - SHRINK * d * d).toFixed(3));
+      c.style.setProperty('--rec-o', (1 - DIM * d * d).toFixed(3));
     }
     const [l, r] = edgeFades(at, el.scrollLeft, el.scrollLeft + el.clientWidth);
     el.style.setProperty('--fl', `${l.toFixed(1)}px`);
@@ -206,32 +210,30 @@ function Carousel({ n, render }: { n: number; render: (dup: boolean) => ReactNod
   );
 }
 
-const monthYear = (ts: string) => {
-  const d = new Date(ts.length === 10 ? `${ts}T12:00:00` : ts);
-  return Number.isNaN(d.getTime()) ? '' : d.toLocaleString(undefined, { month: 'short', year: 'numeric' });
-};
+const monthYear = (ts: string) => byClock(ts, { month: 'short', year: 'numeric' });
 
-// dup: the carousel's second set, there only so it goes round without a gap (not read out, not tabbed to).
-function Card({ v, r, s, dup, waiting, thumb, onOpen, onRecord }: {
-  v: SourceView; r?: SampleRecord; s?: SourceStats; dup: boolean; waiting: boolean; thumb?: string; onOpen: (id: string) => void; onRecord: (r: SampleRecord) => void;
+// dup: the carousel's second set, so it goes round without a gap: clicked like the first (it's on screen as often), not read
+// out or tabbed to.
+function Card({ v, r, f, s, thumbs, dup, waiting, onOpen, onRecord }: {
+  v: SourceView; r?: SampleRecord; f: FaceOf | null; s?: SourceStats; thumbs: Thumbed; dup: boolean; waiting: boolean; onOpen: (id: string) => void; onRecord: (r: SampleRecord) => void;
 }) {
   const n = s ? s.count : v.records;
   const unit = s ? s.unit[n === 1 ? 0 : 1] : n === 1 ? 'record' : 'records';
-  const when = r ? monthYear(r.ts) : '';
+  const when = r?.ts ? monthYear(r.ts) : '';
   return (
-    <div className={`rec-card k-${r?.kind ?? 'none'}`} data-id={v.id} data-testid={dup ? undefined : `card-${v.id}`} data-kind={r?.kind}
-      aria-hidden={dup || undefined} inert={dup || undefined}>
+    <div className={`rec-card k-${r?.kind ?? 'none'}`} data-id={v.id} data-testid={dup ? undefined : `card-${v.id}`} data-kind={r?.kind} data-face={r ? f?.face ?? 'plain' : undefined}
+      aria-hidden={dup || undefined}>
       {r ? (
-        <button className="rec-face" onClick={() => onRecord(r)} data-testid={dup ? undefined : 'card-record'} title={r.kind === 'message' ? 'Open this conversation' : 'Open this'}>
-          <Face r={r} thumb={thumb} />
-          {when && <span className="rec-date">{when}</span>}
+        <button className={`rec-face ${f ? 'drawn' : ''}`} onClick={() => onRecord(r)} tabIndex={dup ? -1 : undefined} data-testid={dup ? undefined : 'card-record'} title={r.kind === 'message' ? 'Open this conversation' : 'Open this'}>
+          {f ? <Face f={f} when={when} thumbs={thumbs} /> : <Plain r={r} />}
+          {when && !(f && SAYS_WHEN.has(f.face)) && <span className="rec-date">{when}</span>}
         </button>
       ) : (
         <button className={`rec-face rec-none ${waiting ? 'waiting' : ''}`} onClick={() => onOpen(v.id)} tabIndex={-1}>
           <SourceIcon id={v.id} group={v.group} size={44} />
         </button>
       )}
-      <button className="rec-foot" onClick={() => onOpen(v.id)} data-testid={dup ? undefined : `row-${v.id}`} title={`Open ${v.name}`}>
+      <button className="rec-foot" onClick={() => onOpen(v.id)} tabIndex={dup ? -1 : undefined} data-testid={dup ? undefined : `row-${v.id}`} title={`Open ${v.name}`}>
         <SourceIcon id={v.id} group={v.group} size={26} />
         <span className="rec-name">{v.name}</span>
         <span className="rec-count">{count(n)} {unit}</span>
@@ -240,61 +242,14 @@ function Card({ v, r, s, dup, waiting, thumb, onOpen, onRecord }: {
   );
 }
 
-// A record as what it is.
-function Face({ r, thumb }: { r: SampleRecord; thumb?: string }) {
+// A record with no face of its own (shared/cards.ts): what it is, its title and a line.
+function Plain({ r }: { r: SampleRecord }) {
   const d = describe(r);
-  switch (r.kind) {
-    case 'photo':
-    case 'video':
-      return (
-        <span className="rec-photo">
-          {thumb ? <img src={thumb} alt="" draggable={false} /> : <Glyph name="photo" size={22} />}
-          {r.kind === 'video' && <span className="rec-play"><Glyph name="play" size={11} /></span>}
-        </span>
-      );
-    case 'message':
-      return (
-        <span className={`rec-chat ${r.is_me ? 'me' : ''}`}>
-          <span className="rec-who">{d.sub}</span>
-          <span className="rec-bubble">{d.title}</span>
-        </span>
-      );
-    case 'event': {
-      const day = new Date(r.ts.length === 10 ? `${r.ts}T12:00:00` : r.ts);
-      return (
-        <span className="rec-event">
-          <span className="rec-cal"><i>{day.toLocaleString(undefined, { month: 'short' })}</i><b>{day.getDate()}</b></span>
-          <span className="rec-title">{d.title}</span>
-          {d.sub && <span className="rec-sub">{d.sub}</span>}
-        </span>
-      );
-    }
-    case 'note':
-      return <span className="rec-note">{r.text || r.title}</span>;
-    case 'search':
-      return (
-        <span className="rec-search">
-          <span className="rec-field"><Glyph name="search" size={11} /><span>{r.title || r.text}</span></span>
-          {d.sub && <span className="rec-sub">{d.sub}</span>}
-        </span>
-      );
-    case 'song':
-    case 'listen':
-    case 'media':
-      return (
-        <span className="rec-song">
-          <span className="rec-art"><Glyph name={r.kind === 'media' ? 'play' : 'music'} size={20} /></span>
-          <span className="rec-title">{d.title}</span>
-          {d.sub && <span className="rec-sub">{d.sub}</span>}
-        </span>
-      );
-    default:
-      return (
-        <span className="rec-plain">
-          <span className="rec-glyph"><Glyph name={GLYPH[r.kind] ?? 'doc'} size={15} /></span>
-          <span className="rec-title">{d.title}</span>
-          {d.sub && <span className="rec-sub">{d.sub}</span>}
-        </span>
-      );
-  }
+  return (
+    <span className="rec-plain">
+      <span className="rec-glyph"><Glyph name={GLYPH[r.kind] ?? 'doc'} size={15} /></span>
+      <span className="rec-title">{d.title}</span>
+      {d.sub && <span className="rec-sub">{d.sub}</span>}
+    </span>
+  );
 }

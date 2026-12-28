@@ -1,6 +1,6 @@
 // Ask: questions about your own data, answered by the model you pick, which looks things up with the corpus tools.
 // Laid out like Messages: conversations on the left, the chosen one on the right with the composer under it. Every
-// answer shows what was looked up, and cites the records it rests on; a citation opens the record. An answer can also
+// answer cites the records it rests on; a citation opens the record. An answer can also
 // show things in place (embeds.tsx): a stretch of a conversation, photos, a map, a day, a chart over time, a person, an
 // email, songs, a trip, a calendar, what a company decided about you. The agent that answers is picked from one
 // list (AgentChoices), here and in AI Settings, for everything AI does; the composer says what it still needs, and fixes it in place.
@@ -10,11 +10,11 @@ import { createPortal } from 'react-dom';
 import { type AgentReady, agentProvider, notYetTitle } from '../shared/setup.ts';
 import {
   addEvent, type AgentNeed, agentNeed, answerOf, type AskConversation, type AskEvent, type AskProvider, type AskSummary, type AskTurn, companyOf,
-  describeTool, explainError, hostOf, isLocalAddress, keyCompany, type KeyKind, LINKS, LOCAL_SERVERS, type LocalServer, modelLabel, modelNow, modelsOf, needText, PROVIDER,
-  providerLabel, PROVIDERS, RETENTION, retentionOk, type Thoughts, thoughtsOf, TOOL_LABEL,
+  explainError, hostOf, isLocalAddress, keyCompany, type KeyKind, LINKS, LOCAL_SERVERS, type LocalServer, maybeNotYours, modelLabel, modelNow, modelsOf, needText, PROVIDER,
+  providerLabel, PROVIDERS, RETENTION, retentionDetail, retentionOk, type SentFor,
 } from '../shared/ask.ts';
 import { CATALOG } from '../shared/catalog.ts';
-import { ago } from '../shared/format.ts';
+import { ago, byClock } from '../shared/format.ts';
 import { type Block, blocks, embedOf, embedWords, partialEmbed } from '../shared/markdown.ts';
 import { PHONE_SOURCES } from '../shared/phone.ts';
 import type { Snapshot } from '../shared/types.ts';
@@ -26,7 +26,8 @@ import { type ExploreAt, type ExploreMedia, isCalendarEvent, isError, placeOf, r
 import { ConversationSheet, type ExploreLink, exploreOpenAt, exploreShow } from './explore.tsx';
 import { Glyph } from './icons.tsx';
 import { ASK_INTRO, AskIntroDemo, introSeen, IntroPage, markIntroSeen } from './intro.tsx';
-import { animate, Banner, Button, GroupRow, Sheet, Spinner, useReadOnly } from './ui.tsx';
+import { animate, Banner, Button, GroupRow, Sheet, Spinner, useReadOnly, rowKeys } from './ui.tsx';
+import { Verbs } from './verbs.tsx';
 
 const EXAMPLES = [
   'Who have I texted the most this year?',
@@ -39,6 +40,9 @@ const EXAMPLES = [
 let lastOpen: string | null = null;
 // A question to start with (Home's Ask card): a new conversation opens with it in the box, for you to send or change.
 let startWith: string | null = null;
+let aside: { example: string; draft: string } | null = null; // what was typed for a new conversation before that one, back once it's sent or left
+const drafts = new Map<string | null, string>(); // typed and not sent, by conversation (null: a new one), while the app is open
+export const DOUBLE_CLICK_MS = 600;
 export function askWith(question: string) {
   startWith = question;
   lastOpen = null;
@@ -47,7 +51,8 @@ export function askWith(question: string) {
 type AskSheet = null | 'provider' | { retention: AskProvider; then?: { q: string; retry?: boolean }; back?: 'provider' };
 
 // onExplore: shows Explore, on the page a cited conversation's "Open in Explore" put it on.
-export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar: ReactNode; onExplore?: () => void }) {
+// onAdd: to Add More, from an empty library.
+export function AskPage({ snap, toolbar, onExplore, onAdd }: { snap: Snapshot; toolbar: ReactNode; onExplore?: () => void; onAdd?: () => void }) {
   const [list, setList] = useState<AskSummary[]>([]);
   const [sel, setSel] = useState<string | null>(lastOpen); // null: a new conversation
   const [conv, setConv] = useState<AskConversation | null>(null);
@@ -66,11 +71,26 @@ export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar:
     onExplore();
   }), [onExplore]);
   const [error, setError] = useState<string | null>(null);
-  const [draft, setDraft] = useState(() => {
-    const q = startWith ?? '';
+  // What's typed and not sent yet: each conversation's own, there again on coming back to it or to the page.
+  const [draft, setDraftShown] = useState(() => {
+    if (startWith) {
+      const typed = drafts.get(null) ?? '';
+      if (typed.trim() && typed !== startWith) aside = { example: startWith, draft: typed };
+      drafts.set(null, startWith);
+    }
     startWith = null;
-    return q;
+    return drafts.get(lastOpen) ?? '';
   });
+  const setDraft = (text: string, of = sel) => {
+    drafts.set(of, text);
+    setDraftShown(text);
+  };
+  const backFromAside = () => {
+    if (aside && [undefined, '', aside.example].includes(drafts.get(null))) drafts.set(null, aside.draft);
+    aside = null;
+  };
+  useEffect(() => backFromAside, []);
+  const sending = useRef(false); // a question on its way: a second click or Return isn't another
   const [deleting, setDeleting] = useState<string | null>(null);
   // What Ask is for, with a demo (intro.tsx): in place of a new conversation, the first time; again from its See How Ask Works.
   const [intro, setIntro] = useState(() => !introSeen(snap, 'ask'));
@@ -115,9 +135,12 @@ export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar:
     }
   }), []);
 
+  const picked = useRef(0); // counts each conversation opened
   const open = (id: string | null) => {
+    picked.current++;
     setSel(id);
     lastOpen = id;
+    setDraftShown(drafts.get(id) ?? '');
     setError(null);
     if (!id) {
       setConv(null);
@@ -136,10 +159,10 @@ export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar:
   }, []);
 
   // confirmed: the person just confirmed the provider's settings (this render's settings don't know yet).
-  // retry: ask the last question again, in place of its failed or stopped answer.
+  // retry: ask the last question again, in place of its answer.
   const send = async (question: string, opts: { confirmed?: boolean; retry?: boolean } = {}) => {
     const q = question.trim();
-    if (!q || running) return false;
+    if (!q || running || sending.current) return false;
     if (need) {
       // The composer says what's missing, with the fix; the question waits in the box.
       if (!opts.retry) setDraft(q);
@@ -150,7 +173,9 @@ export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar:
       return false;
     }
     setError(null);
-    const r = await api.ask(opts.retry && sel ? { op: 'retry', id: sel } : { op: 'ask', id: sel, question: q });
+    sending.current = true;
+    const at = picked.current;
+    const r = await api.ask(opts.retry && sel ? { op: 'retry', id: sel } : { op: 'ask', id: sel, question: q }).finally(() => (sending.current = false));
     if (r.error === 'confirm-retention') {
       setSheet({ retention: r.provider ?? s.provider, then: { q, retry: opts.retry } }); // main's settings may be newer than this render's
       return false;
@@ -159,6 +184,14 @@ export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar:
       setError(r.error);
       return false;
     }
+    // Sent from the box, it's gone from it; an example, or Try Again, leaves what you were typing.
+    if (!opts.retry && drafts.get(sel)?.trim() === q) {
+      drafts.set(sel, '');
+      if (!sel) backFromAside();
+    }
+    refreshList();
+    markTried('ask');
+    if (picked.current !== at) return true; // another conversation was opened while it was on its way: stay there
     const now = new Date().toISOString();
     const turn: AskTurn = { question: q, provider: s.provider, model: modelNow(snap.ask), startedAt: now, events: [], answer: '' };
     setConv((c) => (c && c.id === r.id ? { ...c, turns: [...(opts.retry ? c.turns.slice(0, -1) : c.turns), turn] }
@@ -167,18 +200,21 @@ export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar:
     selRef.current = r.id;
     lastOpen = r.id;
     setRunning(true);
-    if (!opts.retry) setDraft('');
-    refreshList();
-    markTried('ask');
+    setDraftShown(drafts.get(r.id) ?? '');
     return true;
   };
   const last = conv?.turns.at(-1);
-  const retry = last && !running && (last.error || last.stopped) ? () => void send(last.question, { retry: true }) : undefined;
+  // Whether an answer may not be from your data (nothing was looked up for it). With nothing in your library yet, it's not
+  // the answer that's missing something.
+  const unsure = (i: number) => snap.summary.records > 0 && maybeNotYours(conv?.turns ?? [], i);
+  // (Not while the AI still needs something: the box says what, with the way to it.)
+  const retry = last && !running && !need && (last.error || last.stopped || unsure(conv!.turns.length - 1)) ? () => void send(last.question, { retry: true }) : undefined;
 
   const remove = (id: string) => {
     setDeleting(null);
     void api.ask({ op: 'remove', id }).then(() => {
       refreshList();
+      drafts.delete(id);
       if (selRef.current === id) open(null);
     });
   };
@@ -198,11 +234,11 @@ export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar:
         </div>
         <div className="scroll">
           <div className="list">
-            <div className={`lrow ${sel === null ? 'selected' : ''}`} onClick={() => open(null)} data-testid="ask-row-new">
+            <div className={`lrow ${sel === null ? 'selected' : ''}`} onClick={() => open(null)} {...rowKeys(() => open(null))} data-testid="ask-row-new">
               <div className="main"><div className="name"><span className="n">New Conversation</span></div></div>
             </div>
             {list.map((c) => (
-              <div key={c.id} className={`lrow ${sel === c.id ? 'selected' : ''}`} onClick={() => open(c.id)} data-testid="ask-row">
+              <div key={c.id} className={`lrow ${sel === c.id ? 'selected' : ''}`} onClick={() => open(c.id)} {...rowKeys(() => open(c.id))} data-testid="ask-row">
                 <div className="main">
                   <div className="name"><span className="n">{c.title}</span></div>
                   <div className="status">{ago(c.updatedAt, new Date())}{c.turns > 1 ? ` · ${c.turns} questions` : ''}{c.failed ? ' · Not answered' : ''}</div>
@@ -219,7 +255,7 @@ export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar:
             title={need ? needText(need) : 'Your assistant'}>
             <Glyph name={PROVIDER[s.provider].cloud ? 'globe' : 'laptop'} size={14} />
             {PROVIDER[s.provider].name}
-            <span className="sub">{[PROVIDER[s.provider].short, modelLabel(modelNow(snap.ask))].join(' · ')}</span>
+            <span className="sub">{modelLabel(modelNow(snap.ask))}</span>
             {need && <span className="provider-warn" data-testid="ask-provider-needs"><Glyph name="warning" size={13} /></span>}
             <Glyph name="chevronDown" size={10} strokeWidth={2.4} />
           </button>}
@@ -230,8 +266,8 @@ export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar:
         {introShown ? <IntroPage {...ASK_INTRO} demo={<AskIntroDemo />} onContinue={pastIntro} /> : (
           <CiteContext.Provider value={setCited}>
             <EmbedOpenContext.Provider value={showInExplore ?? null}>
-              <Chat conv={conv} running={running} onRecord={setRecord} onConversation={setConversation} onExample={(q) => void send(q)} onRetry={retry}
-                onSettings={() => setSheet('provider')} onIntro={toIntro} />
+              <Chat conv={conv} running={running} now={s.provider} unsure={unsure} onRecord={setRecord} onConversation={setConversation} onExample={(q) => void send(q)} onRetry={retry}
+                onSettings={() => setSheet('provider')} signingIn={snap.ask.signingIn} onIntro={toIntro} onAdd={snap.loaded !== false && !snap.summary.records ? onAdd : undefined} />
             </EmbedOpenContext.Provider>
           </CiteContext.Provider>
         )}
@@ -262,10 +298,11 @@ export function AskPage({ snap, toolbar, onExplore }: { snap: Snapshot; toolbar:
 
 // ---------------------------------------------------------------- the conversation
 
-// onIntro: Ask's start page again (intro.tsx), from a new conversation.
-function Chat({ conv, running, onRecord, onConversation, onExample, onRetry, onSettings, onIntro }: {
-  conv: AskConversation | null; running: boolean; onRecord: (n: number) => void; onConversation: (n: number) => void; onExample: (q: string) => void;
-  onRetry?: () => void; onSettings: () => void; onIntro: () => void;
+// onIntro: Ask's start page again (intro.tsx), from a new conversation. unsure: whether an answer may not be from your data.
+// onAdd: there's nothing in the library to ask about, and this adds something.
+function Chat({ conv, running, now, unsure, onRecord, onConversation, onExample, onRetry, onSettings, signingIn, onIntro, onAdd }: {
+  conv: AskConversation | null; running: boolean; now: AskProvider; unsure: (i: number) => boolean; onRecord: (n: number) => void; onConversation: (n: number) => void; onExample: (q: string) => void;
+  onRetry?: () => void; onSettings: () => void; signingIn?: Snapshot['ask']['signingIn']; onIntro: () => void; onAdd?: () => void;
 }) {
   const end = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -273,11 +310,11 @@ function Chat({ conv, running, onRecord, onConversation, onExample, onRetry, onS
   const tail = last?.events.at(-1);
   const size = last ? last.events.length + (tail?.t === 'text' || tail?.t === 'thinking' ? tail.text.length : 0) : 0;
   const turns = conv?.turns.length ?? 0;
-  // Follow the answer as it streams, unless you've scrolled up to read.
+  // Follow the answer as it streams, and what comes under it once it's done, unless you've scrolled up to read.
   useEffect(() => {
     const b = box.current;
     if (b && b.scrollHeight - b.scrollTop - b.clientHeight < 160) end.current?.scrollIntoView({ block: 'end' });
-  }, [size, conv?.id]);
+  }, [size, running, conv?.id]);
   // A question just asked (or a conversation just opened) is shown, wherever you'd scrolled to.
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' }); // (it returns a promise now: not an effect's cleanup)
@@ -288,10 +325,15 @@ function Chat({ conv, running, onRecord, onConversation, onExample, onRetry, onS
         <div className="ask-hello">
           <Glyph name="bubble" size={30} />
           <h2>Ask about your life</h2>
-          <p>It looks things up in your library, and every answer shows where it came from.</p>
-          <div className="ask-examples">
-            {EXAMPLES.map((q) => <button key={q} className="example no-drag" onClick={() => onExample(q)}>{q}</button>)}
-          </div>
+          {onAdd ? <>
+            <p data-testid="ask-nothing">There's nothing in your library to ask about yet.</p>
+            <Button kind="primary" onClick={onAdd} testAction="ask-add">Add Sources…</Button>
+          </> : <>
+            <p>Every answer shows where it came from.</p>
+            <div className="ask-examples">
+              {EXAMPLES.map((q) => <button key={q} className="example no-drag" onClick={() => onExample(q)}>{q}</button>)}
+            </div>
+          </>}
           <button className="link ask-intro-again no-drag" onClick={onIntro} data-action="ask-intro-again"><Glyph name="play" size={9} />See How Ask Works</button>
         </div>
       </div>
@@ -302,7 +344,7 @@ function Chat({ conv, running, onRecord, onConversation, onExample, onRetry, onS
       <div className="ask-turns">
         {conv.turns.map((t, i) => {
           const isLast = i === conv.turns.length - 1;
-          return <Turn key={i} turn={t} live={running && isLast} onRecord={onRecord} onConversation={onConversation} onRetry={isLast ? onRetry : undefined} onSettings={onSettings} />;
+          return <Turn key={i} turn={t} live={running && isLast} by={t.provider !== now ? PROVIDER[t.provider]?.name : undefined} unsure={unsure(i)} onRecord={onRecord} onConversation={onConversation} onRetry={isLast ? onRetry : undefined} onSettings={onSettings} signingIn={signingIn} />;
         })}
         <div ref={end} />
       </div>
@@ -310,38 +352,29 @@ function Chat({ conv, running, onRecord, onConversation, onExample, onRetry, onS
   );
 }
 
-// onRetry: the last question failed or was stopped, and can be asked again. onSettings: opens who does the work.
-// meta: false leaves out the line under the answer (who answered, how long): the demos (welcome.tsx) have no one answering.
-export function Turn({ turn, live, onRecord, onConversation, onRetry, onSettings, meta = true }: {
-  turn: AskTurn; live: boolean; onRecord: (n: number) => void; onConversation?: (n: number) => void; onRetry?: () => void; onSettings?: () => void; meta?: boolean;
+// onRetry: the last question can be asked again: it failed or was stopped, or its answer may not be from your data (unsure).
+// onSettings: opens who does the work. signingIn: the sign-ins under way. by: who is answering, when that's no longer the AI picked.
+export function Turn({ turn, live, by, unsure, onRecord, onConversation, onRetry, onSettings, signingIn }: {
+  turn: AskTurn; live: boolean; by?: string; unsure?: boolean; onRecord: (n: number) => void; onConversation?: (n: number) => void; onRetry?: () => void; onSettings?: () => void;
+  signingIn?: Snapshot['ask']['signingIn'];
 }) {
   const failed = !!turn.error;
   // A failed turn has no answer: what the agent said on its way out was the error, shown below in plain words.
   const answer = failed ? '' : (live ? '' : turn.answer) || answerOf(turn.events);
-  const secs = turn.endedAt ? Math.max(0, (Date.parse(turn.endedAt) - Date.parse(turn.startedAt)) / 1000) : null;
-  // What it reports on the way (reconnecting...), while it lasts.
-  const notice = live ? turn.events.filter((e): e is Extract<AskEvent, { t: 'notice' }> => e.t === 'notice').at(-1) : undefined;
-  const thoughts = useMemo(() => thoughtsOf(turn.events), [turn.events]);
-  // Thinking now, with words to show: its block says so, in place of the line under it.
-  const thinkingNow = live && turn.events.at(-1)?.t === 'thinking' && thoughts.parts.length > 0;
+  // What it's waiting for (another answer, the network), while that's the last thing that happened.
+  const tail = turn.events.at(-1);
+  const waiting = tail?.t === 'notice' ? tail.text : '';
+  const again = onRetry && <> <button className="link" onClick={onRetry} data-action="ask-retry">Try Again</button></>;
   return (
     <div className="turn" data-testid="ask-turn">
       <div className="q-row"><div className="q selectable">{turn.question}</div></div>
       <div className="a">
-        <Thinking thoughts={thoughts} live={live} now={thinkingNow} answering={!!answer} onRecord={onRecord} />
-        <Lookups events={turn.events} live={live} />
         {answer && <div className="answer selectable" data-testid="ask-answer"><Markdown text={answer} live={live} onRecord={onRecord} onConversation={onConversation} /></div>}
-        {live && !answer && (notice || !thinkingNow) && <div className="thinking"><Spinner size={13} /> {notice?.text ?? (turn.events.some((e) => e.t === 'tool') ? 'Looking things up…' : 'Thinking…')}</div>}
-        {failed && <TurnError turn={turn} onRetry={onRetry} onSettings={onSettings} />}
-        {turn.stopped && !failed && (
-          <div className="notice">Stopped.{onRetry && <> <button className="link" onClick={onRetry} data-action="ask-retry">Try Again</button></>}</div>
-        )}
-        {!live && meta && (
-          <div className="turn-meta">
-            {PROVIDER[turn.provider] ? `${PROVIDER[turn.provider].name} (${PROVIDER[turn.provider].short})` : turn.provider}{turn.model && turn.model !== 'default' ? ` · ${modelLabel(turn.model)}` : ''}
-            {secs !== null ? ` · ${lasted(secs)}` : ''}
-          </div>
-        )}
+        {live && !answer && <div className="thinking" role="status" aria-label={waiting || 'Answering…'} data-testid="ask-working"><Spinner size={13} />{waiting || (by ? `${by} is answering…` : <Verbs />)}</div>}
+        {failed && <TurnError turn={turn} onRetry={onRetry} onSettings={onSettings} signingIn={signingIn} />}
+        {turn.stopped && !failed && <div className="notice">Stopped.{again}</div>}
+        {!live && unsure && <div className="notice" data-testid="ask-unsure">This may not be from your data.{!turn.missed && again}</div>}
+        {!live && turn.missed && <TurnError turn={{ ...turn, ...turn.missed, errorDetail: turn.missed.errorDetail ?? '' }} had onRetry={onRetry} onSettings={onSettings} signingIn={signingIn} />}
       </div>
     </div>
   );
@@ -349,7 +382,7 @@ export function Turn({ turn, live, onRecord, onConversation, onRetry, onSettings
 
 // What went wrong, in plain words, with what fixes it; the agent's own words under Details. A turn saved before errors
 // were explained gets its explanation here.
-function TurnError({ turn, onRetry, onSettings }: { turn: AskTurn; onRetry?: () => void; onSettings?: () => void }) {
+function TurnError({ turn, had, onRetry, onSettings, signingIn }: { turn: AskTurn; had?: boolean; onRetry?: () => void; onSettings?: () => void; signingIn?: Snapshot['ask']['signingIn'] }) {
   const [open, setOpen] = useState(false);
   const saved = turn.errorDetail !== undefined;
   const raw = saved ? turn.errorDetail! : [...turn.events.filter((e) => e.t === 'error').map((e) => (e as { text: string }).text), turn.error!].join('\n');
@@ -358,9 +391,9 @@ function TurnError({ turn, onRetry, onSettings }: { turn: AskTurn; onRetry?: () 
   return (
     <div className="turn-error" data-testid="ask-turn-error">
       <Banner kind="error">
-        <div data-testid="ask-error-text">{x.text}</div>
+        <div data-testid="ask-error-text">{x.text}{had && ' The answer above is the one you had.'}</div>
         <div className="turn-error-actions">
-          {x.fix === 'sign-in' && <SignInButton harness={harness} />}
+          {x.fix === 'sign-in' && <SignInButton harness={harness} signing={signingIn?.[harness]} />}
           {(x.fix === 'key' || x.fix === 'model') && onSettings && <Button size="small" onClick={onSettings} testAction="ask-fix-settings">{x.fix === 'key' ? 'Check the Key…' : 'Choose a Model…'}</Button>}
           {x.fix === 'install' && <Button size="small" onClick={() => openLink(LINKS[harness].url)}>{LINKS[harness].label}…</Button>}
           {onRetry && <Button size="small" onClick={onRetry} testAction="ask-retry">Try Again</Button>}
@@ -378,101 +411,6 @@ function TurnError({ turn, onRetry, onSettings }: { turn: AskTurn; onRetry?: () 
 
 const openLink = (url: string) => void api.ask({ op: 'open-link', url });
 
-const lasted = (s: number) => (s < 60 ? `${s.toFixed(0)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`);
-
-// What the agent thought on its way to the answer, as it thinks: open while it works, folded into one line once the
-// answer starts, unless you've opened or closed it yourself. The lookups it made in between are said where they came.
-// now: thinking at this moment.
-function Thinking({ thoughts, live, now, answering, onRecord }: { thoughts: Thoughts; live: boolean; now: boolean; answering: boolean; onRecord: (n: number) => void }) {
-  const [chosen, setChosen] = useState<boolean | null>(null);
-  const [clipped, setClipped] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
-  const open = chosen ?? (live && !answering);
-  const size = thoughts.parts.reduce((n, p) => n + (p.kind === 'thought' ? p.text.length : 1), 0);
-  // While it streams, its newest words stay in view, and the oldest fade out at the top.
-  useEffect(() => {
-    const b = box.current;
-    if (!b || !live) return;
-    b.scrollTop = b.scrollHeight;
-    setClipped(b.scrollHeight > b.clientHeight + 1);
-  }, [size, live, open]);
-  if (!thoughts.parts.length) return null;
-  const label = now ? 'Thinking…' : thoughts.seconds >= 1 ? `Thought for ${lasted(thoughts.seconds)}` : 'Thought for a moment';
-  return (
-    <div className={`thoughts ${open ? 'open' : ''} ${live ? 'live' : ''}`} data-testid="ask-thinking">
-      <button className="thoughts-head" onClick={() => setChosen(!open)} aria-expanded={open} data-testid="ask-thinking-head">
-        <Glyph name="chevronRight" size={10} strokeWidth={2.4} className="disclose" />
-        {now ? <Spinner size={12} /> : <Glyph name="lightbulb" size={13} />}
-        <span>{label}</span>
-      </button>
-      <div className="thoughts-body" aria-hidden={!open}>
-        <div className="thoughts-clip">
-          <div className={`thoughts-text selectable ${live && clipped ? 'clipped' : ''}`} ref={box} data-testid="ask-thoughts">
-            {thoughts.parts.map((p, i) => p.kind === 'looked'
-              ? <div key={i} className="thought-looked"><Glyph name="search" size={11} />{p.n === 1 ? 'Looked up 1 thing' : `Looked up ${p.n} things`}</div>
-              : <Fragment key={i}>{p.text.split(/\n{2,}/).map((para, j) => <p key={j}>{para.split('\n').map((l, k) => <span key={k}>{k > 0 && <br />}{inline(l, onRecord)}</span>)}</p>)}</Fragment>)}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// What the assistant looked up, folded into one line: open it to see each lookup and its result.
-function Lookups({ events, live }: { events: AskEvent[]; live: boolean }) {
-  const [open, setOpen] = useState(false);
-  const [shown, setShown] = useState<string | null>(null);
-  const { calls, lastTool } = useMemo(() => {
-    const results = new Map<string, Extract<AskEvent, { t: 'tool_result' }>>();
-    let lastTool = -1;
-    events.forEach((e, i) => {
-      if (e.t === 'tool_result') results.set(e.id, e);
-      if (e.t === 'tool' || e.t === 'tool_result') lastTool = i;
-    });
-    const calls: ({ kind: 'call'; e: Extract<AskEvent, { t: 'tool' }>; r?: Extract<AskEvent, { t: 'tool_result' }> } | { kind: 'note'; text: string })[] = [];
-    events.forEach((e, i) => {
-      if (e.t === 'tool') calls.push({ kind: 'call', e, r: results.get(e.id) });
-      else if (e.t === 'text' && i < lastTool && e.text.trim()) calls.push({ kind: 'note', text: e.text.trim() });
-    });
-    return { calls, lastTool };
-  }, [events]);
-  const n = calls.filter((c) => c.kind === 'call').length;
-  if (!n && lastTool < 0) return null;
-  const total = calls.reduce((t, c) => t + (c.kind === 'call' ? c.r?.seconds ?? 0 : 0), 0);
-  const pending = calls.some((c) => c.kind === 'call' && !c.r);
-  return (
-    <div className={`lookups ${open ? 'open' : ''}`} data-testid="ask-lookups">
-      <button className="lookups-head" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <Glyph name="chevronRight" size={10} strokeWidth={2.4} className="disclose" />
-        {live && pending ? <Spinner size={12} /> : <Glyph name="search" size={13} />}
-        <span>{n === 1 ? 'Looked up 1 thing' : `Looked up ${n} things`}{total >= 0.05 ? ` · ${total.toFixed(1)} s` : ''}</span>
-      </button>
-      {open && (
-        <div className="lookups-list">
-          {calls.map((c, i) => c.kind === 'note' ? <div key={i} className="lookup-note">{c.text}</div> : (
-            <div key={c.e.id + i} className={`lookup ${c.r?.error ? 'failed' : ''}`} data-testid="ask-lookup">
-              <div className="lookup-row" onClick={() => setShown(shown === c.e.id ? null : c.e.id)}>
-                <span className="lookup-tool">{TOOL_LABEL[c.e.name] ?? c.e.name}</span>
-                <span className="lookup-what">{describeTool(c.e.name, c.e.input)}</span>
-                <span className="lookup-time">{c.r ? (c.r.error ? 'failed' : took(c.r.seconds ?? 0)) : <Spinner size={11} />}</span>
-              </div>
-              {shown === c.e.id && (
-                <div className="lookup-detail selectable">
-                  {c.e.name === 'python' || c.e.name === 'sql'
-                    ? <pre>{String((c.e.input as { code?: string; query?: string })?.code ?? (c.e.input as { query?: string })?.query ?? '')}</pre> : null}
-                  {c.r && <pre className="out">{c.r.text}{c.r.images ? `\n[${c.r.images} image${c.r.images > 1 ? 's' : ''}]` : ''}</pre>}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-const took = (s: number) => (s < 1 ? `${Math.max(1, Math.round(s * 1000))} ms` : `${s.toFixed(1)} s`);
-
 function Composer({ text, setText, running, onSend, onStop, snap, need, onRetention, onChoose }: {
   text: string; setText: (t: string) => void; running: boolean; onSend: (q: string) => Promise<boolean>; onStop: () => void; snap: Snapshot;
   need: AgentNeed | null; onRetention: () => void; onChoose: () => void;
@@ -484,7 +422,13 @@ function Composer({ text, setText, running, onSend, onStop, snap, need, onRetent
     t.style.height = 'auto';
     t.style.height = `${Math.min(160, t.scrollHeight)}px`;
   }, [text]);
-  const go = () => void onSend(text);
+  // Stop comes up where Ask was, so the second click of a double click isn't it.
+  const asked = useRef(-DOUBLE_CLICK_MS);
+  const go = () => {
+    asked.current = performance.now();
+    void onSend(text);
+  };
+  const stop = () => performance.now() - asked.current > DOUBLE_CLICK_MS && onStop();
   return (
     <div className="composer">
       <div className="composer-box">
@@ -497,7 +441,7 @@ function Composer({ text, setText, running, onSend, onStop, snap, need, onRetent
             }
           }} />
         {running
-          ? <button className="send stop" onClick={onStop} title="Stop" aria-label="Stop" data-testid="ask-stop"><span className="stop-square" /></button>
+          ? <button className="send stop" onClick={stop} title="Stop" aria-label="Stop" data-testid="ask-stop"><span className="stop-square" /></button>
           : <button className="send" onClick={go} disabled={!text.trim() || !!need} title={need ? needText(need) : 'Ask'} aria-label="Ask" data-testid="ask-send"><Glyph name="arrowUp" size={14} strokeWidth={2.6} /></button>}
       </div>
       {need ? <AgentNeedNote snap={snap} need={need} onChoose={onChoose} /> : <PrivacyLine snap={snap} onOpen={onRetention} testId="ask-privacy" />}
@@ -538,7 +482,7 @@ export function AgentNeedNote({ snap, need, onChoose }: { snap: Snapshot; need: 
   return (
     <div className="agent-need" data-testid="agent-need">
       <div className="agent-need-head"><Glyph name="warning" size={13} /><span data-testid="agent-need-text">{signing ? signingText(signing) : needText(need)}</span></div>
-      {need.kind === 'key' && <KeyField snap={snap} kind={need.key} />}
+      {need.kind === 'key' && <KeyField key={need.key} snap={snap} kind={need.key} />}
       <div className="agent-need-actions">
         {need.kind === 'install' && <Button size="small" onClick={() => openLink(LINKS[need.harness].url)} testAction="agent-get">{LINKS[need.harness].label}…</Button>}
         {need.kind === 'sign-in' && <SignInButton harness={need.harness} signing={signing} />}
@@ -614,7 +558,7 @@ export function inline(s: string, onRecord: (n: number) => void): ReactNode[] {
         : <span key={k++} className="md-link" title={m[7]}>{inline(m[6], onRecord)}</span>);
     } else if (m[8] === 'record:') {
       const n = Number(m[9]);
-      out.push(<Cite key={k++} rowid={n} onRecord={onRecord}>#{m[9]}</Cite>);
+      out.push(<Cite key={k++} rowid={n} onRecord={onRecord}>source</Cite>);
     } else out.push(m[0]); // "#1234" in prose stays text
     at = m.index + m[0].length;
   }
@@ -701,7 +645,7 @@ export function AgentChoices({ snap, testPrefix, compact, onChoose }: {
       {compact && (
         // The other AIs, and the model the one picked runs: a row like the rest, that opens in place and folds back.
         <GroupRow title={advanced ? 'Fewer choices' : 'More choices'} chevron={false} onClick={() => setAdvanced(!advanced)} testId="ai-more"
-          subtitle={advanced ? `Back to just ${PROVIDER[s.provider].name} · ${PROVIDER[s.provider].auth}` : 'Claude Code, an API key or a model on this Mac, and which model it uses'}
+          subtitle={advanced ? `Back to just ${PROVIDER[s.provider].name} · ${PROVIDER[s.provider].auth}` : `${PROVIDER[s.provider].harness === 'codex' ? 'Claude Code' : 'Codex'}, an API key or a model on this Mac`}
           trailing={<Glyph name={advanced ? 'chevronDown' : 'chevronRight'} size={12} strokeWidth={2.2} className="grow-chevron" />} />
       )}
     </>
@@ -714,7 +658,8 @@ export function ChoiceStatus({ snap, p }: { snap: Snapshot; p: AskProvider }) {
   const a = snap.ask;
   const warn = (t: ReactNode) => <span className="warn-text"><Glyph name="warning" size={11} strokeWidth={2.2} />{t}</span>;
   if (!a.installed[x.harness]) {
-    return <>{p === a.settings.provider ? warn(`${x.name} isn't on this Mac`) : 'Not on this Mac'} · <button className="link" onClick={(e) => {
+    // The one picked has its way to get it right under it (ProviderDetail).
+    return p === a.settings.provider ? warn(`${x.harness === 'codex' ? 'Codex' : 'Claude Code'} isn't on this Mac`) : <>Not on this Mac · <button className="link" onClick={(e) => {
       e.stopPropagation();
       openLink(LINKS[x.harness].url);
     }}>{LINKS[x.harness].label}…</button></>;
@@ -725,9 +670,9 @@ export function ChoiceStatus({ snap, p }: { snap: Snapshot; p: AskProvider }) {
     const name = LOCAL_SERVERS[a.settings.localServer]?.name ?? 'The model server';
     if (!isLocalAddress(url)) return warn(`${hostOf(url)} isn't on this Mac`);
     const st = a.local?.url === url ? a.local.up : null;
-    if (st === true) return <span className="ok-text">{name} is running at {hostOf(url)}</span>;
-    if (st === false) return warn(`Nothing is answering at ${hostOf(url)}: open ${name}`);
-    return <>{name} at {hostOf(url)}</>;
+    if (st === true) return <span className="ok-text">{name} is running</span>;
+    if (st === false) return warn(`${name} isn't running`);
+    return <>{name}</>;
   }
   // Signed in with your account: whether it is, as Claude Code or Codex says, and as whom. A sign-in under way first.
   const si = a.signIn?.[x.harness];
@@ -744,8 +689,8 @@ export function ChoiceStatus({ snap, p }: { snap: Snapshot; p: AskProvider }) {
 }
 
 // What the choice picked needs set, in place: the key, the model, the local server. whose: your model's (with a snapshot
-// of its settings: yourAgent), else the assistant's.
-export function ProviderDetail({ snap, focusKey, simple, whose }: { snap: Snapshot; focusKey: boolean; simple?: boolean; whose?: 'you' }) {
+// of its settings: yourAgent), else the assistant's. sameServer: your model's is on the server your assistant's card sets.
+export function ProviderDetail({ snap, focusKey, simple, whose, sameServer }: { snap: Snapshot; focusKey: boolean; simple?: boolean; whose?: 'you'; sameServer?: boolean }) {
   const s = snap.ask.settings;
   const p = s.provider;
   const info = PROVIDER[p];
@@ -760,9 +705,8 @@ export function ProviderDetail({ snap, focusKey, simple, whose }: { snap: Snapsh
       {!installed && (
         <div className="provider-detail-banner">
           <Banner kind="warning">
-            {p === 'local' ? 'The Codex harness is free: it comes with the ChatGPT app, or install it on its own. No ChatGPT account is needed for this.'
-              : info.harness === 'codex' ? 'Codex comes with the ChatGPT app, or install it on its own.' : 'Install Claude Code.'}
-            {info.auth.startsWith('Your') ? ' Then Sign In here: its sign-in opens in your browser.' : ''}
+            {p === 'local' ? 'Get Codex first. It\'s free, with no account needed.'
+              : `${info.harness === 'codex' ? 'Codex comes with the ChatGPT app, or install it on its own.' : 'Install Claude Code.'}${info.auth.startsWith('Your') ? ' Then sign in here.' : ''}`}
             <div className="banner-actions">
               <Button size="small" onClick={() => openLink(LINKS[info.harness].url)}>{LINKS[info.harness].label}…</Button>
               <Button size="small" onClick={check} disabled={checking}>{checking ? 'Checking…' : 'Check Again'}</Button>
@@ -770,14 +714,10 @@ export function ProviderDetail({ snap, focusKey, simple, whose }: { snap: Snapsh
           </Banner>
         </div>
       )}
-      {p === 'local' && (
-        <div className="provider-detail-banner field-hint" data-testid="local-harness-note">
-          Codex is only the harness here: it runs the lookups, and the model answering is the one in {LOCAL_SERVERS[s.localServer]?.name ?? 'Ollama or LM Studio'} on this Mac. No ChatGPT account or OpenAI key is used, and nothing leaves this Mac.
-        </div>
-      )}
       <div className="form-grid">
-        {info.needsKey && <><label>API key</label><KeyField snap={snap} kind={info.needsKey} autoFocus={focusKey} /></>}
-        {p === 'local' && <LocalFields snap={snap} id={whose ? 'yours' : 'ask'} />}
+        {info.needsKey && <><label>API key</label><KeyField key={info.needsKey} snap={snap} kind={info.needsKey} autoFocus={focusKey} /></>}
+        {p === 'local' && (sameServer ? <><label>Server</label><div className="field-hint" data-testid="yours-same-server">The same as your assistant's</div></>
+          : <LocalFields snap={snap} id={whose ? 'yours' : 'ask'} />)}
         {(!simple || p === 'local') && <><label htmlFor={whose ? 'yours-model' : 'ask-model'}>Model</label><ModelField snap={snap} whose={whose} /></>}
       </div>
     </div>
@@ -795,7 +735,7 @@ function LocalFields({ snap, id }: { snap: Snapshot; id: string }) {
     setBad(false);
   }, [s.localUrl]);
   const save = () => {
-    if (url.trim() === s.localUrl) return;
+    if (url.trim() === s.localUrl) return setBad(false);
     if (!isLocalAddress(url)) return setBad(true);
     setBad(false);
     void api.ask({ op: 'settings', patch: { localUrl: url.trim() } });
@@ -824,7 +764,7 @@ function LocalFields({ snap, id }: { snap: Snapshot; id: string }) {
         {bad && <div className="field-error">Use an address on this Mac, like {LOCAL_SERVERS[s.localServer]?.url}.</div>}
         {local && !bad && (
           <div className={`field-status ${st === false ? 'down' : st ? 'up' : ''}`} data-testid={`${id}-local-status`}>
-            {st === true ? `${name} is answering here.` : st === false ? `Nothing is answering here. Open ${name}, then check again.` : `Looking for ${name}…`}
+            {st === true ? `${name} is running.` : st === false ? `${name} isn't running. Open it, then check again.` : `Looking for ${name}…`}
             {st !== null && <> <button type="button" className="link" onClick={check} disabled={checking}>{checking ? 'Checking…' : 'Check Again'}</button></>}
           </div>
         )}
@@ -846,6 +786,7 @@ function ModelField({ snap, whose }: { snap: Snapshot; whose?: 'you' }) {
   const picked = s.models[p] ?? '';
   const models = local ? (snap.ask.local?.url === s.localUrl && snap.ask.local.models) || [] : modelsOf(snap.ask, p);
   const save = (m: string) => void api.ask({ op: 'settings', patch: { models: { [p]: m.trim() } }, whose });
+  const leaving = useRef(false); // Escape: the one there stays
   return (
     <div>
       <select id={id} className="select" disabled={local && !models.length} value={typing ? OTHER : picked || (local ? '' : models[0])} data-testid={id} onChange={(e) => {
@@ -854,14 +795,22 @@ function ModelField({ snap, whose }: { snap: Snapshot; whose?: 'you' }) {
         if (m !== OTHER) save(!local && m === models[0] ? '' : m);
       }}>
         {local && <option value="" disabled>Pick one {LOCAL_SERVERS[s.localServer]?.name ?? 'the server'} has</option>}
-        {models.map((m, i) => <option key={m} value={m}>{m === 'default' ? 'Codex’s own choice' : modelLabel(m)}{!local && i === 0 ? ' (default)' : ''}</option>)}
+        {models.map((m, i) => <option key={m} value={m}>{m === 'default' ? 'Default' : `${modelLabel(m)}${!local && i === 0 ? ' (default)' : ''}`}</option>)}
         {picked && !models.includes(picked) && <option value={picked}>{modelLabel(picked)}</option>}
         {!local && <><hr /><option value={OTHER}>Other…</option></>}
       </select>
       {typing && <input type="text" className="model-other" autoFocus spellCheck={false} placeholder="The model’s name" aria-label="The model’s name" data-testid={`${id}-other`}
-        onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-        onBlur={(e) => { if (e.target.value.trim()) save(e.target.value); setTyping(false); }} />}
-      {local && <div className="field-hint">One your model server has: gpt-oss works best.{s.localServer === 'ollama' ? ' In Ollama\'s settings, set the context length to 64k or more, or Codex\'s instructions get cut short and it answers without your data.' : ''}</div>}
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter' && e.key !== 'Escape') return;
+          leaving.current = e.key === 'Escape';
+          e.currentTarget.blur();
+        }}
+        onBlur={(e) => {
+          if (!leaving.current && e.target.value.trim()) save(e.target.value);
+          leaving.current = false;
+          setTyping(false);
+        }} />}
+      {local && <div className="field-hint">gpt-oss works best.{s.localServer === 'ollama' ? ' In Ollama\'s settings, set the context length to 64k or more.' : ''}</div>}
     </div>
   );
 }
@@ -879,6 +828,10 @@ export function KeyField({ snap, kind, autoFocus, check, onSaved }: { snap: Snap
   const company = keyCompany(kind);
   const link = LINKS[kind];
   const [checking, setChecking] = useState(false);
+  // Saved from the other card (it's one key for both): what was typed here isn't to come back once that one's removed.
+  useEffect(() => {
+    if (saved && !checking) setKey('');
+  }, [saved]);
   const save = async () => {
     setError(null);
     setChecking(!!check);
@@ -895,7 +848,7 @@ export function KeyField({ snap, kind, autoFocus, check, onSaved }: { snap: Snap
     <div className="key-field" data-testid={`key-${kind}`}>
       {saved && !changing && !checking ? (
         <div className="key-row">
-          <span className="sub"><Glyph name="checkCircle" size={13} />Saved, encrypted with your Keychain</span>
+          <span className="sub"><Glyph name="checkCircle" size={13} />Saved in your Keychain</span>
           <Button size="small" onClick={() => setChanging(true)} testAction="key-change">Change…</Button>
           <Button size="small" onClick={() => setRemoving(true)} testAction="key-remove">Remove…</Button>
         </div>
@@ -906,12 +859,12 @@ export function KeyField({ snap, kind, autoFocus, check, onSaved }: { snap: Snap
         }}>
           <input type="password" value={key} disabled={checking} onChange={(e) => setKey(e.target.value)} placeholder={KEY_LOOKS[kind]} data-testid="ask-key"
             aria-label={`${company} API key`} autoComplete="off" spellCheck={false} autoFocus={autoFocus || changing} />
-          {changing && <Button onClick={() => setChanging(false)}>Cancel</Button>}
+          {changing && <Button onClick={() => { setKey(''); setError(null); setChanging(false); }}>Cancel</Button>}
           <Button type="submit" disabled={!key.trim() || checking} testAction="key-save">{checking ? 'Checking…' : 'Save'}</Button>
         </form>
       )}
       {(!saved || changing || checking) && (
-        <div className="field-hint">Paste it here. It's kept encrypted with your Mac's Keychain. Make one at{' '}
+        <div className="field-hint">Paste it here. It's kept in your Keychain. Make one at{' '}
           <button type="button" className="link" onClick={() => openLink(link.url)}>{link.label}</button>.</div>
       )}
       {error && <div className="field-error" data-testid="key-error">{error}</div>}
@@ -930,7 +883,7 @@ export function ProviderSheet({ snap, onClose, onRetention }: { snap: Snapshot; 
   return (
     <Sheet onClose={onClose} testId="ask-provider-sheet" width={560}>
       <h2>Your assistant</h2>
-      <p>It answers here, and does Do It for Me and new downloads. It sees only what it looks up, with passwords and keys blanked out. Do It for Me needs Claude Code with a claude.ai account.</p>
+      <p>It answers here, and does Do It for Me and new downloads. It sees only what it looks up, with passwords and keys blanked out of the text. Photos go as they are. Do It for Me needs Claude Code with a claude.ai account.</p>
       <div className="group-box" style={{ marginTop: 12 }}><AgentChoices snap={snap} testPrefix="provider" /></div>
       <div style={{ marginTop: 10 }}><PrivacyLine snap={snap} onOpen={() => onRetention(snap.ask.settings.provider)} /></div>
       <div className="sheet-actions"><Button kind="primary" onClick={onClose}>Done</Button></div>
@@ -960,7 +913,8 @@ export function ConfirmSheet({ title, children, action, kind = 'destructive', on
 // ---------------------------------------------------------------- sheets
 
 // Before a cloud provider's first use (and every few months): what it keeps, and the setting that keeps it least.
-export function RetentionSheet({ provider, confirmed, onClose, onConfirm }: { provider: AskProvider; confirmed: boolean; onClose: () => void; onConfirm: () => void }) {
+// sent: what it's sent, by what it's for.
+export function RetentionSheet({ provider, confirmed, sent, onClose, onConfirm }: { provider: AskProvider; confirmed: boolean; sent?: SentFor; onClose: () => void; onConfirm: () => void }) {
   const r = RETENTION[provider]!;
   const [checked, setChecked] = useState(false);
   const company = companyOf(provider);
@@ -970,7 +924,7 @@ export function RetentionSheet({ provider, confirmed, onClose, onConfirm }: { pr
         <Glyph name="shield" size={26} />
         <h2>Check what {company} keeps</h2>
       </div>
-      <ul className="retention-list">{r.detail.map((d) => <li key={d}>{d}</li>)}</ul>
+      <ul className="retention-list">{retentionDetail(r, sent).map((d) => <li key={d}>{d}</li>)}</ul>
       <Button kind="plain" onClick={() => void api.ask({ op: 'open-link', url: r.link.url })}>{r.link.label} <Glyph name="external" size={11} /></Button>
       {!confirmed && (
         <label className="check" data-testid="ask-retention-check">
@@ -1045,8 +999,7 @@ export function RecordDetails({ rowid, onDone }: { rowid: number; onDone: () => 
   }, [rowid, picture]);
   // A whole day (a day in Health, an all-day event) by its date alone.
   const wholeDay = !!r && (r.kind === 'health_day' || r.meta?.all_day === true);
-  const when = (ts?: string | null) => (!ts ? null : wholeDay ? new Date(`${ts.slice(0, 10)}T12:00:00`).toLocaleDateString(undefined, { dateStyle: 'medium' })
-    : new Date(ts).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }));
+  const when = (ts?: string | null) => (!ts ? null : wholeDay ? byClock(ts.slice(0, 10), { dateStyle: 'medium' }) : byClock(ts, { dateStyle: 'medium', timeStyle: 'short' }));
   const what = r ? recordKind(r) : '';
   const group = !!r && (r.meta?.group === true || String(r.participants ?? '').split(',').length > 2);
   const withWhom = !!r && !group && ['message', 'call', 'reaction'].includes(r.kind);
@@ -1068,7 +1021,6 @@ export function RecordDetails({ rowid, onDone }: { rowid: number; onDone: () => 
         {r.url && <div className="kv"><span>Address</span><span className="selectable" style={{ overflowWrap: 'anywhere' }}>{r.url}</span></div>}
       </div>
       {r.text && <pre className="record-text selectable">{r.text}</pre>}
-      {r.files.length > 0 && <div className="group-footer">Files: {r.files.map((f) => f.split('/').pop()).join(', ')}</div>}
     </>
   );
   return (
@@ -1088,7 +1040,7 @@ export function RecordDetails({ rowid, onDone }: { rowid: number; onDone: () => 
           {details}
         </>
       )}
-      {photosSaid && <p className="record-note error" data-testid="photos-said">Photos couldn't show it: {photosSaid}</p>}
+      {photosSaid && <p className="record-note error" data-testid="photos-said">{photosSaid}</p>}
       <div className="sheet-actions">
         {media?.photos_id && <Button onClick={openInPhotos} testAction="open-in-photos" title={`Show this ${media.video ? 'video' : 'photo'} in Photos`}><Glyph name="photo" size={13} />Open in Photos</Button>}
         <Button kind="primary" onClick={onDone}>Done</Button>
@@ -1098,14 +1050,13 @@ export function RecordDetails({ rowid, onDone }: { rowid: number; onDone: () => 
 }
 
 // A photo or video as Photos shows one: the picture, then where it was taken and when (and who it's from, when it
-// was shared with you), the way Photos titles one; what else there is (where it's from, its file) behind (i).
+// was shared with you), the way Photos titles one; what else there is (where it's from, what's in it) behind (i).
 function MediaView({ r, shown, away, info, onInfo, details }: { r: AskRecord; shown: ReactNode; away: ReactNode; info: boolean; onInfo: () => void; details: ReactNode }) {
   const place = placeOf(r);
-  const at = r.ts ? new Date(r.ts) : null;
-  const day = at?.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
-  const time = at?.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const day = byClock(r.ts, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  const time = byClock(r.ts, { hour: 'numeric', minute: '2-digit' });
   const from = Number(r.is_me) === 1 || !r.author ? null : `From ${r.author}`;
-  const title = place ? (place.spot ? `${place.spot}, ${place.city}` : place.city) : day ?? recordKind(r);
+  const title = place ? (place.spot ? `${place.spot}, ${place.city}` : place.city) : day || recordKind(r);
   const sub = [place ? day : null, time, from].filter(Boolean).join(' · ');
   return (
     <div className="media-view" data-testid="record-media">
@@ -1162,7 +1113,8 @@ export function SignInButton({ harness, signing, link }: { harness: 'claude-code
   const start = (e?: { stopPropagation(): void }) => {
     e?.stopPropagation();
     setStarted(true);
-    void api.ask({ op: 'sign-in', harness }).then((r) => (r as { ok?: boolean } | null)?.ok === false && setStarted(false));
+    // Once it's going, signing says so, and that it's over too (cancelled, or left too long): it's heard a moment after.
+    void api.ask({ op: 'sign-in', harness }).then((r) => setTimeout(() => setStarted(false), (r as { ok?: boolean } | null)?.ok === false ? 0 : 1000));
   };
   const reopen = (code?: boolean) => (e?: { stopPropagation(): void }) => {
     e?.stopPropagation();

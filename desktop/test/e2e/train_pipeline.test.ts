@@ -40,7 +40,8 @@ async function start() {
 // they're slowed from the first sight of them.
 async function reached(i: number) {
   const { id, title } = TRAIN_STEPS[i];
-  let asked: number | null = null;
+  const asked = () => lines(at('calls.jsonl')).length;
+  let from: number | null = null;
   for (let n = 0; n < 1200; n++) {
     const r = await now();
     assert.ok(r.status === 'running' || r.status === 'done', `${r.status}: ${r.error ?? r.pause?.why}`);
@@ -48,9 +49,9 @@ async function reached(i: number) {
     if (currentStep(r) === i && r.steps[i].status === 'running') {
       if (id === 'gather' || (id === 'train' && r.steps[i].done >= 7)) return true;
       if (id !== 'train') {
-        if (asked === null) pace(true);
-        asked ??= r.asked;
-        if (r.asked >= asked + 8) return true; // six go at once: some of them have been answered
+        if (from === null) pace(true);
+        from ??= asked();
+        if (asked() >= from + 10) return true; // six go at once: four have been answered by the tenth
       }
     }
     await new Promise((x) => setTimeout(x, 25));
@@ -67,7 +68,7 @@ before(async () => {
   pace(false);
   env = sandboxEnv(sb, {
     UMP_NO_AUTORUN: '1', UMP_CODEX_CMD: path.join(DESKTOP, 'test/fakes/fake_codex.py'), UMP_CLAUDE_CMD: path.join(DESKTOP, 'test/fakes/fake_claude.py'),
-    FAKE_CODEX_PLAN: at('codex.json'), FAKE_CALLS: at('calls.jsonl'), UMP_CODEX_GAP_MS: '10', UMP_TRAIN_WAIT_MS: '300', UMP_TRAIN_WAIT: '0.01',
+    FAKE_CODEX_PLAN: at('codex.json'), FAKE_CALLS: at('calls.jsonl'), UMP_CODEX_GAP_MS: '10', UMP_CODEX_MINUTE: '6000', UMP_TRAIN_WAIT_MS: '300', UMP_TRAIN_WAIT: '0.01',
     UMP_FAKE_TINKER: path.join(DESKTOP, 'test/fixtures/fake_tinker.py'), UMP_FAKE_TINKER_DIR: at('tinker'),
     UMP_TRAIN_TARGETS: JSON.stringify({ decisions: 14, moments: 60, chats: 6, practice: 12, check: 4 }),
   });
@@ -115,11 +116,9 @@ test('nothing it had was asked for again, and the training went on from its save
 
   const s = (await snap(run.page)).training;
   assert.deepEqual(s.run!.steps.map((x) => x.status), Array(6).fill('done'));
-  const curve = s.run!.curve;
-  assert.deepEqual(curve.map((c) => c.k), Array.from({ length: curve.at(-1)!.of }, (_, k) => k + 1), 'every step of the curve, once');
   const tinker = lines<{ call: string }>(at('tinker', 'calls.jsonl')).map((c) => c.call);
   assert.ok(tinker.includes('load_state_with_optimizer'), 'from a saved state');
-  assert.ok(tinker.filter((c) => c === 'forward_backward').length < curve.length + 12, 'not from the beginning');
+  assert.ok(tinker.filter((c) => c === 'forward_backward').length < s.models[0].steps + 12, 'not from the beginning');
 
   const m = s.models[0];
   assert.equal(s.models.length, 1);

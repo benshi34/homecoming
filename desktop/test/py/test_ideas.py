@@ -109,10 +109,12 @@ class Ideas(unittest.TestCase):
         self.assertEqual(past[1]["kind"], "date")  # the day's on the first page too
         dates = {x["text"] for x in past if x["kind"] == "date"}
         self.assertTrue({"how was 2025 for you overall", "what are you doing for the holidays", "how was your weekend"} <= dates, dates)
-        self.assertTrue(all(x["why"].endswith("for this you") or "this you's clock" in x["why"] for x in past if x["kind"] == "date"))
+        self.assertLessEqual({"It's Monday"}, {x["why"] for x in past if x["kind"] == "date"})  # by that you's day, not today's
+        self.assertTrue(all(x["why"].startswith("It's ") for x in past if x["kind"] == "date"))
         # Two of every three everyday prompts are ones whose answer moves over the years.
         common = [x["text"] for x in past if x["kind"] == "everyday"]
         self.assertEqual(len(common), 100)
+        self.assertEqual({x["why"] for x in past if x["kind"] == "everyday"}, {""})  # they came from nowhere in the library
         self.assertEqual([bool(EVERYDAY[t].get("changes")) for t in common[:6]], [True, True, False, True, True, False])
 
     def test_the_order_is_kept_and_each_you_has_its_own(self):

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { act, DESKTOP, find, launch, readJson, type Running, type Sandbox, sandbox, sandboxEnv, snap, until, openSources } from './harness.ts';
+import { act, DESKTOP, find, launch, pastWelcome, readJson, type Running, type Sandbox, sandbox, sandboxEnv, snap, until, openSources } from './harness.ts';
 
 let sb: Sandbox;
 let env: Record<string, string>;
@@ -23,7 +23,6 @@ async function start(onboarding: Record<string, unknown>) {
   await until(run.page, 'probe', (x) => !!x.probeTime);
   return run.page;
 }
-const step = () => run!.page.locator('[data-testid=assistant]').getAttribute('data-step');
 
 before(() => {
   sb = sandbox();
@@ -42,24 +41,20 @@ test('on the welcome page, Documents isn\'t looked in yet; past Full Disk Access
   const p = await start({ done: false, step: 'welcome' });
   let s = await snap(p);
   assert.equal(find(s, 'documents').status, 'Not on this Mac', 'left for later: macOS would ask about it now');
-  await p.locator('button[data-action=assistant-continue]').click(); // to Full Disk Access: still waiting
+  await pastWelcome(p); // to Full Disk Access: still waiting
   await p.waitForFunction(() => document.querySelector('[data-testid=assistant]')?.getAttribute('data-step') === 'access');
-  await p.locator('button[data-action=assistant-continue]').click();
+  fs.chmodSync(path.join(sb.home, 'Library/Messages'), 0o755);
+  await p.locator('[data-testid=fda-status] button[data-action=recheck]').click();
+  await p.locator('button[data-action=assistant-continue]', { hasText: 'Continue' }).click();
   s = await until(p, 'Documents read', (x) => find(x, 'documents').status !== 'Not on this Mac', 30_000);
   assert.notEqual(find(s, 'documents').section, 'unavailable');
+  fs.chmodSync(path.join(sb.home, 'Library/Messages'), 0); // off again, for the rest
   assert.deepEqual(run!.errors, []);
-});
-
-test('the exports list lets the rest wait: Do the Rest Later goes on, and they stay to do', async () => {
-  const p = await start({ done: false, step: 'exports', chosen: ['discord', 'reddit'] }); // accounts confirmed: the list has their exports
-  await p.locator('button[data-action=exports-later]').click();
-  await p.waitForFunction(() => document.querySelector('[data-testid=assistant]')?.getAttribute('data-step') === 'keep');
-  assert.equal(find(await snap(p), 'discord').section, 'todo', 'not set aside: still to do');
 });
 
 test('No iPhone, said on one of its checks, is said for its backup, the other check and its contacts card; included again on any, all are', async () => {
   const p = await start({ done: true, moreDone: true });
-  const ones = ['iphone_backup', 'retention_iphone_messages', 'iphone_notifications', 'iphone_vcard'];
+  const ones = ['iphone_backup', 'retention_iphone_messages', 'iphone_notifications', 'iphone_vcard', 'apple_health'];
   await act(p, 'iphone_notifications', 'skip', { reason: 'No iPhone' });
   let s = await until(p, 'all four', (x) => ones.every((id) => find(x, id).section === 'unavailable'));
   assert.equal(find(s, 'retention_iphone_messages').status, 'No iPhone');
@@ -96,21 +91,20 @@ test('Full Disk Access seen on before and off now (an update rebuilt the app): i
   fs.writeFileSync(stateFile(), JSON.stringify({ ...st, fdaOnAt: '2026-10-01T10:00:00.000Z' }));
   const told = () => (fs.existsSync(env.UMP_EXTERNAL_LOG) ? fs.readFileSync(env.UMP_EXTERNAL_LOG, 'utf8') : '').split('\n').filter((l) => l === 'notify: Full Disk Access is off → fda').length;
   let p = await start({ done: true, moreDone: true });
-  const s = await until(p, 'lost', (x) => find(x, 'fda').status === 'Turned off after the update');
+  const s = await until(p, 'lost', (x) => find(x, 'fda').status === 'Turned off');
   assert.equal(find(s, 'fda').needsYou, true);
-  assert.match(find(s, 'fda').detail!, /macOS turned Full Disk Access off for Homecoming after the update/);
+  assert.match(find(s, 'fda').detail!, /It can go off after an update/);
   await until(p, 'told', () => told() === 1);
   p = await start({ done: true, moreDone: true }); // opened again, still off: said on its page, not notified again
-  await until(p, 'still lost', (x) => find(x, 'fda').status === 'Turned off after the update');
+  await until(p, 'still lost', (x) => find(x, 'fda').status === 'Turned off');
   await new Promise((r) => setTimeout(r, 1500));
   assert.equal(told(), 1);
   assert.deepEqual(run!.errors, []);
 });
 
-test('leaving the Setup Assistant on its welcome page stops the wait: Downloads is watched', async () => {
-  const p = await start({ done: false, step: 'welcome' });
-  await p.locator('button[data-action=assistant-exit]').click();
-  await until(p, 'left', (x) => !!x.onboarding.skippedAt);
+test('setting up left on its welcome page, when it could be: Downloads is watched', async () => {
+  const p = await start({ done: false, step: 'welcome', skippedAt: '2026-11-01T10:00:00.000Z' });
+  await p.locator('[data-testid=app][data-mode=main]').waitFor();
   fs.copyFileSync(sb.exports.instagram, path.join(sb.downloads, path.basename(sb.exports.instagram)));
   await until(p, 'found in Downloads', (x) => find(x, 'instagram').status.startsWith('Found') || find(x, 'instagram').section === 'done', 30_000);
   assert.deepEqual(run!.errors, []);

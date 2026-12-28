@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { inQueue, needsYou, todoBadge } from '../../src/shared/lists.ts';
+import { inQueue, todoBadge } from '../../src/shared/lists.ts';
 import { find, launch, openSources, type Running, type Sandbox, sandbox, sandboxEnv, snap, until } from './harness.ts';
 
 let sb: Sandbox;
@@ -31,11 +31,10 @@ test('one sidebar item and three tabs, each with a line on what it\'s for; Add M
   await p.locator('[data-testid=nav-sources]').click();
   await p.locator('[data-testid=sources]').waitFor();
   assert.deepEqual(await p.locator('.sources-tabs button').evaluateAll((bs) => bs.map((b) => b.childNodes[0].textContent)), ['Collected', 'In Progress', 'Add More']);
-  // Nothing collected yet: In Progress first if something needs you, else Add More. The sidebar's badge is that tab's.
+  // In Progress first, while anything's in it: the sidebar's badge is that tab's, so it opens on what it counts.
   const s = await snap(p);
   const badge = todoBadge(s.sources);
-  const first = s.sources.some((v) => needsYou(v) && v.group !== 'setup') ? 'progress' : 'more';
-  assert.ok(await selected(first), `${first} first`);
+  assert.ok(await selected('progress'), 'progress first');
   // The badge is your queue's, on In Progress: everything unfinished, in orange; Add More never has one.
   assert.ok(badge.n > 0);
   assert.equal(await p.locator('[data-testid=nav-sources] .count.alert').innerText(), String(badge.n));
@@ -47,6 +46,7 @@ test('one sidebar item and three tabs, each with a line on what it\'s for; Add M
   const ready = s.sources.filter((v) => v.section === 'todo' && v.group !== 'setup' && v.id !== 'identity' && !inQueue(v) && !v.optional);
   assert.ok(ready.length > 0);
   const sections = p.locator('[data-testid=add-more] :is([data-group="On this Mac"], [data-group="Your iPhone"], [data-group="Your accounts"]) [data-testid^=row-]');
+  await sections.first().waitFor(); // the tab's first showing
   assert.deepEqual((await sections.evaluateAll((rs) => rs.map((r) => r.getAttribute('data-testid')!.slice(4)))).sort(), ready.map((v) => v.id).sort());
   // Nothing in your queue here: that's its own tab.
   assert.equal(await p.locator('[data-testid=add-more] [data-testid=q-track]').count(), 0);
@@ -138,7 +138,11 @@ test('Collected: how much, what you\'ve earned, and a card for each source that 
   assert.ok(have.length > 1);
   const hero = p.locator('[data-testid=collected-hero]');
   await hero.waitFor();
-  assert.match(await hero.innerText(), new RegExp(`Sources\\s+${have.length}\\b`));
+  // The bar over them: how many are home, and how far to the next of 50, 100 and 200.
+  assert.equal(await p.locator('[data-testid=source-count]').innerText(), String(have.length));
+  const stops = p.locator('[data-testid=source-stops]');
+  assert.match(await stops.innerText(), new RegExp(`${50 - have.length} to go until 50`));
+  assert.deepEqual(await stops.locator('.stop').evaluateAll((e) => e.map((x) => [x.textContent, (x as HTMLElement).dataset.in])), [['50', 'no'], ['100', 'no'], ['200', 'no']]);
   // The stats come in (one pass over the library).
   await p.waitForFunction(() => !/Going back to\s+…/.test((document.querySelector('[data-testid=collected-hero]') as HTMLElement).innerText), null, { timeout: 60_000 });
   // A card for each source, the most first, each with one of its records, and under it the name and how much there is:
@@ -185,17 +189,20 @@ test('Collected: how much, what you\'ve earned, and a card for each source that 
   const [gone, fade] = await left(60);
   if (gone > 20) assert.ok(parseFloat(fade) > 0, `cut off, it fades: ${gone} ${fade}`);
   await left(0);
-  // Achievements, under your sources: Sources at its tier (Bronze from 1, Silver from 5) and how far to the next; the
-  // one-offs below. A medal goes nowhere; a one-off not yet earned goes to what would earn it.
+  // Achievements, under your sources: Sources at its tier (Bronze from 1, Silver from 10) and how far to the next; the
+  // one-offs below. A medal opens its card, over the page; a one-off not yet earned goes to what would earn it.
   const y = (sel: string) => p.locator(sel).evaluate((e) => e.getBoundingClientRect().top);
   assert.ok(await y('[data-testid=src-cards]') < await y('[data-testid=badges]'), 'your sources first');
   assert.equal(await p.locator('[data-testid=collected] > :last-child').getAttribute('data-testid'), 'achievements', 'achievements last');
   const sources = p.locator('[data-testid=badge-sources]');
-  assert.equal(await sources.getAttribute('data-tier'), have.length >= 5 ? 'Silver' : 'Bronze');
-  assert.match(await sources.innerText(), new RegExp(`${have.length} sources[\\s\\S]*${have.length >= 5 ? 'Gold at 10' : 'Silver at 5'} sources`));
+  assert.equal(await sources.getAttribute('data-tier'), have.length >= 10 ? 'Silver' : 'Bronze');
+  assert.match(await sources.innerText(), new RegExp(`${have.length} sources[\\s\\S]*${have.length >= 10 ? 'Gold at 25' : 'Silver at 10'} sources`));
   assert.ok(await p.locator('[data-testid=one-offs] [data-testid=badge-mac]').count(), 'Every Mac Source, a one-off');
-  for (const id of ['sources', 'records', 'years']) await p.locator(`[data-testid=badge-${id}]`).click();
-  await p.waitForTimeout(400);
+  await sources.click();
+  await p.locator('[data-testid=award-sheet] [data-testid=award][data-award^="sources:"]').waitFor();
+  await p.locator('[data-action=award-done]').click();
+  await p.locator('[data-testid=award-sheet]').waitFor({ state: 'detached' });
+  assert.equal(await p.locator('[data-testid=badges] .badge.locked').evaluateAll((els) => els.filter((e) => e.tagName === 'BUTTON').length), 0, 'one not earned yet isn\'t a button');
   assert.ok(await selected('done'), 'a medal doesn\'t take you to some source');
   assert.equal(await p.locator('[data-testid=detail]').count(), 0);
   // Any account would earn From Your Accounts: it goes to the tab they're in, not to the first of them.

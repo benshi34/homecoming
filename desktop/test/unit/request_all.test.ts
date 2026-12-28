@@ -41,10 +41,17 @@ const strava: ServiceEntry = { id: 'svc_strava', slug: 'strava', name: 'Strava',
 const KEEP = ['instagram', 'spotify', 'reddit', 'svc_strava'];
 const story = (fn?: (s: ReturnType<typeof state>) => void) => state((s) => {
   s.services = [strava];
-  for (const src of Object.values(BY_ID)) if (src.group === 'web' && !KEEP.includes(src.id)) (s.sources[src.id] ??= {}).skipped = 'I don\'t use it';
+  // (one put away and the rest not picked: neither is asked for)
+  for (const src of Object.values(BY_ID)) if (src.group === 'web' && !KEEP.includes(src.id)) Object.assign((s.sources[src.id] ??= {}), src.id === 'facebook' ? { skipped: 'I don\'t use Facebook' } : { unpicked: true });
   fn?.(s);
 });
 const signIns = check({ instagram: { chrome: [{ profile: 'Default' }], safari: false }, spotify: { chrome: [], safari: true }, reddit: { chrome: [], safari: true } });
+
+test('set up with just this Mac: only what you\'ve added since is asked for', () => {
+  const st = state((s) => { s.onboarding = { done: true }; s.sources.discord = { queuedAt: hoursAgo(0) }; });
+  const plan = requestPlan(views({ state: st }));
+  assert.deepEqual([...plan.claude, ...plan.signIn, ...plan.yourself, ...plan.email].map((v) => v.id), ['discord']);
+});
 
 test('the plan: Claude asks for what Chrome is signed in to, you sign in to the rest first; Reddit is yours; a service you added gets an email', () => {
   const vs = views({ state: story(), signIns });

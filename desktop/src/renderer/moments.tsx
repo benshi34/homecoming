@@ -3,7 +3,7 @@
 // Fitness ring closes; none of it moves with Reduce Motion (styles.css), and nothing marks a source on launch.
 
 import { useEffect, useRef, useState } from 'react';
-import { count } from '../shared/format.ts';
+import { count, years } from '../shared/format.ts';
 import type { SourceView } from '../shared/types.ts';
 import { Num } from './explore.tsx';
 import { SourceIcon } from './icons.tsx';
@@ -13,23 +13,27 @@ const BANNER_MS = 5200, POP_MS = 2600;
 // Mac sources finish in a burst on the first read: their rows pop, but only what you asked for gets a banner.
 const BANNERED = new Set(['web', 'guided', 'iphone']);
 
-// Sources that came home since the window opened (moved to done with records, or done again with more of them), and
+// Sources that came home since the window opened (moved to done with records it didn't have, or done again with more of
+// them: not one only read again, as every export is by a new version of the app), and
 // on opening, those that came home while it was closed. Counted from the first snapshot with the library read
 // (`loaded`): before it, everything looks empty.
 export function useArrivals(sources: SourceView[], loaded = true): { banners: Arrival[]; popped: Set<string>; dismiss: (key: string) => void } {
   const prev = useRef<Map<string, { section: string; records: number }> | null>(null);
+  const had = useRef(new Map<string, number>()); // its records when it was last home, or when the window opened
   const [banners, setBanners] = useState<Arrival[]>([]);
   const [popped, setPopped] = useState<Set<string>>(new Set());
   useEffect(() => {
     if (!loaded) return;
     const before = prev.current;
     prev.current = new Map(sources.map((v) => [v.id, { section: v.section, records: v.records }]));
+    const known = new Map(had.current);
+    for (const v of sources) if (!before || v.section === 'done' || !(v.records > 0)) had.current.set(v.id, v.records);
     // The window's first look: only what came home while it was closed (main.ts marks it), never everything already here.
     const came = sources.filter((v) => {
       if (v.group === 'setup' || v.section !== 'done' || !(v.records > 0)) return false;
       if (!before) return !!v.arrived;
       const b = before.get(v.id);
-      return !!b && (b.section !== 'done' || v.records > b.records);
+      return !!b && (b.section !== 'done' || v.records > b.records) && v.records > (known.get(v.id) ?? 0);
     });
     if (!came.length) return;
     const now = Date.now();
@@ -42,10 +46,6 @@ export function useArrivals(sources: SourceView[], loaded = true): { banners: Ar
   return { banners, popped, dismiss: (key) => setBanners((bs) => bs.filter((b) => b.key !== key)) };
 }
 
-const years = (a?: string | null, b?: string | null) => {
-  const x = a?.slice(0, 4), y = b?.slice(0, 4);
-  return !x ? '' : !y || x === y ? x : `${x} to ${y}`;
-};
 
 export function ArrivalBanners({ banners, onOpen, onDismiss }: { banners: Arrival[]; onOpen: (id: string) => void; onDismiss: (key: string) => void }) {
   if (!banners.length) return null;

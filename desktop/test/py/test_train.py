@@ -7,6 +7,7 @@ the tests then look at what came of them. A run is cut off by a kill (SIGKILL) a
 import collections
 import concurrent.futures
 import contextlib
+import datetime as dt
 import json
 import os
 import re
@@ -34,6 +35,9 @@ SETTINGS = {"from": None, "leaveOut": [], "size": "standard", "speed": "paid", "
 TARGETS = {"decisions": 14, "moments": 60, "chats": 6, "practice": 12, "check": 4}
 
 
+HALF = b"half a fi"  # what a file cut off in the middle can be left as
+
+
 # ---------------------------------------------------------------- a run
 
 class Run:
@@ -47,12 +51,16 @@ class Run:
                     "UMP_FAKE_TINKER": str(FAKE), "UMP_FAKE_TINKER_DIR": str(self.tinker)}
         self.starts = []  # for each process: what it asked, the lines it printed, how it ended
 
-    def start(self, kill=None, program=(str(SCRIPT),)):
-        """One process, to its end, or to where kill(event, asked) says so. Answers go back in no particular order."""
+    def start(self, kill=None, program=(str(SCRIPT),), stop=None, gone=False, most=None):
+        """One process, to its end, or to where kill(event, asked) says so. Answers go back in no particular order. stop: where
+        it's told to stop, as the app does; gone: and the app goes right then. most: the dollars agreed to."""
         asked, events, lock = [], [], threading.Lock()
-        with subprocess.Popen([sys.executable, "-u", *program, "run", "--dir", str(self.dir)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env) as p:
+        with subprocess.Popen([sys.executable, "-u", *program, "run", "--dir", str(self.dir), *(["--most", str(most)] if most is not None else [])], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env) as p:
             p.stdin.write(json.dumps(self.job) + "\n")
             p.stdin.flush()
+            if isinstance(kill, tuple):
+                threading.Thread(target=self.watch, args=(p, *kill), daemon=True).start()
+                kill = None
 
             def give(e):
                 a = self.answer(e["step"], e["system"], e["user"])
@@ -66,6 +74,15 @@ class Run:
                     events.append(e)
                     if e["type"] == "ask":
                         asked.append((e["step"], e["system"], e["user"]))
+                    if stop and stop(e, asked):
+                        with lock:
+                            p.stdin.write('{"stop": true}\n')
+                            p.stdin.flush()
+                            if gone:
+                                p.stdin.close()
+                                p.stdout.close()
+                                break
+                        stop = None
                     if kill and kill(e, asked):
                         p.send_signal(signal.SIGKILL)
                         break
@@ -77,6 +94,15 @@ class Run:
                 p.stdin.close()
         self.starts.append(dict(asked=asked, events=events, code=code, err=err, last=events[-1] if events else None))
         return self
+
+    def watch(self, p, *files):
+        """Kills it once one of these files is being written, or has been."""
+        while p.poll() is None:
+            for f in files:
+                with contextlib.suppress(FileNotFoundError):
+                    if (self.dir / f).stat().st_size > len(HALF):
+                        return p.send_signal(signal.SIGKILL)
+            time.sleep(0.0005)
 
     def rows(self, name):
         try:
@@ -113,6 +139,11 @@ def noted(words):
     return lambda e, _: e["type"] == "steps" and words in e["steps"][0].get("note", "")
 
 
+def making(*files):
+    """Kills once one of these files is being made: nothing it prints says it's at that."""
+    return files
+
+
 def trained(k):
     return lambda e, _: e["type"] == "train" and e["k"] == k
 
@@ -124,8 +155,8 @@ def killed(root, corpus):
     r.journaled = []
     r.dir.mkdir()
     for f in ("library.db.tmp", "known_new.db", "known_train.db.tmp", "candidates.jsonl"):  # as a kill in the middle of writing one leaves it
-        (r.dir / f).write_bytes(b"half a fi")
-    for kill in (noted("Copying"), noted("Making it quick"), noted("Reading"), noted("Setting some weeks"), nth("pick", 3), nth("pick", 7), nth("write", 5), nth("write", 40), nth("practice", 9), nth("practice", 31), trained(3), trained(8), trained(13), nth("check", 11)):
+        (r.dir / f).write_bytes(HALF)
+    for kill in (noted("Copying"), making("known_new.db", "known.db"), noted("Reading"), making("known_train.db.tmp", "known_train.db"), nth("pick", 3), nth("pick", 7), nth("write", 5), nth("write", 40), nth("practice", 9), nth("practice", 31), trained(3), trained(8), trained(13), nth("check", 11)):
         r.start(kill)
         assert r.starts[-1]["code"] == -signal.SIGKILL, (r.starts[-1]["last"], r.starts[-1]["err"])
         if (r.dir / "answers.jsonl").exists() and len(r.starts) % 2:  # and a line cut short, as a crash of the whole Mac can leave one
@@ -175,6 +206,10 @@ def flaky(root, corpus):
     r.start()  # a server error, a busy one, then no balance
     trouble(load_state_with_optimizer=[401])
     r.start()  # the key is refused
+    trouble(load_state_with_optimizer=[400])
+    r.start()  # it can't open the saved place, and doesn't say why
+    trouble(load_state_with_optimizer=[403])
+    r.start()  # it's another account's
     trouble(forward_backward=[0] * 3 + [500] * 9)
     r.start()  # and Tinker is down for longer than it waits
     trouble(save_state=[500], ttl=[500], delete=[500, 0, 500])
@@ -198,7 +233,37 @@ def refused(root, corpus):
     return r.start()
 
 
-RUNS = dict(whole=lambda root, corpus: Run(root, corpus, "job").start(), killed=killed, limited=limited, flaky=flaky, expired=expired, refused=refused,
+def stopped(root, corpus):
+    """Told to stop in the middle of a training step: paused, then with the app gone at once, then between two steps' files."""
+    r = Run(root, corpus, "job")
+    (r.tinker / "seconds").write_text("0.05")
+    r.start(stop=nth("write", 5))
+    r.start(stop=trained(3))
+    r.start(stop=trained(7), gone=True)
+    return r.start()
+
+
+def lost(root, corpus):
+    """The trained model is gone from Tinker at the check, with fewer moments than would stop it by themselves."""
+    r = Run(root, corpus, "job", targets=dict(decisions=6, practice=4, check=2))
+    (r.tinker / "trouble.json").write_text(json.dumps(dict(sample=[404] * 99)))
+    return r.start().start()
+
+
+def dear(root, corpus):
+    """It comes to more at Tinker than was agreed to: when it's to begin, and when its saved place is gone and it's to start over."""
+    r = Run(root, corpus, "job")
+    (r.tinker / "seconds").write_text("0.03")
+    r.start(most=0.01)
+    price = r.starts[0]["last"].get("price", 0)
+    r.start(trained(7), most=price)
+    for f in r.tinker.glob("tinker_*_weights_*"):
+        f.unlink()
+    r.start(most=price)
+    return r.start(most=r.starts[2]["last"].get("price", 0))
+
+
+RUNS = dict(stopped=stopped, lost=lost, dear=dear, whole=lambda root, corpus: Run(root, corpus, "job").start(), killed=killed, limited=limited, flaky=flaky, expired=expired, refused=refused,
             left_out=lambda root, corpus: Run(root, corpus, "job", settings={"leaveOut": [ids(corpus)[GONE]], "speed": "free", "from": 2025}).start(),
             small=lambda root, corpus: Run(root, library(root / "corpus", days=330), "job", targets=dict(decisions=400, moments=900, chats=20, practice=300, check=3)).start())
 
@@ -289,12 +354,13 @@ class Train(unittest.TestCase):
                         self.assertGreaterEqual(share + 1e-9, last.get(x["id"], 0), (name, x))
                         self.assertLessEqual(share, 1)
                         last[x["id"]] = share
-                if s["last"]["type"] == "done":
+                if (s["last"] or {}).get("type") == "done":  # one killed says nothing last
                     self.assertEqual(last, dict.fromkeys(STEPS, 1))
         s = ran("whole").starts[0]
-        curve = [e for e in s["events"] if e["type"] == "train"]
-        self.assertEqual([e["k"] for e in curve], list(range(1, curve[-1]["of"] + 1)))
-        self.assertGreater(curve[0]["loss"], curve[-1]["loss"])
+        told, steps = [e for e in s["events"] if e["type"] == "train"], [x for x in ran("whole").rows("train_log.jsonl") if "loss" in x]
+        self.assertEqual([e["k"] for e in told], list(range(1, steps[-1]["of"] + 1)))
+        self.assertEqual([e["cost"] for e in told], sorted(e["cost"] for e in told))
+        self.assertGreater(steps[0]["loss"], steps[-1]["loss"])
 
     def test_codex_is_asked_several_at_once_and_only_what_it_should_be(self):
         s = ran("whole").starts[0]
@@ -316,7 +382,7 @@ class Train(unittest.TestCase):
         compare = json.loads((r.dir / "compare.json").read_text())
         self.assertEqual(len(compare), TARGETS["check"])
         for c in compare:
-            self.assertIn(c["better"], ("yours", "codex", "same"))
+            self.assertEqual(set(c), {"id", "at", "chat", "real", "yours", "codex"})
             self.assertTrue(c["chat"] and all(x["who"] in ("me", "them") for x in c["chat"]))
         self.assertNotRegex(json.dumps(compare), "|".join(w for p in PEOPLE for w in p.split()))
 
@@ -369,21 +435,61 @@ class Train(unittest.TestCase):
 
     def test_trouble_is_waited_out_or_pauses_it(self):
         whole, r = ran("whole"), ran("flaky")
-        self.assertEqual([(s["last"]["type"], s["last"].get("why")) for s in r.starts], [("pause", "tinker-balance"), ("pause", "tinker-key"), ("pause", "network"), ("done", None)])
+        self.assertEqual([(s["last"]["type"], s["last"].get("why")) for s in r.starts],
+                         [("pause", "tinker-balance"), ("pause", "tinker-key"), ("pause", "other"), ("pause", "tinker-key"), ("pause", "network"), ("done", None)])
+        self.assertGreater([e["k"] for e in r.starts[4]["events"] if e["type"] == "train"][0], 5)  # not over from the start, which would be paid for again
         self.assertEqual((whole.dir / "train.jsonl").read_bytes(), (r.dir / "train.jsonl").read_bytes())
         self.assertEqual(whole.fingerprint(), r.fingerprint())
+
+    def test_told_to_stop_it_saves_its_place_first(self):
+        r = ran("stopped")
+        self.done(r)
+        self.assertEqual([(s["code"], s["last"]["type"], s["last"].get("why")) for s in r.starts[:2]], [(0, "pause", "you")] * 2)
+        self.assertEqual(r.starts[2]["code"], 0, r.starts[2]["err"])
+        self.assertTrue(any(e["steps"][4].get("note") == "Saving its place" for e in r.starts[1]["events"] if e["type"] == "steps"))
+        steps = [x["k"] for x in r.rows("train_log.jsonl") if "loss" in x]
+        self.assertEqual(steps, list(range(1, len(steps) + 1)))  # no step is paid for twice
+        self.assertEqual(len(r.calls("forward_backward")), len(steps))
+        self.assertEqual(ran("whole").fingerprint(), r.fingerprint())
+
+    def test_a_model_gone_from_tinker_ends_the_check(self):
+        r = ran("lost")
+        for s in r.starts:
+            self.assertEqual((s["code"], s["last"]["type"], s["last"]["text"]), (1, "error", "The model it trained isn't at Tinker any more. Delete this training and start again."))
+        self.assertFalse((r.dir / "result.json").exists())
+
+    def test_it_asks_before_training_for_more_than_was_agreed(self):
+        r = ran("dear")
+        self.done(r)
+        first, _, again, _ = r.starts
+        self.assertEqual([(s["last"]["type"], s["last"].get("why")) for s in (first, again)], [("pause", "price")] * 2)
+        self.assertFalse([e for e in first["events"] if e["type"] == "train"])  # nothing was paid for yet
+        whole = [x for x in ran("whole").rows("train_log.jsonl") if "loss" in x][-1]["cost"]
+        self.assertAlmostEqual(first["last"]["price"], whole, delta=0.011)
+        self.assertGreater(again["last"]["price"], first["last"]["price"])  # with what was spent before its place was lost
+        self.assertLessEqual([x for x in r.rows("train_log.jsonl") if "loss" in x][-1]["cost"], again["last"]["price"])
+
+    def test_what_the_check_spends_is_counted_as_it_goes(self):
+        r = ran("killed")  # in the check too, with replies made that weren't graded yet
+        sampled = [x["sampled"] for x in r.rows("train_log.jsonl") if "sampled" in x]
+        self.assertTrue(all(x > 0 for x in sampled))
+        self.assertLessEqual(len(r.calls("sample")) - len(sampled), 4)  # but what was in the air at the kill
+        self.assertGreaterEqual(len(sampled), len(ran("whole").calls("sample")))
+        trained_ = [x for x in r.rows("train_log.jsonl") if "loss" in x][-1]["cost"]
+        self.assertEqual(json.loads((r.dir / "result.json").read_text())["cost"], round(trained_ + sum(sampled), 2))
 
     def test_what_tinker_wont_do_ends_it(self):
         r = ran("refused")  # and doesn't train again and again, which is paid for each time
         s = r.starts[0]
-        self.assertEqual((s["code"], s["last"]), (1, {"type": "error", "text": "Tinker refused the training."}))
+        self.assertEqual((s["code"], s["last"]["type"], s["last"]["text"]), (1, "error", "Tinker refused the training."))
+        self.assertTrue(s["last"]["raw"].startswith("train: "), s["last"])  # Tinker's own words, for errors.log
         self.assertLessEqual(len(r.calls("save_weights_for_sampler")), 4)
 
     def test_an_expired_state_starts_the_training_over(self):
         r = ran("expired")
         self.done(r)
         self.assertEqual([e["k"] for e in r.starts[1]["events"] if e["type"] == "train"][0], 1)
-        self.assertTrue(any("starting over" in e["steps"][4].get("note", "") for e in r.starts[1]["events"] if e["type"] == "steps"))
+        self.assertTrue(any("Starting over" in e["steps"][4].get("note", "") for e in r.starts[1]["events"] if e["type"] == "steps"))
         self.assertEqual({a[0] for a in r.starts[1]["asked"]}, {"check"})
         self.assertEqual(ran("whole").fingerprint(), r.fingerprint())
 
@@ -400,6 +506,10 @@ class Train(unittest.TestCase):
             self.assertIsNone(GONE_WORDS.search(text), f)
         self.assertTrue(any(GONE_WORDS.search(re.sub(r"(?m)^SQL: .*$", "", u)) for _, _, u in ran("whole").starts[0]["asked"]))  # as he would be
         self.assertTrue(any("lantern show" in u.lower() for _, _, u in r.starts[0]["asked"]))  # what isn't his is still found
+        group = re.compile("who has the tickets|snacks this time|lantern crew", re.I)  # nor what others wrote in the group he's in
+        used = lambda r: [system + user for _, system, user in r.starts[0]["asked"]] + [(r.dir / "train.jsonl").read_text()]
+        self.assertFalse(any(map(group.search, used(r))))
+        self.assertTrue(any(map(group.search, used(ran("whole")))))
         self.assertEqual({c["model"] for c in r.calls("create")}, {"thinkingmachines/Inkling-2-Mini:peft:65536:free"})
         self.assertEqual(r.starts[0]["last"]["model"]["cost"], 0)
 
@@ -423,6 +533,20 @@ class Train(unittest.TestCase):
                 for x in r.rows("train.jsonl"):
                     self.assertNotIn(f"\n[{day} ", x["messages"][0]["content"])
 
+    def test_what_you_also_say_at_other_times_gives_nothing_away(self):
+        """A held-out reply that's a stock phrase of yours isn't one: an example with it in stays."""
+        with closing(sqlite3.connect(f"file:{CORPUS / 'corpus.db'}?mode=ro", uri=True)) as con:
+            day, once = con.execute("select substr(ts, 1, 10), text from records where text like '%number %' order by ts limit 1 offset 40").fetchone()
+            self.assertGreater(con.execute("select count(*) from records where text = 'pretty sure about it' and substr(ts, 1, 10) != ?", (day,)).fetchone()[0], 5)
+        p = subprocess.run([sys.executable, "-c", SAID, str(DESKTOP / "py"), str(CORPUS / "corpus.db"), day, once, "pretty sure about it"], capture_output=True, text=True, env={**os.environ, "UMP_REPO": str(REPO)}, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+        self.assertEqual(json.loads(p.stdout), [once])
+
+    def test_practice_counts_as_it_goes(self):
+        """A conversation takes minutes: its replies are counted before it's over."""
+        told = [x["done"] for e in ran("killed").starts[-1]["events"] + ran("whole").starts[0]["events"] if e["type"] == "steps" for x in e["steps"] if x["id"] == "practice" and x["status"] == "running"]
+        self.assertTrue(any(0 < n < TARGETS["practice"] for n in told), told)
+
     def test_no_message_in_what_it_logs(self):
         for name in RUNS:
             said = ran(name).said()
@@ -445,6 +569,16 @@ class Train(unittest.TestCase):
         self.assertGreaterEqual(min(c["day"] for c in r.rows("candidates.jsonl")), "2025-01-01")
         self.assertGreaterEqual(min(c["clock"] for c in json.loads((r.dir / "plan.json").read_text())["practice"]["chats"]), "2025")
         self.assertLess(min(c["day"] for c in ran("whole").rows("candidates.jsonl")), "2024-03-01")
+        # And nothing from before it is read for the ones after: not in the chat, your real messages, or what a lookup finds.
+        with closing(sqlite3.connect(CORPUS / "corpus.db")) as con:
+            before = {n[1] for (x,) in con.execute("select text from records where is_me = '1' and ts < '2025-01-01'") if (n := re.search(r"number (\d+)", x))}
+        self.assertGreater(len(before), 200)
+        old = lambda text: before & set(re.findall(r"number (\d+)", text)) or re.findall(r"\n\[2024-|\bts=2024-", text)
+        for step, system, user in r.starts[0]["asked"]:
+            self.assertFalse(old(system + user), step)
+        for f in ("train.jsonl", "val.jsonl", "practice.jsonl", "check.jsonl", "compare.json"):
+            self.assertFalse(old((r.dir / f).read_text().replace("\\n", "\n")), f)
+        self.assertTrue(any(old(system + user) for _, system, user in ran("whole").starts[0]["asked"]))
 
     def test_a_finished_run_says_so_again(self):
         r = ran("expired")
@@ -487,6 +621,16 @@ class Train(unittest.TestCase):
         self.assertEqual(sum(y["replies"] for y in survey["years"]), sum(p["yours"] for p in survey["people"]))  # every one is a reply of its own here
         self.assertEqual([p["messages"] for p in survey["people"]], sorted((p["messages"] for p in survey["people"]), reverse=True))
 
+    def test_a_quick_back_and_forth_is_as_many_replies(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "normalized").mkdir()
+            at = lambda i: (dt.datetime(2025, 3, 1, tzinfo=dt.timezone.utc) + dt.timedelta(seconds=30 * i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            rows = [dict(id=f"m{i}", source="imessage", kind="message", ts=at(i), author="me" if i % 3 else PEOPLE[0], is_me=bool(i % 3), thread="t", thread_name=PEOPLE[0], text="sounds good to me") for i in range(60)]
+            (Path(d) / "normalized" / "imessage.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+            subprocess.run([sys.executable, str(REPO / "connectors" / "build_index.py")], check=True, env={**os.environ, "CORPUS_DIR": d}, capture_output=True)
+            survey = self.command("survey", stdin='{"name": "Sam", "zone": "UTC"}', CORPUS_DIR=d)
+        self.assertEqual((survey["years"], survey["people"][0]["yours"]), ([{"year": 2025, "replies": 20}], 40))  # two of yours together are one, up to theirs
+
     def command(self, *args, stdin="", **env):
         r = ran("whole")
         p = subprocess.run([sys.executable, str(SCRIPT), *args], input=stdin, capture_output=True, text=True, env={**r.env, **env})
@@ -498,12 +642,13 @@ class Train(unittest.TestCase):
             here = dict(UMP_FAKE_TINKER_DIR=d)
             self.assertEqual(self.command("check-key", **here), {"ok": True})
             self.assertEqual(self.command("check-key", TINKER_API_KEY="nope", **here), {"ok": False, "text": "Tinker didn't accept this key. Copy it again from Tinker's page."})
-            (Path(d) / "trouble.json").write_text(json.dumps({"capabilities": [402], "delete": [0, 500]}))
+            (Path(d) / "trouble.json").write_text(json.dumps({"capabilities": [402], "delete": [0, 500, 0, 403]}))
             self.assertIn("no balance", self.command("check-key", **here)["text"])
-            for i in (1, 2):
+            for i in (1, 2, 4):
                 (Path(d) / f"tinker_run_sampler_weights_{i}").write_text("{}")
-            paths = [f"tinker://run/sampler_weights/{i}" for i in (1, 2, 3)]
-            self.assertEqual(self.command("delete", stdin=json.dumps({"paths": paths}), **here), {"deleted": 2, "failed": 1})  # one refused; one was gone already
+            paths = [f"tinker://run/sampler_weights/{i}" for i in (1, 2, 3, 4)]
+            self.assertEqual(self.command("delete", stdin=json.dumps({"paths": paths}), **here), {"deleted": 2, "failed": 2, "refused": 1})  # one failed; one was gone already; one isn't this key's to delete
+            self.assertTrue((Path(d) / "tinker_run_sampler_weights_4").exists())
             self.assertFalse((Path(d) / "tinker_run_sampler_weights_1").exists())
 
 
@@ -538,9 +683,40 @@ with Server() as t:
     os.environ["TINKER_BASE_URL"] = t.url
     told = []
     out = train_tune.Tune("job", {r["id"]: (r["messages"], r["train_from"]) for r in rows}, dict(rank=8, rate=1e-3, passes=1, speed="paid"), Lines(Path(sys.argv[2]).parent / "log"), lambda *a: told.append(a), lambda _: None).go()
+    lost = [r["loss"] for r in Lines(Path(sys.argv[2]).parent / "log").read() if "loss" in r]
     asked = [p.removeprefix("/api/v1/") for _, p, _ in t.asked]
 loss = {r["id"]: [form.tokenizer.decode(ids[a:b]) for ids, w in [form.tokens(r["messages"], r["train_from"])] for a, b in inkling.spans_of(w)] for r in rows}
-print(json.dumps(dict(out=out, told=told, asked=asked, loss=loss)))
+print(json.dumps(dict(out=out, told=told, lost=lost, asked=asked, loss=loss)))
+"""
+
+
+SAID = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import train
+r = train.Run.__new__(train.Run)
+r.library, r.near = sys.argv[2], {sys.argv[3]}
+print(json.dumps(sorted(r.said_only_then(sys.argv[4:]))))
+"""
+
+
+# A training of one step on the stand-in, and how long each thing asked of Tinker was given.
+GIVEN = """
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import train_tune
+from train_run import Lines
+given, notes = {}, []
+def settled(do, seconds=train_tune.LONGEST):
+    given[sys._getframe(1).f_code.co_name] = seconds
+    return do()
+train_tune.settled = settled
+said = [dict(role="system", content="You are Ada."), dict(role="user", content="Tea?"), dict(role="assistant", content="yes")]
+for speed in ("free", "paid"):
+    train_tune.Tune(speed, {"a": (said, 2)}, dict(rank=8, rate=1e-3, passes=1, speed=speed), Lines(Path(sys.argv[2]) / speed), lambda *a: None, notes.append).go()
+    given[speed] = given.pop("_step")
+print(json.dumps([given["free"], given["paid"], notes]))
 """
 
 
@@ -548,6 +724,51 @@ def packages():
     """Whether Tinker's package and Inkling's text format are here (npm run training-packages)."""
     look = "import sys; sys.path.insert(0, sys.argv[1]); import inkling; inkling.Format(); inkling.sdk()"
     return subprocess.run([sys.executable, "-c", look, str(DESKTOP / "py")], capture_output=True).returncode == 0
+
+
+class InLine(unittest.TestCase):
+    def test_a_step_on_the_free_model_waits_its_turn_for_hours(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = {**os.environ, "TINKER_API_KEY": "tml-made-up", "UMP_FAKE_TINKER": str(DESKTOP / "test/fixtures/fake_tinker.py"), "UMP_FAKE_TINKER_DIR": str(Path(d) / "tinker")}
+            p = subprocess.run([sys.executable, "-c", GIVEN, str(DESKTOP / "py"), d], capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+        free, paid, notes = json.loads(p.stdout.strip().split("\n")[-1])
+        self.assertEqual((free, paid), (6 * 3600, 3600))
+        self.assertIn("Waiting its turn at Tinker", notes)
+        self.assertIn("Waiting for Tinker", notes)
+
+
+ON = """
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import train_tune
+from train_run import Lines
+said = [dict(role="system", content="You are Ada."), dict(role="user", content="Tea?"), dict(role="assistant", content="yes")]
+lines = Lines(Path(sys.argv[2]) / "log")
+tune = lambda speed: train_tune.Tune("ada", {"a": (said, 2)}, dict(rank=8, rate=1e-3, passes=1, speed=speed), lines, lambda *a: None, lambda t: None)
+free = tune("free")
+free._write(on=free.model)
+free._write(k=1, of=2, loss=1.0, tokens=5000000, cost=0)
+free._write(state="tinker://free/state", k=1)
+again, paid = tune("free"), tune("paid")
+seen = [again.k, len(again.states)]
+paid.go()
+rows = lines.read()
+after = rows[[i for i, r in enumerate(rows) if r.get("on") == paid.model][0]:]
+print(json.dumps([seen, [r["k"] for r in after if "loss" in r], paid.cost, tune("paid").k, len({r["on"] for r in rows if "on" in r})]))
+"""
+
+
+class FreeThenPaid(unittest.TestCase):
+    def test_the_paid_model_starts_from_the_examples_and_isnt_charged_for_the_free_ones_steps(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = {**os.environ, "TINKER_API_KEY": "tml-made-up", "UMP_FAKE_TINKER": str(DESKTOP / "test/fixtures/fake_tinker.py"), "UMP_FAKE_TINKER_DIR": str(Path(d) / "tinker")}
+            p = subprocess.run([sys.executable, "-c", ON, str(DESKTOP / "py"), d], capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+        seen, steps, cost, k, models = json.loads(p.stdout.strip().split("\n")[-1])
+        self.assertEqual((seen, steps, k, models), ([1, 1], [1], 1, 2))
+        self.assertLess(cost, 0.01, "5 million of the free one's tokens aren't in it")
 
 
 class OnTinkersPackage(unittest.TestCase):
@@ -570,7 +791,7 @@ class OnTinkersPackage(unittest.TestCase):
         path, steps, cost = got["out"]
         self.assertEqual((path, steps), ("tinker://run-1/sampler_weights/job", len(got["told"])))
         self.assertGreater(steps, 5)
-        self.assertTrue(all(0 < loss <= 2.001 for _, _, loss, _ in got["told"]), got["told"])
+        self.assertTrue(all(0 < loss <= 2.001 for loss in got["lost"]), got["lost"])
         self.assertGreater(cost, 0)
         self.assertEqual([got["asked"].count(x) for x in ("forward_backward", "optim_step", "save_weights_for_sampler")], [steps, steps, 1])
 

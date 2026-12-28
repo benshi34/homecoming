@@ -191,6 +191,28 @@ class IndexTests(unittest.TestCase):
         self.index(c)
         self.assertEqual(self.library(c)[2][("mail", "<m0@example.test>")], number)
 
+    def test_an_email_whose_mailbox_was_renamed_keeps_its_citation(self):
+        """A mailbox in imports/mail/ was read as `mail` once, and is `mail_mail` now (imports.py mail_source)."""
+        for mac_mail in (False, True):
+            for full in ({}, {"UMP_FULL_INDEX": "1"}):
+                with self.subTest(mac_mail=mac_mail, full=bool(full)):
+                    c = self.corpus(f"renamed-{mac_mail}-{len(full)}")
+                    self.write(c, "visits", [{"id": str(i), "source": "visits", "kind": "visit", "text": "a lighthouse"} for i in range(200)])
+                    self.write(c, "mail", [email(i, "mail") for i in range(3)])
+                    self.index(c)
+                    was = self.library(c)[2]
+                    self.write(c, "mail_mail", [email(i, "mail_mail") for i in range(3)])
+                    if mac_mail:  # and Mail on this Mac, read again, has one of them and one of its own
+                        self.write(c, "mail", [email(i, "mail") for i in (1, 7)])
+                    else:
+                        (c / "normalized/mail.jsonl").unlink()
+                    self.index(c, **full)
+                    now = self.library(c)[2]
+                    for i in range(3):
+                        self.assertEqual(now["mail_mail", f"<m{i}@example.test>"], was["mail", f"<m{i}@example.test>"])
+                    if mac_mail:
+                        self.assertNotIn(now["mail", "<m7@example.test>"], was.values(), "a number of its own")
+
 
 class GooglePhotosTests(unittest.TestCase):
     def setUp(self):

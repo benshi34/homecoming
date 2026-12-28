@@ -27,7 +27,7 @@ import traceback
 
 import ileapp
 import iphone_backup
-from common import NORM, LeftOut
+from common import NORM, LeftOut, library_lock
 
 # Our parsers (module, what it reads from the mirror). Order matters: contacts first, the name resolver reads them.
 PARSERS = [
@@ -43,6 +43,7 @@ PLAIN = {"contacts": "contacts", "imessage": "messages", "calls": "calls", "heal
          "ileapp": "the other apps (iLEAPP)", "whatsapp": "WhatsApp on this Mac", "apple_maps": "Maps on this Mac"}
 
 
+@library_lock()
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--skip-decrypt", action="store_true")

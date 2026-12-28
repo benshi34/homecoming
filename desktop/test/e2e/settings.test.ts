@@ -10,10 +10,11 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { DESKTOP, launch, type Running, type Sandbox, sandbox, sandboxEnv, shot, snap, until } from './harness.ts';
+import { act, DESKTOP, heldPython, launch, type Running, type Sandbox, sandbox, sandboxEnv, shot, snap, until } from './harness.ts';
 
 let sb: Sandbox;
 let run: Running;
+let py: ReturnType<typeof heldPython>;
 
 const HISTORY = `import sqlite3, sys
 con = sqlite3.connect(sys.argv[1])
@@ -93,7 +94,8 @@ before(async () => {
   const mods = path.join(sb.root, 'mods');
   fs.mkdirSync(mods);
   fs.writeFileSync(path.join(mods, 'fake_iphone.py'), FAKE_IPHONE);
-  run = await launch(sandboxEnv(sb, { UMP_NO_AUTORUN: '1', UMP_CLAUDE_CMD: path.join(DESKTOP, 'test/fakes/fake_claude.py'),
+  py = heldPython(sb);
+  run = await launch(sandboxEnv(sb, { UMP_NO_AUTORUN: '1', UMP_PYTHON: py.python, UMP_CLAUDE_CMD: path.join(DESKTOP, 'test/fakes/fake_claude.py'),
     UMP_IPHONE_MODULE: 'fake_iphone', UMP_EXTRA_PYPATH: mods }));
   await run.page.emulateMedia({ reducedMotion: 'reduce' });
   await until(run.page, 'first probe', (x) => !!x.probeTime && x.setup.browsers.length > 0);
@@ -113,7 +115,25 @@ test('Settings is General and AI Settings; General shows who you are and what wa
   assert.deepEqual(s.setup.browsers.map((b) => b.id).sort(), ['arc', 'brave', 'firefox']);
   assert.equal(s.setup.agentBrowser?.id, 'arc', 'the default browser, since Claude works in it');
   assert.equal(s.setup.agent.ok, true);
-  assert.match(await page.locator('[data-testid=setup-browser-brave]').innerText(), /No history on this Mac yet/);
+  assert.match(await page.locator('[data-testid=setup-browser-brave]').innerText(), /Brave history\s+None on this Mac yet/);
+  assert.equal(await page.locator('.group').count(), 5, 'five groups');
+  assert.equal(await page.locator('.group-footer').count(), 0, 'no notes under them');
+  // What You is for: in the (i) beside it, while the pointer's over it or it's focused.
+  const words = page.locator('[data-testid=hint] [role=tooltip]');
+  const shown = () => words.evaluate((e) => getComputedStyle(e).opacity);
+  assert.equal(await shown(), '0');
+  await page.locator('[data-testid=hint]').hover();
+  await words.evaluate((e) => Promise.all(e.getAnimations().map((x) => x.finished)));
+  assert.deepEqual([await shown(), await words.innerText()], ['1', 'So Homecoming knows which messages, emails and posts are yours.']);
+  await shot(p, 'general-hint');
+  await page.locator('h2').hover();
+  await words.evaluate((e) => Promise.all(e.getAnimations().map((x) => x.finished)));
+  assert.equal(await shown(), '0');
+  await page.locator('[data-testid=hint] button').focus();
+  await words.evaluate((e) => Promise.all(e.getAnimations().map((x) => x.finished)));
+  assert.equal(await shown(), '1');
+  await p.keyboard.press('Escape');
+  assert.equal((await page.locator('[data-testid=setup-browser-arc]').innerText()).trim(), 'Arc history', 'its switch says the rest');
   assert.match(await page.locator('[data-testid=setup-identity]').innerText(), /Ada Lovelace[\s\S]*1 email address/);
   for (const ai of ['setup-agent-browser-pick', 'setup-inboxes']) assert.equal(await page.locator(`[data-testid=${ai}]`).count(), 0, `${ai}: not here`);
   await shot(p, 'general-you');
@@ -132,6 +152,7 @@ test('a browser\'s history off, then on again: read without it, then with it', a
   const page = p.locator('[data-testid=general]');
   await page.locator('[data-testid=toggle-history-arc]').click();
   await until(p, 'arc off', (x) => JSON.stringify(x.settings.historyOff) === '["arc"]' && x.setup.browsers.find((b) => b.id === 'arc')?.read === false);
+  await page.locator('[data-testid=setup-browser-arc]', { hasText: 'What was already read stays in your library' }).waitFor();
   await until(p, 'read without arc', () => fs.existsSync(path.join(sb.corpus, 'manifest.json')) && JSON.stringify(manifest().browser_history?.notes?.not_read) === '["arc"]');
   assert.ok(history().some((id) => id.startsWith('firefox:')), 'Firefox read');
   assert.ok(!history().some((id) => id.startsWith('arc:')), 'Arc not read');
@@ -141,20 +162,40 @@ test('a browser\'s history off, then on again: read without it, then with it', a
   assert.equal(manifest().browser_history.notes?.not_read, undefined);
 });
 
+test('a browser\'s history off while it\'s being read: that read stops, and starts over without it', async () => {
+  const p = run.page;
+  await until(p, 'nothing being read', (x) => !x.jobs.length);
+  assert.equal(manifest().browser_history.notes?.not_read, undefined);
+  py.hold('run');
+  await act(p, 'browser_history', 'run');
+  await py.waiting('run');
+  const first = (await until(p, 'reading', (x) => x.jobs.length === 1)).jobs[0].id;
+  await p.locator('[data-testid=nav-general]').click();
+  await p.locator('[data-testid=toggle-history-arc]').click();
+  await until(p, 'started over', (x) => x.jobs.length === 1 && x.jobs[0].id !== first && x.jobs[0].state === 'running');
+  py.release('run');
+  // (Not by when it ran: that's kept to the second, and the read before can be in the same one.)
+  const s = await until(p, 'read again', (x) => !x.jobs.length && !!manifest().browser_history.notes?.not_read);
+  assert.deepEqual(manifest().browser_history.notes?.not_read, ['arc'], 'told that Arc is off');
+  assert.ok(!s.sources.some((v) => v.id === 'browser_history' && v.needsYou), 'stopping it isn\'t news');
+  await p.locator('[data-testid=toggle-history-arc]').click();
+  await until(p, 'arc on again', (x) => !(x.settings.historyOff ?? []).length && !x.jobs.length && manifest().browser_history.notes?.not_read === undefined);
+});
+
 test('documents only in the cloud: read once it\'s on (documents again, told so), left alone once it\'s off', async () => {
   const p = run.page;
   await p.locator('[data-testid=nav-general]').click();
   const row = p.locator('[data-testid=setup-cloud-files]');
-  await row.locator('text=Not read: only their names are listed.').waitFor();
-  const ran = manifest().documents?.ran_at;
+  await row.locator('text=Only their names are read.').waitFor();
+  assert.ok(!manifest().documents?.notes?.reading_cloud_files);
   await p.locator('[data-testid=toggle-cloud-files]').click();
   await until(p, 'on', (x) => x.settings.cloudFiles === true);
-  await row.locator('text=Read: each one is downloaded, read, and its space freed again.').waitFor();
-  await until(p, 'documents read again, told to', () => manifest().documents?.notes?.reading_cloud_files === true && manifest().documents?.ran_at !== ran);
+  await row.locator('text=Each one is downloaded to be read.').waitFor();
+  await until(p, 'documents read again, told to', () => manifest().documents?.notes?.reading_cloud_files === true);
   await shot(p, 'general-files');
   await p.locator('[data-testid=toggle-cloud-files]').click();
   await until(p, 'off', (x) => x.settings.cloudFiles === false);
-  await row.locator('text=Not read: only their names are listed.').waitFor();
+  await row.locator('text=Only their names are read.').waitFor();
 });
 
 test('Do It for Me in another browser, and back (AI Settings)', async () => {
@@ -187,7 +228,7 @@ test('phone numbers read in the region picked, and this Mac\'s again', async () 
   const pick = p.locator('[data-testid=setup-phone-region]');
   await pick.selectOption('GB');
   await until(p, 'gb', (x) => x.setup.phone?.region === 'GB' && x.setup.phone.chosen);
-  await p.locator('[data-testid=setup-phone]', { hasText: 'Read as United Kingdom (+44).' }).waitFor();
+  assert.equal(await pick.locator('option:checked').innerText(), 'United Kingdom');
   await pick.selectOption('');
   const s = await until(p, 'mac region', (x) => x.setup.phone?.chosen === false);
   assert.equal(s.settings.phoneRegion, '');
@@ -232,7 +273,7 @@ test('several iPhones backed up: the one read is picked, and what came from one 
   let s = await until(p, 'devices', (x) => x.setup.devices.length === 2);
   assert.equal(s.setup.device, 'U-SAM', 'nothing read yet: the newest iPhone');
   const pick = page.locator('[data-testid=setup-device-pick]');
-  assert.match(await pick.innerText(), /Sam's iPhone \(iPhone, backed up Oct 9, 2026\)[\s\S]*Ada's iPhone \(iPhone, backed up Oct 1, 2026\)/, 'newest first');
+  assert.match(await pick.innerText(), /Sam's iPhone, Oct 9, 2026[\s\S]*Ada's iPhone, Oct 1, 2026/, 'newest first');
   // Read the one picked by itself: Sam's.
   const read = (who: string) => p.evaluate(() => (window as unknown as { api: { action(id: string, a: string, x?: object): Promise<unknown> } }).api.action('iphone_backup', 'iphone-run', {}))
     .then(() => until(p, `${who} read`, () => {
@@ -244,6 +285,9 @@ test('several iPhones backed up: the one read is picked, and what came from one 
     }));
   await read('sam');
   s = await until(p, 'sam read', (x) => !x.jobs.length && x.setup.deviceRead === null);
+  // Offered to be taken out even while it's the one picked: with one backup here there'd be no other to pick.
+  await page.locator('[data-testid=setup-device-read]', { hasText: "What was read from Sam's iPhone is in your library" }).waitFor();
+  assert.equal(await page.locator('button[data-action=setup-device-forget-ask]').count(), 1);
   // It isn't hers: Ada picks her own. What came from Sam's is offered to be taken out, and the iPhone page reads hers.
   await pick.selectOption('U-ADA');
   s = await until(p, 'ada picked', (x) => x.setup.device === 'U-ADA' && x.setup.deviceRead?.device === "Sam's iPhone");
@@ -254,7 +298,7 @@ test('several iPhones backed up: the one read is picked, and what came from one 
   assert.ok(fs.existsSync(path.join(sb.corpus, 'normalized/phone_whatsapp.jsonl')));
   await page.locator('button[data-action=setup-device-forget-ask]').click();
   await p.locator('[data-testid=celebration]').waitFor({ state: 'detached', timeout: 15_000 }).catch(() => {}); // "is home" passes first
-  await page.locator('[data-testid=setup-iphone]').scrollIntoViewIfNeeded();
+  await page.locator('[data-testid=setup-device-read]').scrollIntoViewIfNeeded();
   await shot(p, 'general-iphone');
   await page.locator('button[data-action=setup-device-forget]').click();
   await until(p, 'sam taken out', (x) => x.setup.deviceRead === null && !fs.existsSync(path.join(sb.corpus, 'normalized/phone_whatsapp.jsonl')));

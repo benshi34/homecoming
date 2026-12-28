@@ -1,29 +1,120 @@
 // Controls drawn to look and move like AppKit's: push buttons, switches, the spoked spinner, grouped forms,
 // sheets. Animations go through the View Transitions API and respect Reduce Motion.
 
-import { createContext, type CSSProperties, type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react';
+import { type KeyboardEvent as ReactKeyboardEvent, createContext, type CSSProperties, type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Glyph } from './icons.tsx';
 
 export const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 let transitioning = false;
+let moving: Promise<unknown> = Promise.resolve();
+// Once nothing on the page is mid-move (what appears during one is drawn under it).
+export const settled = () => moving;
 
 // Runs a state change as an animated view transition: named elements (rows, the detail pane, assistant
 // pages) morph from where they were to where they are. direction picks the assistant's slide.
 // direction: a page slide ('forward', 'back'), 'move' for things moving within a page (the page itself stays put), or
-// 'zoom' for an element growing into the page it opens (Explore's tiles; styles.css names the pair).
-export function animate(change: () => void, direction?: 'forward' | 'back' | 'move' | 'zoom' | 'reorder') {
-  const doc = document as Document & { startViewTransition?: (cb: () => void) => { finished: Promise<void> } };
-  if (!doc.startViewTransition || reducedMotion() || transitioning || document.visibilityState !== 'visible') {
+// 'zoom' for an element growing into the page it opens (Explore's tiles; styles.css names the pair), or 'visit' for one of
+// Home's finds flying to its tile on Explore's home. Resolves once it's done.
+export const canAnimate = () => 'startViewTransition' in document && !reducedMotion() && document.visibilityState === 'visible';
+export function animate(change: () => void, direction?: 'forward' | 'back' | 'move' | 'zoom' | 'visit' | 'reorder'): Promise<void> {
+  const doc = document as Document & { startViewTransition(cb: () => void): Move };
+  if (!canAnimate() || transitioning) {
     change();
-    return;
+    return Promise.resolve();
   }
   document.documentElement.dataset.nav = direction ?? 'none';
   transitioning = true;
+  const mine = ++latest;
   const t = doc.startViewTransition(() => flushSync(change));
-  t.finished.finally(() => {
-    transitioning = false;
-    delete document.documentElement.dataset.nav;
+  const unpress = document.querySelector('.assistant') ? pressThrough(t) : () => {};
+  t.ready.catch(() => {}); // another began first
+  const over = t.finished.finally(() => {
+    unpress();
+    done(mine);
+  });
+  moving = over;
+  return over;
+}
+let latest = 0;
+// A page mid-move can't be pressed: the move is drawn over it, so a click made during one lands on the whole document. In the
+// Setup Assistant a press ends the move and then counts, where it was made; so does one a move began under (something new was
+// read while the button was held), if it's still the same page. The second half of a double click isn't another press.
+type Move = { ready: Promise<void>; finished: Promise<void>; skipTransition(): void };
+const pageNow = () => document.querySelector<HTMLElement>('.assistant')?.dataset.step;
+const last = { at: -1000, before: -1000, on: undefined as string | undefined, during: false };
+const second = () => last.at - last.before < 300;
+if (typeof window !== 'undefined') {
+  addEventListener('pointerdown', (e) => Object.assign(last, { before: last.at, at: e.timeStamp, on: pageNow(), during: false }), { capture: true });
+  addEventListener('click', (e) => {
+    const { on, during } = last;
+    if (e.target !== document.documentElement || second() || !(during || on)) return;
+    void moving.then(() => { if (during || on === pageNow()) pressAt(e.clientX, e.clientY); });
+  }, { capture: true });
+}
+function pressThrough(t: Move): () => void {
+  t.ready.catch(() => {}); // ended early: it's there already
+  const press = () => {
+    if (second()) return;
+    last.during = true;
+    t.skipTransition();
+  };
+  addEventListener('pointerdown', press, { capture: true });
+  return () => removeEventListener('pointerdown', press, { capture: true });
+}
+function pressAt(x: number, y: number) {
+  let el = document.elementFromPoint(x, y);
+  while (el && !(el instanceof HTMLElement)) el = el.parentElement;
+  el?.focus();
+  el?.click();
+}
+const done = (mine: number) => {
+  if (mine !== latest) return; // another began before this one ended
+  transitioning = false;
+  delete document.documentElement.dataset.nav;
+  delete document.documentElement.dataset.card;
+};
+
+// The Setup Assistant moves as one page: what every step has (its picture, title, words, and first card) stays, changing
+// into the next step's where it is, while the rest scrolls on, up going forward ('step') and down going back ('unstep').
+// 'open' and 'close': the welcome page's first words moving up to make room for the demos, and back. (styles.css, "setup moves")
+type Flow = 'step' | 'unstep' | 'open' | 'close';
+const KEPT = { 'sa-icon': '.hero > :first-child', 'sa-title': '.hero h1', 'sa-tag': '.hero .welcome-tagline', 'sa-text': '.hero p' };
+function keep(how: Flow): () => void {
+  const page = document.querySelector('.assistant .page');
+  const els = Object.entries(KEPT).map(([name, at]) => [name, page?.querySelector<HTMLElement>(at)] as const);
+  if (how === 'step' || how === 'unstep') els.push(['sa-card', page?.querySelector<HTMLElement>('.tour-stage, .group-box')]);
+  // Only what's in sight: one scrolled away, or longer than the window, goes with its page.
+  const kept = els.filter(([, el]) => {
+    const r = el?.getBoundingClientRect();
+    return !!r && r.height > 0 && r.bottom > 64 && r.top < innerHeight - 64 && r.height < innerHeight;
+  }) as [string, HTMLElement][];
+  for (const [name, el] of kept) el.style.viewTransitionName = name;
+  return () => kept.forEach(([, el]) => (el.style.viewTransitionName = ''));
+}
+const tagged = (name: string) => [...document.querySelectorAll<HTMLElement>('.assistant .page [style]')].some((el) => el.style.viewTransitionName === name);
+let untag = () => {};
+export function flow(change: () => void, how: Flow): void {
+  if (!canAnimate()) return change();
+  untag(); // one still going: from where it got to
+  untag = keep(how);
+  const card = tagged('sa-card');
+  document.documentElement.dataset.nav = how;
+  delete document.documentElement.dataset.card;
+  transitioning = true;
+  const mine = ++latest;
+  const t = (document as Document & { startViewTransition(cb: () => void): Move }).startViewTransition(() => {
+    untag();
+    flushSync(change);
+    untag = keep(how);
+    // Only one of the two has a card: it goes, or comes, as itself, with no frame left standing where it was.
+    if (tagged('sa-card') !== card) document.documentElement.dataset.card = 'alone';
+  });
+  const over = pressThrough(t);
+  moving = t.finished.finally(() => {
+    over();
+    if (mine === latest) untag();
+    done(mine);
   });
 }
 
@@ -129,22 +220,36 @@ export function ProgressBar({ value, small }: { value?: number; small?: boolean 
 }
 
 // The inset grouped box of System Settings.
-export function Group({ title, footer, children, testId }: { title?: string; footer?: ReactNode; children: ReactNode; testId?: string }) {
+// why: what it's for, in an (i) beside its title.
+export function Group({ title, why, footer, children, testId }: { title?: string; why?: string; footer?: ReactNode; children: ReactNode; testId?: string }) {
   return (
     <section className="group" data-testid={testId}>
-      {title && <h3 className="group-title">{title}</h3>}
+      {title && <h3 className="group-title">{title}{why && <Hint words={why} label={`About ${title}`} />}</h3>}
       <div className="group-box">{children}</div>
       {footer && <div className="group-footer">{footer}</div>}
     </section>
   );
 }
 
+// A row that opens something, from the keyboard too: Return or Space opens it, and the arrows go to the next one.
+export const rowKeys = (open: () => void) => ({
+  role: 'button', tabIndex: 0,
+  onKeyDown: (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (e.target !== e.currentTarget) return; // a button or a menu on the row has its own
+    const to = e.key === 'ArrowDown' ? e.currentTarget.nextElementSibling : e.key === 'ArrowUp' ? e.currentTarget.previousElementSibling : null;
+    if (e.key === 'Enter' || e.key === ' ') open();
+    else if (to instanceof HTMLElement) to.focus();
+    else return;
+    e.preventDefault();
+  },
+});
+
 export function GroupRow({ icon, title, subtitle, trailing, onClick, testId, selected, style, chevron = true }: {
   icon?: ReactNode; title: ReactNode; subtitle?: ReactNode; trailing?: ReactNode; onClick?: () => void; testId?: string; selected?: boolean; style?: CSSProperties;
   chevron?: boolean; // a row that picks rather than opens has none
 }) {
   return (
-    <div className={`grow ${onClick ? 'clickable' : ''} ${selected ? 'selected' : ''}`} onClick={onClick} data-testid={testId} style={style}>
+    <div className={`grow ${onClick ? 'clickable' : ''} ${selected ? 'selected' : ''}`} onClick={onClick} {...(onClick && rowKeys(onClick))} data-testid={testId} style={style}>
       {icon && <div className="grow-icon">{icon}</div>}
       <div className="grow-main">
         <div className="grow-title">{title}</div>
@@ -161,9 +266,67 @@ export function GroupRow({ icon, title, subtitle, trailing, onClick, testId, sel
 const openSheets: object[] = [];
 export const sheetOpen = () => openSheets.length > 0;
 
+// A page's Back from the keyboard: ⌘[, and Esc when no sheet is open and you aren't typing. null: nowhere to go back to.
+export function useBackKeys(back: (() => void) | null) {
+  const now = useRef(back);
+  now.current = back;
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (!now.current || sheetOpen()) return;
+      const typing = !!(e.target as HTMLElement)?.closest?.('input, textarea, select, [contenteditable]');
+      if ((e.metaKey && e.key === '[') || (e.key === 'Escape' && !typing && !e.metaKey && !e.altKey)) {
+        e.preventDefault();
+        now.current();
+      }
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, []);
+}
+
+// A page back where it was scrolled to. It can still be growing as it comes back (a chart measures its width first), so
+// this tries again for a moment, until it fits or you scroll yourself. Returns how to stop.
+export function scrollBack(el: HTMLElement, want: number, keep: (at: number) => void): (() => void) | undefined {
+  el.scrollTop = want;
+  if (el.scrollTop >= want - 1) return;
+  let tries = 0, raf = 0;
+  const stop = () => cancelAnimationFrame(raf);
+  const again = () => {
+    el.scrollTop = want;
+    keep(want);
+    if (el.scrollTop < want - 1 && ++tries < 40) raf = requestAnimationFrame(again);
+  };
+  raf = requestAnimationFrame(again);
+  el.addEventListener('wheel', stop, { once: true, passive: true });
+  return () => {
+    stop();
+    el.removeEventListener('wheel', stop);
+  };
+}
+
 // A window-modal sheet that drops from the top of the window, like AppKit's.
+// The keyboard goes into it, stays in it, and goes back to what opened it.
+const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]';
 export function Sheet({ children, onClose, testId, width = 460 }: { children: ReactNode; onClose: () => void; testId?: string; width?: number }) {
   const me = useRef({});
+  const box = useRef<HTMLDivElement>(null);
+  const [from] = useState(() => document.activeElement); // before a field in it takes the focus as it opens
+  useEffect(() => {
+    if (!box.current?.contains(document.activeElement)) box.current?.focus({ preventScroll: true });
+    return () => {
+      if (from instanceof HTMLElement && from.isConnected && (!document.activeElement || document.activeElement === document.body)) from.focus({ preventScroll: true });
+    };
+  }, []);
+  const tab = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'Tab' || !box.current) return;
+    const all = [...box.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.offsetParent !== null);
+    const at = document.activeElement as HTMLElement;
+    const wrap = e.shiftKey ? at === all[0] || at === box.current : at === all[all.length - 1] || !all.length;
+    if (!wrap) return;
+    e.preventDefault();
+    (e.shiftKey ? all[all.length - 1] : all[0])?.focus();
+  };
+  const since = useRef(performance.now()); // just opened, the second click of the double click that opened it doesn't close it
   useEffect(() => {
     const token = me.current;
     openSheets.push(token);
@@ -181,8 +344,20 @@ export function Sheet({ children, onClose, testId, width = 460 }: { children: Re
     return () => window.removeEventListener('keydown', k);
   }, [onClose]);
   return (
-    <div className="sheet-backdrop" onMouseDown={onClose}>
-      <div className="sheet" style={{ width }} onMouseDown={(e) => e.stopPropagation()} data-testid={testId} role="dialog">{children}</div>
+    <div className="sheet-backdrop" onMouseDown={() => performance.now() - since.current > 400 && onClose()}>
+      <div className="sheet" ref={box} tabIndex={-1} style={{ width }} onMouseDown={(e) => e.stopPropagation()} onKeyDown={tab} data-testid={testId} role="dialog" aria-modal>{children}</div>
+    </div>
+  );
+}
+
+// The top of a setup or tutorial page: its picture, title, and what it's for.
+export function Hero({ icon, title, badge, children }: { icon: ReactNode; title: string; badge?: string; children?: ReactNode }) {
+  return (
+    <div className="hero">
+      {icon}
+      <h1>{title}</h1>
+      {badge && <span className="hero-badge">{badge}</span>}
+      {children && <p>{children}</p>}
     </div>
   );
 }
@@ -193,6 +368,17 @@ export function Banner({ kind, children }: { kind: 'warning' | 'info' | 'error';
       <Glyph name={kind === 'info' ? 'info' : 'warning'} size={15} />
       <div>{children}</div>
     </div>
+  );
+}
+
+// An (i) with one line beside it while the pointer's over it, or it's focused (a click, or Tab).
+export function Hint({ words, label }: { words: string; label: string }) {
+  const id = useId();
+  return (
+    <span className="hint" data-testid="hint">
+      <button type="button" className="info-btn" aria-label={label} aria-describedby={id} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); e.currentTarget.blur(); } }}><Glyph name="info" size={12} /></button>
+      <span className="hint-words" role="tooltip" id={id}>{words}</span>
+    </span>
   );
 }
 
@@ -211,6 +397,7 @@ export function InfoButton({ label, testId, popTestId, within, children }: { lab
     };
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.stopPropagation(); // the words only, not the page they're on
         setOpen(false);
         button.current?.focus();
       }

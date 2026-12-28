@@ -10,7 +10,7 @@ import { type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPoint
 import { initials } from '../shared/avatar.ts';
 import { count } from '../shared/format.ts';
 import { type Binge, type ChannelCount, hourLabel, type OnRepeat, type Rewatched, type SongTimeline, type TrackPlays, WEEKDAYS } from '../shared/explore.ts';
-import { counted, dayLabel, quarterRange, useKept, useSize } from './explore.tsx';
+import { counted, dayLabel, monthYear, quarterRange, useKept, useSize } from './explore.tsx';
 import { Button, reducedMotion } from './ui.tsx';
 
 // ---------------------------------------------------------------- shared
@@ -21,7 +21,7 @@ function hash(s: string): number {
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
   return h >>> 0;
 }
-// A name's own two colors and pattern, the same every time: a record label's, a tape's, a poster's.
+// A name's own two colors and pattern, the same every time: a record label's, a tape's, a poster's, a sleeve's.
 export function artOf(name: string) {
   const h = hash(name || '?');
   const a = h % 360, b = (a + 28 + ((h >>> 9) % 64)) % 360;
@@ -149,7 +149,7 @@ export function ArtistBubbles({ artists, onRecord }: { artists: ArtistRow[]; onR
         const a = artists[i];
         const rows: [string, string][] = [[count(a.plays), word(a.plays, 'play')]];
         if (a.minutes) rows.push([count(Math.round(a.minutes / 60)), word(Math.round(a.minutes / 60), 'hour')]);
-        if (a.first && a.last) rows.push([new Date(a.first).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }), `to ${new Date(a.last).toLocaleDateString(undefined, { month: 'short', year: 'numeric' })}`]);
+        if (a.first && a.last) rows.push([monthYear(a.first), `to ${monthYear(a.last)}`]);
         return (
           <button key={a.name} className={`lm-bubble ${hover && hover !== a.name ? 'dim' : ''} ${i === 0 ? 'top' : ''}`} data-name={a.name}
             style={{ left: c.x - c.r, top: c.y - c.r, width: c.r * 2, height: c.r * 2, ...artStyle(a.name), animationDelay: `${60 + Math.min(i, 40) * 24}ms, ${(i % 7) * 0.7}s`, '--rise': `${(a.plays / max) * 3 + 1.5}px` } as CSSProperties}
@@ -169,7 +169,7 @@ export function ArtistBubbles({ artists, onRecord }: { artists: ArtistRow[]; onR
 // ---------------------------------------------------------------- top songs, on a turntable
 
 // A song's record: grooves that turn and a label in the artist's colors.
-function Disc({ artist, title, small }: { artist: string; title?: string; small?: boolean }) {
+export function Disc({ artist, title, small }: { artist: string; title?: string; small?: boolean }) {
   return (
     <span className={`lm-disc ${small ? 'small' : ''}`} style={artStyle(artist)} aria-hidden>
       <span className="lm-disc-label">{title && !small && <b>{title}</b>}</span>
@@ -327,7 +327,8 @@ export function Phases({ tl, eras, onRecord }: { tl: SongTimeline; eras: Era[]; 
   const xAt = (ms: number) => pad + ((ms - t0) / Math.max(1, t1 - t0)) * (W - pad * 2);
   const ribbon = eras.map((e) => {
     const [ys, qs] = e.start.split('-Q').map(Number), [ye, qe] = e.end.split('-Q').map(Number);
-    const a = Math.max(pad, xAt(new Date(ys, (qs - 1) * 3, 1).getTime())), b = Math.min(W - pad, xAt(new Date(ye, qe * 3, 1).getTime() - STEP_MS[tl.unit] * 0.5));
+    // Each step is as much before its point as after it, so the last one, whose point is at the edge, has a place too.
+    const a = Math.max(pad, xAt(new Date(ys, (qs - 1) * 3, 1).getTime() - STEP_MS[tl.unit] * 0.5)), b = Math.min(W - pad, xAt(new Date(ye, qe * 3, 1).getTime() - STEP_MS[tl.unit] * 0.5));
     return { e, a, w: b - a };
   }).filter((r) => W > 0 && r.w >= 3);
   const ticks = tickSteps(n, W < 520 ? 4 : 6);
@@ -541,12 +542,27 @@ function skyAt(h: number): string {
 export function LongNights({ binges, onRecord }: { binges: Binge[]; onRecord: (r: number) => void }) {
   const [tip, setTip] = useState<Tip>(null);
   const box = useRef<HTMLDivElement>(null);
+  const [sky0, size] = useSize<HTMLDivElement>();
   const rows = binges.filter((b) => b.videos?.length).map((b) => ({ b, xs: b.videos!.map((v) => hoursInto(v.ts, b.date)) }));
   if (!rows.length) return null;
   const all = rows.flatMap((r) => r.xs);
   let lo = Math.floor(Math.min(...all)), hi = Math.ceil(Math.max(...all) + 0.25);
   if (hi - lo < 6) { lo = Math.max(0, Math.min(lo, hi - 6)); hi = Math.max(hi, lo + 6); }
   const pct = (h: number) => ((h - lo) / (hi - lo)) * 100;
+  // Videos at about the same time are one above the other, so each can be seen and pressed: the middle, then over it and
+  // under it. More at once than that go beside them.
+  const placed = (xs: number[]): { x: number; y: number }[] => {
+    const px = (h: number) => (pct(h) / 100) * (size.w || 600), out: { x: number; y: number }[] = [];
+    xs.forEach((h) => {
+      let x = px(h);
+      for (let tries = 0; tries < 60; tries++, x += 6) {
+        const y = [0, -11.5, 11.5].find((dy) => out.every((o) => Math.abs(o.x - x) >= 11 || Math.abs(o.y - dy) >= 11));
+        if (y !== undefined) return void out.push({ x, y });
+      }
+      out.push({ x, y: 0 });
+    });
+    return out;
+  };
   const sky = `linear-gradient(90deg, ${Array.from({ length: 9 }, (_, k) => { const h = lo + ((hi - lo) * k) / 8; return `${skyAt(h)} ${(k / 8) * 100}%`; }).join(', ')})`;
   const step = hi - lo > 12 ? 3 : 2;
   const ticks = [];
@@ -555,14 +571,15 @@ export function LongNights({ binges, onRecord }: { binges: Binge[]; onRecord: (r
     <div className="wm-nights" ref={box} onPointerLeave={() => setTip(null)} data-testid="watching-late">
       {rows.map(({ b, xs }, i) => {
         const day = new Date(`${b.date}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+        const at = placed(xs);
         return (
           <div key={b.date} className="wm-night" style={{ animationDelay: `${i * 70}ms` }}>
             <div className="wm-night-label"><b>{day}</b><span>{counted(b.count, 'video')}{b.channel ? ` · ${b.channel}` : ''}</span></div>
-            <div className="wm-night-sky" style={{ backgroundImage: sky, '--dark': `${Math.max(0, Math.min(100, pct(15)))}%` } as CSSProperties}>
+            <div className="wm-night-sky" ref={i === 0 ? sky0 : undefined} style={{ backgroundImage: sky, '--dark': `${Math.max(0, Math.min(100, pct(15)))}%` } as CSSProperties}>
               {lo <= 19 && hi >= 19 && <span className="wm-midnight" style={{ left: `${pct(19)}%` }} />}
               <span className="wm-night-span" style={{ left: `${pct(Math.min(...xs))}%`, width: `${pct(Math.max(...xs)) - pct(Math.min(...xs))}%`, animationDelay: `${200 + i * 70}ms` }} />
               {b.videos!.map((v, k) => (
-                <button key={`${v.rowid}-${k}`} className="wm-star" style={{ left: `${pct(xs[k])}%`, ...artStyle(v.channel ?? v.title), animationDelay: `${300 + i * 70 + k * 40}ms` }}
+                <button key={`${v.rowid}-${k}`} className="wm-star" style={{ left: at[k].x, top: `calc(50% + ${at[k].y}px)`, ...artStyle(v.channel ?? v.title), animationDelay: `${300 + i * 70 + k * 40}ms` }}
                   onPointerMove={(e) => setTip(tipAt(e, box.current, v.title, [[hourLabel(xs[k] + 5), v.channel ? `· ${v.channel}` : '']]))}
                   onFocus={(e) => { const r = e.currentTarget.getBoundingClientRect(); setTip(tipAt({ clientX: r.left + r.width / 2, clientY: r.top }, box.current, v.title, [[hourLabel(xs[k] + 5), '']])); }}
                   onClick={() => onRecord(v.rowid)} aria-label={`${v.title}, ${hourLabel(xs[k] + 5)}`} />

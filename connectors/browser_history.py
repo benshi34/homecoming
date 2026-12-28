@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import browsers
-from common import HOME, UTC, Writer, columns, connect, from_apple, from_webkit, snapshot_sqlite
+from common import HOME, NORM, UTC, Writer, columns, connect, from_apple, from_webkit, snapshot_sqlite
 
 AVENUE = ("Local SQLite. Safari: ~/Library/Safari/History.db (needs Full Disk Access; includes other "
           "devices' visits when iCloud Safari sync is on, origin=1). Chrome and every Chromium browser (Arc, Edge, "
@@ -68,17 +68,42 @@ def chromium_profiles(bid):
 FIREFOX_SKIP = {4, 7, 8}
 
 
+WHEN = {}  # each visit and search an earlier run kept, by id: when it was
+
+
+def visits_before():
+    """Fill WHEN from the library as it is."""
+    WHEN.clear()
+    try:
+        with open(NORM / "browser_history.jsonl", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                    WHEN[r["id"]] = r.get("ts") or ""
+                except (ValueError, KeyError, TypeError):
+                    continue
+    except OSError:
+        pass
+
+
+def visit_id(rid, ts):
+    """A visit's id goes by its row number, which a browser counts from 1 again in a new profile in the same folder, or once
+    all history is cleared. When an earlier run kept another visit under it (its time says so), the new one's id has its
+    time too, so both are kept."""
+    return rid if rid not in WHEN or WHEN[rid][:19] == (ts or "")[:19] else f"{rid}@{ts}"
+
+
 def add_visit(w, rid, browser, profile, ts, url, title, meta, name):
     tag, q = classify(url)
     if tag in ("search", "youtube_search") and q:
-        w.add(id=f"{rid}:q", kind="search", ts=ts, author="me", is_me=True, thread=f"{browser}:{profile}",
+        w.add(id=visit_id(f"{rid}:q", ts), kind="search", ts=ts, author="me", is_me=True, thread=f"{browser}:{profile}",
               thread_name=f"{name} ({profile})", title=q, text=q, url=url,
               meta={"engine": urlparse(url).netloc, "youtube": tag == "youtube_search" or None, **meta})
         return
     text = "\n".join(x for x in (title, url) if x)
     if tag == "maps" and q:
         text = f"Maps: {q}\n{text}"
-    w.add(id=rid, kind="visit", ts=ts, author="me", is_me=True, thread=f"{browser}:{profile}",
+    w.add(id=visit_id(rid, ts), kind="visit", ts=ts, author="me", is_me=True, thread=f"{browser}:{profile}",
           thread_name=f"{name} ({profile})", title=title, text=text, url=url,
           meta={"tag": tag, **meta} if tag else meta)
 
@@ -133,7 +158,7 @@ def add_chromium_profile(w, bid, ws, renamed, pdir, pname, path):
         ts = from_webkit(r["visit_time"])
         term = terms.get(r["url_id"])
         if term and not classify(r["url"])[1]:
-            w.add(id=f"{rid}:q", kind="search", ts=ts, author="me", is_me=True, thread=f"{bid}:{pname}",
+            w.add(id=visit_id(f"{rid}:q", ts), kind="search", ts=ts, author="me", is_me=True, thread=f"{bid}:{pname}",
                   thread_name=f"{name} ({pname})", title=term, text=term, url=r["url"],
                   meta={"engine": urlparse(r["url"]).netloc})
             continue
@@ -287,7 +312,8 @@ def firefox_bookmarks(ws, bid, pdir, con, name):
 
 def safari_profile_names():
     """Each Safari profile's folder -> its name: the title of its row in SafariTabs.db's bookmarks, whose server_id or
-    external_uuid is the folder's name (as DLEAPP reads it)."""
+    external_uuid is the folder's name (as DLEAPP reads it). Without them (that file can be seen but not opened without
+    Full Disk Access) a profile goes by its folder: only names are missing, so it's no reason to stop."""
     out = {}
     for i, d in enumerate(browsers.SAFARI_DIRS):
         if not (d / "SafariTabs.db").exists():
@@ -301,7 +327,7 @@ def safari_profile_names():
                 for k in keys:
                     if r[k]:
                         out.setdefault(r[k], r["title"])
-        except sqlite3.Error:
+        except (sqlite3.Error, OSError):
             pass
     return out
 
@@ -336,6 +362,7 @@ def closed_to_us(w, bid):
 
 def main():
     skip = browsers.skipped()
+    visits_before()
     renamed = {}  # an earlier run's id of a download -> its time (chromium_downloads)
 
     def forget(rec):

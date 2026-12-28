@@ -27,10 +27,11 @@ SAID = {
     'key': "Tinker didn't accept your API key. Check it in AI Settings.",
     'balance': 'Your Tinker account has no balance left. Add to it at Tinker, then try again.',
     'gone': "Your model isn't at Tinker any more. Pick another in AI Settings.",
+    'refused': "Tinker doesn't let your API key use this model. Add the key it was trained with in AI Settings.",
     'network': "Couldn't reach Tinker. Check that this Mac is online, then try again.",
     'busy': "Tinker is busy and hasn't answered yet. Try again in a few minutes.",
-    'long': 'This chat and what it looked up are too long for your model.',
-    'packages': "Your own model can't run in this copy of Homecoming: its Python packages aren't here (npm run training-packages makes them).",
+    'long': 'This chat is too long for your model. Start over, or pick another in AI Settings.',
+    'packages': "Your own model can't run in this copy of Homecoming. Pick another in AI Settings.",  # npm run training-packages makes them
     'other': "Tinker couldn't write this reply. Try again.",
 }
 
@@ -53,7 +54,8 @@ def trouble(e):
     if isinstance(e, ImportError): kind = 'packages'
     elif status == 401 or "'tml-' prefix" in said: kind = 'key'
     elif status == 402: kind = 'balance'
-    elif status in (403, 404) or re.search(r'(?i)\b(?:model|checkpoint|weights|path)\b.*\b(?:not found|not exist|expired|deleted)', said): kind = 'gone'
+    elif status == 403: kind = 'refused'  # it may well be there: another account's, or a key that can't do this to it
+    elif status == 404 or re.search(r'(?i)\b(?:model|checkpoint|weights|path)\b.*\b(?:not found|not exist|expired|deleted)', said): kind = 'gone'
     elif status in (408, 409, 429) or (status or 0) >= 500: kind = 'busy'
     elif names & {'APIConnectionError', 'TransportError', 'OSError'}: kind = 'network'
     elif re.search(r'(?i)context (?:length|window)|too many tokens|too long', said): kind = 'long'

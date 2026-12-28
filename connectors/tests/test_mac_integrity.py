@@ -404,6 +404,25 @@ class DocumentsTests(Home):
         self.run_py(patch + "import documents; documents.main()")
         self.assertEqual({Path(r["meta"]["path"]).name: r for r in self.records("documents")}["plan.md"]["text"], "The new plan")
 
+    def test_one_that_took_too_long_is_read_again_next_time(self):
+        docs = self.home / "Documents"
+        docs.mkdir()
+        for name in ("thesis.rtf", "damaged.rtf"):
+            (docs / name).write_text(r"{\rtf1 Leeks}")
+        read = "import documents, subprocess; documents.extract = lambda path, ext: tell(path.name); documents.main()"
+        text = lambda: {Path(r["id"]).name: (r["text"], r["meta"].get("error")) for r in self.records("documents")}
+        self.run_py("""
+import subprocess
+def tell(name):
+    raise subprocess.TimeoutExpired("textutil", 60) if name == "thesis.rtf" else ValueError("damaged")
+""" + read)
+        self.assertEqual(text(), {"thesis.rtf": ("thesis.rtf", "TimeoutExpired"), "damaged.rtf": ("damaged.rtf", "ValueError")})
+        self.run_py("tell = lambda name: 'All about leeks'\n" + read)
+        self.assertEqual(text(), {"thesis.rtf": ("All about leeks", None), "damaged.rtf": ("damaged.rtf", "ValueError")},
+                         "the Mac was busy: read now; a damaged file is as it was")
+        self.run_py("tell = lambda name: 'read again'\n" + read)
+        self.assertEqual(text()["thesis.rtf"][0], "All about leeks", "read, and unchanged since: not read again")
+
     def test_an_earlier_runs_records_of_what_isnt_yours_go(self):
         dl = self.home / "Downloads"
         (dl / "Takeout-export/Takeout/Drive").mkdir(parents=True)

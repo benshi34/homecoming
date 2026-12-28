@@ -8,7 +8,7 @@ import { READ_ONLY_NOTE, READ_ONLY_OK } from '../shared/status.ts';
 import { ago } from '../shared/format.ts';
 import { isAccount } from '../shared/catalog.ts';
 import { byStep, listFor, needsYou, STEPS, stepsDone, stepWord } from '../shared/lists.ts';
-import { offersMore, progress, readyIn } from '../shared/progress.ts';
+import { progress, readyIn } from '../shared/progress.ts';
 import { requestPlan } from '../shared/request_all.ts';
 import type { Action, Snapshot, SourceView } from '../shared/types.ts';
 import { api } from './api.ts';
@@ -24,16 +24,15 @@ export function InProgressPage({ snap, onOpen, onMore, onAskAll }: { snap: Snaps
   const rows = useMemo(() => byStep(listFor('progress', all)[0].rows, readingNow(snap)), [all, snap.jobs]);
   const now = new Date();
   const way = useMemo(() => new Map(progress(all, now).waiting.map((w) => [w.id, w])), [all]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Those to ask for: Ask for Everything (request_all.tsx) does them together, once the Setup Assistant's second part is
-  // behind you (it asks for them itself).
+  // Those to ask for: Ask for Everything (request_all.tsx) does them together.
   const plan = useMemo(() => requestPlan(all), [all]);
-  const toAsk = offersMore(snap.onboarding) ? 0 : plan.claude.length + plan.signIn.length + plan.email.length;
+  const toAsk = plan.claude.length + plan.signIn.length + plan.email.length;
   return (
     <div className="overview in-progress" data-testid="in-progress">
       {rows.length > 0 && (
         <section className="group" data-testid="queue">
           <h3 className="group-title with-actions"><span className="quiet">{rows.length > 1 ? 'Closest to done first' : ''}</span>
-            {toAsk > 0 && (
+            {toAsk > 1 && (
               <span className="group-actions" data-testid="queue-several"><Button size="small" onClick={onAskAll} testAction="queue-ask-all">Ask for All {toAsk}…</Button></span>
             )}</h3>
           <div className="group-box">
@@ -78,13 +77,14 @@ function Track({ v, reading }: { v: SourceView; reading: boolean }) {
 }
 
 // On its way and not needing you: nothing to do but wait, so no button for what its page offers meanwhile.
-const MEANWHILE = new Set(['open', 'open-inbox', 'mark-requested', 'cancel-job', 'agent-stop', 'agent-no-checks', 'recheck']);
+const MEANWHILE = new Set(['open', 'open-download', 'add-file', 'open-inbox', 'mark-requested', 'cancel-job', 'agent-stop', 'agent-no-checks', 'recheck']);
 
 // A row's next step, on the row: what its page would do first. One that asks for something first (a password, a file,
-// a yes) opens its page, where that's asked; Do It for Me asks the first time, as its page does.
+// a yes) opens its page, where that's asked; Do It for Me asks the first time, as its page does. One asked for and due
+// goes to where it's downloaded: its file comes in from Downloads by itself.
 function NextStep({ snap, v, onOpen }: { snap: Snapshot; v: SourceView; onOpen: (id: string) => void }) {
   const [busy, setBusy] = useState(false);
-  const a = v.actions.find((x) => x.primary) ?? null;
+  const a = (v.onTheWay && v.actions.find((x) => x.id === 'open-download')) || v.actions.find((x) => x.primary) || null;
   if (!a || (v.section === 'working' && !needsYou(v) && MEANWHILE.has(a.id))) return null;
   const locked = snap.readOnly && !snap.demo && !READ_ONLY_OK.has(a.id);
   const asks = !!a.input || !!a.confirm || a.id === 'open-inbox' || a.id === 'draft-request';

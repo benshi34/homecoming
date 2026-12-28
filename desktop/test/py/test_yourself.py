@@ -4,15 +4,19 @@ library (make_fixtures.ask_corpus), with this test standing in for the app's mod
 import json
 import os
 import re
+import shutil
 import sqlite3
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from unittest import mock
 
 DESKTOP = Path(__file__).resolve().parents[2]
 REPO = DESKTOP.parent
@@ -66,6 +70,11 @@ class Yourself(unittest.TestCase):
                 p.stdin.flush()
         return events, calls
 
+    def test_what_python_says_when_a_reply_breaks_is_for_the_log(self):
+        events, _ = self.job_reply({"name": "Ada"}, [])
+        self.assertEqual([(e["type"], e["text"]) for e in events], [("error", "The reply couldn't be made. Try Again.")])
+        self.assertIn("KeyError: 'person'", events[0]["raw"])
+
     def test_the_lookup_file_follows_the_library(self):
         self.assertEqual(self.step("status", "--known", self.known), {"state": "ready"})
         self.assertEqual(self.step("status", "--known", self.known + ".none"), {"state": "missing"})
@@ -74,7 +83,7 @@ class Yourself(unittest.TestCase):
         os.utime(db, ns=(before.st_atime_ns, before.st_mtime_ns + 10**9))  # the library was rebuilt
         try:
             self.assertEqual(self.step("status", "--known", self.known), {"state": "stale"})
-            self.assertEqual(self.reply(["hi"])[0], [{"type": "error", "text": "Your library changed since it was last made ready for lookups. Try again."}])
+            self.assertEqual(self.reply(["hi"])[0], [{"type": "error", "text": "Your library just changed. Try again."}])
         finally:
             os.utime(db, ns=(before.st_atime_ns, before.st_mtime_ns))
         # One made by an earlier Homecoming, whose lookups covered fewer of the library's sources: made again.
@@ -108,6 +117,16 @@ class Yourself(unittest.TestCase):
                          [("them", "Are we still on for dinner at Tasca on Friday?"), ("me", "Yes! 7:30, I booked a table.")])
         half = self.step("thread", stdin=json.dumps({**job, "at": "2026-03-02T18:05:00Z"}))
         self.assertEqual([m["who"] for m in half["messages"]], ["them"])
+
+    def test_a_message_edited_since_is_as_it_was_then(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copy(self.corpus / "corpus.db", tmp)
+            with closing(sqlite3.connect(f"{tmp}/corpus.db")) as con, con:
+                con.execute("update records set text = 'Yes! 8:15, I moved the table.', meta = ? where text like 'Yes! 7:30%'",
+                            (json.dumps({"edited": "2026-03-03T09:00:00Z", "edits": [{"at": "2026-03-02T18:06:00Z", "text": "Yes! 7:30, I booked a table."}]}),))
+            last = lambda at: self.step("thread", stdin=json.dumps({"person": GRACE, "zone": "America/Los_Angeles", "name": "Ada", "at": at}), env={**self.env, "CORPUS_DIR": tmp})["messages"][-1]["text"]
+            self.assertEqual(last("2026-03-03T08:59:00Z"), "Yes! 7:30, I booked a table.")
+            self.assertEqual(last("2026-03-03T09:01:00Z"), "Yes! 8:15, I moved the table.")
 
     def test_a_reply_looks_things_up_and_is_rewritten(self):
         events, calls = self.reply(["FIND: Tasca\nSQL: select title from records where kind = 'event' order by ts", "7:30 on Friday, I booked it", "7:30 friday!\nbooked a table"])
@@ -239,14 +258,32 @@ class Yourself(unittest.TestCase):
         self.assertIn("It is now 2026-11-28 20:03 UTC", mine[1])
         self.assertIn("[2026-11-28 12:03] Ada in 2025: still there?\nNow: 2026-11-28 12:03", mine[2])
 
-    def test_each_you_is_put_in_its_words_by_how_it_texted_by_its_own_day(self):
-        # Samples made beforehand, as the app keeps them (style()): one for you now, one for you on 15 December 2025.
+    def loaded(self):
+        """yourself.py itself, over this library."""
         import importlib.util
         os.environ.update(CORPUS_DIR=str(self.corpus), UMP_REPO=str(REPO))
         sys.path.insert(0, str(DESKTOP / "py"))  # as when it runs: selves.py beside it
         spec = importlib.util.spec_from_file_location("yourself_for_test", SCRIPT)
         Y = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(Y)
+        return Y
+
+    def test_two_chats_can_make_the_same_sample_at_once(self):
+        Y, both, chmod = self.loaded(), threading.Barrier(2, timeout=20), os.chmod
+
+        def written(*a, **k):  # each has written its own before either puts it in its place
+            chmod(*a, **k)
+            both.wait()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(Y.selves, "sample", lambda *_: ["a sample"]), mock.patch.object(Y.os, "chmod", written):
+            with ThreadPoolExecutor(2) as two:
+                made = [two.submit(Y.style, f"{tmp}/known.db", "now", "2026-11-18T20:00:00Z", "America/Los_Angeles", "Ada") for _ in range(2)]
+                self.assertEqual([m.result() for m in made], [["a sample"]] * 2)
+            self.assertEqual([f.name for f in (Path(tmp) / "style").iterdir()], ["now.json"])
+            self.assertEqual(json.loads((Path(tmp) / "style" / "now.json").read_text())["items"], ["a sample"])
+
+    def test_each_you_is_put_in_its_words_by_how_it_texted_by_its_own_day(self):
+        # Samples made beforehand, as the app keeps them (style()): one for you now, one for you on 15 December 2025.
+        Y = self.loaded()
         folder = Path(self.known).parent / "style"
         folder.mkdir(exist_ok=True)
 

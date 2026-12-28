@@ -1,4 +1,4 @@
-// Claude at work, on Home and in the Setup Assistant (renderer/claude_work.tsx): its first look at each site and
+// Claude at work, on Home (renderer/claude_work.tsx): its first look at each site and
 // what it's waiting for you to do there, each service in turn, how far Ask for Everything has got, and Stop, for one or
 // for all, even during that first look (before any service has started).
 import assert from 'node:assert/strict';
@@ -61,7 +61,7 @@ test('the first look at each site, waiting for you in Chrome, on Home; Stop All 
   assert.deepEqual(run.errors, []);
 });
 
-test('each in turn, how far it\'s got, Stop for one, Stop All for the rest; and the same in the Setup Assistant', async () => {
+test('each in turn, how far it\'s got, Stop for one, Stop All for the rest', async () => {
   const p = run.page;
   await act(p, '*', 'request-all', { ids: ['instagram', 'spotify'] });
   const box = p.locator('[data-testid=home] [data-testid=claude-work]');
@@ -69,19 +69,10 @@ test('each in turn, how far it\'s got, Stop for one, Stop All for the rest; and 
   assert.match(await box.innerText(), /0 of 2 done/);
   await box.locator('[data-testid=claude-work-instagram]', { hasText: 'Choosing all of your data' }).waitFor({ timeout: 10_000 });
   await shot(p, 'claude-work-running');
-  // The Setup Assistant shows it too, a strip that opens to each.
-  await p.locator('button[aria-label="Setup Assistant"]').first().click();
-  const strip = p.locator('[data-testid=assistant] [data-testid=claude-work]');
-  await strip.waitFor();
-  assert.equal(await strip.locator('[data-testid=claude-work-spotify]').count(), 0, 'closed to start with');
-  await strip.locator('button[data-action=claude-work-more]').click();
-  await strip.locator('[data-testid=claude-work-spotify]').waitFor();
   // Stop for Spotify (waiting its turn): Instagram goes on.
-  await strip.locator('button[data-action=claude-work-stop-spotify]').click();
-  await strip.locator('[data-testid=claude-work-spotify]').waitFor({ state: 'detached', timeout: 10_000 });
+  await box.locator('button[data-action=claude-work-stop-spotify]').click();
+  await box.locator('[data-testid=claude-work-spotify]').waitFor({ state: 'detached', timeout: 10_000 });
   assert.ok(find(await until(p, 'instagram still', (x) => find(x, 'instagram').actions.some((a) => a.id === 'agent-stop')), 'instagram'));
-  await p.locator('button[data-action=assistant-exit]').click();
-  await p.click('[data-testid=nav-home]');
   await box.locator('button[data-action=agent-stop-all]').click();
   await box.waitFor({ state: 'detached', timeout: 10_000 });
   await until(p, 'all stopped', (x) => !find(x, 'instagram').actions.some((a) => a.id === 'agent-stop'), 10_000);

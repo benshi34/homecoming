@@ -4,6 +4,7 @@ import type { AskSettings, LocalStatus, SignIn } from './ask.ts';
 import type { Inbox } from './inbox.ts';
 import type { AgentReady, BrowserFound, PhoneInfo } from './setup.ts';
 import type { TrainingState } from './training.ts';
+import type { Tutorial } from './tutorial.ts';
 import type { Release } from './version.ts';
 import type { YMineView } from './yourself.ts';
 
@@ -78,6 +79,17 @@ export interface ManifestEntry {
   ran_at?: string;
   avenue?: string;
   notes?: Record<string, unknown>;
+  // Only on "index": the last rebuild was skipped for disk space (build_index.py), and the last index stayed
+  not_rebuilt?: { free_bytes: number; need_bytes: number; at: string };
+}
+
+// Files of an export nothing read, by "<its folder in imports> :: <folder in it>" (imports.py's unclaimed_ledger).
+export interface UnreadGroup {
+  group: string;
+  files: number;
+  examples: string[];
+  damaged?: string[]; // the first few that are cut short or broken
+  damaged_files?: number;
 }
 
 export interface Stats {
@@ -117,10 +129,12 @@ export interface AgentState { mode: AgentMode; status: AgentStatus; at: string; 
   auto?: 'check' | 'ready'; reason?: 'chrome' | 'no-claude' | 'quit' | 'limit';
   waiting?: string; // running, and waiting in Chrome for the person to do this (a passkey, a sign-in, allowing Claude on a site)
   batch?: boolean; // one of Ask for Everything's: still queued when the app quits, it's set aside (it never started)
+  inboxesOff?: string[]; // the inboxes its session was told are off, when it was told to look in your email
 }
 
 export interface SourceState {
   requestedAt?: string;
+  repeatsFrom?: string; // when an export that comes again by itself was asked for (catalog.ts repeats)
   openedAt?: string; // its export page was last opened from the app
   // A notification or an email that looked like the service saying it's ready; an email from it carries the link.
   readySignal?: { at: string; via: string; text: string; link?: string; sender?: string };
@@ -132,6 +146,7 @@ export interface SourceState {
   saidNeeds?: { note: string; at: string }; // the last "Claude needs you" an automatic look said, not said again for a while
   stepsDone?: number[];
   skipped?: string; // reason
+  unpicked?: boolean; // an account not picked when setting up asked for them (before 0.6): not added yet, there in Add More
   queuedAt?: string; // added to your queue (Add, in Add More): In Progress lists it until it's in your library
   undoSkip?: string; // it had been skipped before it was added (this reason): Undo skips it again
   siteAllowed?: string; // Claude has worked on its site (Claude in the browser asks to allow each site once)
@@ -147,7 +162,8 @@ export interface SourceState {
   notified?: string[];
   failingSince?: string; // a Mac source whose reads have failed since then (main.ts tells you once it's been a while)
   accountName?: string; // other_mail: the folder under corpus/imports/
-  libraryMapping?: string; // when the app's shared mapping for this service was put to use (once: taking it out sticks)
+  libraryMapping?: string; // when the app's shared mapping for this service was put to use (taking it out sticks)
+  libraryMappingIs?: string; // which version of it
 }
 
 export interface FoundFile extends Identified {
@@ -155,6 +171,9 @@ export interface FoundFile extends Identified {
   sourceId: string;
   ignoredAt?: string; // the person chose Ignore: kept here (it's in ignoredFiles too) so the page can show it again
 }
+
+// What the window asks to change: settings, or one switch of a list of what's off.
+export type SettingsPatch = Partial<Settings> & { turn?: { list: 'inboxesOff' | 'historyOff'; id: string; on: boolean } };
 
 export interface Settings {
   autoRefresh: boolean;
@@ -192,10 +211,11 @@ export interface Settings {
   explorePins?: string[]; // the tiles pinned to the top of Explore's home, first pinned first
   introsSeen?: string[]; // the start pages gone past with Continue (renderer/intro.tsx): 'yourself', 'ask'; and 'core', Core Memories' roll-in, once played
   tried?: string[]; // Home's things to try that have been done (shared/home.ts TryId), added to as each one is
+  unlocked?: string[]; // the achievements you've been shown (shared/achievements.ts QUIPS), added to as each one is
 }
 
 export interface AppState {
-  version: 1;
+  version: 2; // 2: accounts not picked are unpicked, not skipped (main/store.ts)
   sources: Record<string, SourceState>;
   found: FoundFile[];
   ignoredFiles: string[]; // "<path>|<size>" the user chose not to import
@@ -210,18 +230,21 @@ export interface AppState {
   agentPausedAt?: string; // Do It for Me's checks couldn't run (Claude Code signed out, say), and you were told then
   readers?: number; // the version of the exports' readers your exports were last read with (main.ts READERS)
   fdaOnAt?: string; // Full Disk Access was last seen on: losing it after an update is then said (status.ts fdaLost)
+  stayedPut?: boolean; // said Not Now to moving to Applications (main/place.ts)
+  zones?: [string, string][]; // the time zones this Mac has been in: from when, and which (main/zones.ts)
   lastVersion?: string; // the newest Homecoming that has run and shown what's new in it (shared/version.ts)
   // The last look for a newer Homecoming (main/updates.ts): when it last worked, the newer version it found and what's
   // new in it, the version a notification was shown for, and when it was last tried (a failed look waits a day too).
   update?: { at?: string; version?: string; releases?: Release[]; notified?: string; tried?: string };
 }
 
-// Which Homecoming this is (shared/version.ts): package.json's version, and the commit and day it was built.
-// modified: built with changes of its own; source: run from Terminal rather than the installed app; from: the folder
-// it was built from, which Update updates.
-export interface BuildInfo { version: string; commit: string | null; modified?: boolean; date: string | null; source?: boolean; from?: string | null }
+// Which Homecoming this is (shared/version.ts): package.json's version, and the day it was built. from: the folder it was
+// built from, which Update updates; download: built to be downloaded (the .dmg), signed with a Developer ID or not.
+export interface BuildInfo { version: string; date: string | null; from?: string | null; download?: 'signed' | 'unsigned' | null }
 
 // A newer Homecoming (main/updates.ts). how: how this copy updates. app: Update, from the clone it was built from;
+// download: Update, which downloads the new one (a signed copy from the .dmg); move: the same, once it's in Applications;
+// page: an unsigned copy from a .dmg, so download it again by hand;
 // terminal: it's run from Terminal, so npm run update there; zip: downloaded as a ZIP, so download it again; other:
 // built from a clone of something else; gone: the folder it was built from isn't there; off: never looked for (the
 // demo, read-only mode, the tests). run: the update going, or how it ended.
@@ -230,20 +253,22 @@ export interface UpdateView {
   checkedAt?: string;
   checking?: boolean;
   available?: { version: string; releases: Release[] };
-  how: 'app' | 'terminal' | 'zip' | 'other' | 'gone' | 'off';
+  how: 'app' | 'download' | 'move' | 'page' | 'terminal' | 'zip' | 'other' | 'gone' | 'off';
   from?: string; // that folder, with ~ for your home folder
-  run?: { state: 'running' | 'failed' | 'done'; step?: string; message?: string; log: string[] };
+  run?: { state: 'running' | 'failed' | 'done'; step?: string; message?: string };
 }
 
-// The Setup Assistant: whether it's finished, where it is, and which web accounts the person said they use.
+// The Setup Assistant: whether it's finished, and where it is.
 export interface Onboarding {
   done: boolean;
   step?: string;
-  chosen?: string[];
   skippedAt?: string; // left before the end: Home offers to carry on
   // Opened again once finished or left, and not left since: a restart (Full Disk Access's Quit & Reopen) comes back to it.
   open?: boolean;
-  // Its second part (the iPhone, accounts and their exports) gone through to the end: Home stops offering it.
+  // What comes after, the first time (shared/tutorial.ts): begun when setting up is done.
+  tutorial?: Tutorial;
+  // From before 0.6, when it asked for your accounts too: the ones picked, and that it was all gone through.
+  chosen?: string[];
   moreDone?: boolean;
 }
 
@@ -258,6 +283,14 @@ export interface JobView {
   finished?: string[];
   startedAt?: string;
   lastLine?: string;
+  // How far it's come (shared/ready.ts): how long each reader takes on a recent Mac, how long the finished ones took and
+  // how many records each brought, when the one it's at started, and how much of that one is done, when it says.
+  plan?: Record<string, number>;
+  took?: Record<string, number>;
+  brought?: Record<string, number>;
+  currentAt?: string;
+  through?: { done: number; total: number };
+  first?: boolean; // this Mac's first read: setting up waits for it (Mail's own run aside)
 }
 
 // Where a source is on its way into the library, which only moves forward: not started (todo), started and not
@@ -294,15 +327,18 @@ export interface SourceView {
   actions: Action[];
   priority: number;
   optional?: boolean;
-  // Not added yet: one the Setup Assistant's second part brings in (the iPhone, an account, a setting that keeps future
-  // history), while that part is still ahead. Listed apart, and not counted as to do or in the percentage.
+  // Not added yet: the iPhone, an account, or a setting that keeps future history, which are yours to add whenever you
+  // like. Listed apart, and not counted as to do or in the percentage.
   later?: boolean;
+  unpicked?: boolean; // later, because you were asked for your accounts (before 0.6) and didn't pick it
   queued?: boolean; // you added it (Add): it's in your queue, In Progress, until it's in
   blockedBy?: string;
   steps?: { text: string; detail?: string; done: boolean }[];
   url?: string;
   progress?: number; // 0..1 when known
   parts?: { name: string; records: number; device?: boolean; artifacts?: Record<string, number> }[];
+  listed?: number; // how many of its records Browse All lists, when not all of them; unlisted: the rest, in words
+  unlisted?: string;
   // iPhone backup: what the phone added to sources merged with the Mac's copy (Messages, calls).
   merged?: { id: string; name: string; fromPhone: number; onlyMac: number }[];
   // What a source holds, in words (shared/contents.ts).
@@ -316,6 +352,7 @@ export interface SourceView {
   onTheWay?: 'waiting' | 'ready' | 'due' | 'late' | 'expired';
   deferred?: boolean; // skipped "for now": kept under Add More's optional ones, not put away
   inboxes?: Inbox[]; // where its "it's ready" email will come, for Look in Gmail and the like (shared/inbox.ts)
+  sortable?: boolean; // a service you added, whose rows no reader knows: AI can sort them
   ignored?: string[]; // files in Downloads the person chose to ignore for this source
   arrived?: boolean; // came home while the window was closed: its banner shows when the window opens again
   // Whether Chrome is signed in to it (py/signins.py, from its session cookie's name and expiry): Do It for Me can then
@@ -356,11 +393,13 @@ export interface Snapshot {
   probeTime?: string;
   corpusPath?: string;
   readOnly: boolean;
+  macName?: string; // what this Mac is called, as AirDrop shows it
   packaged?: boolean; // the installed app (npm run install-app), not run from Terminal: only it can open at login
   // The library's numbers have been read. Before that every source looks empty, so nothing is taken as just arrived.
   loaded?: boolean;
   appleMail?: boolean; // Mail is set up on this Mac: requests by email can be sent from it
   notifyCheck?: NotifyCheck; // the last check of whether this app's notifications are shown
+  loginOff?: boolean; // turned off in System Settings' Login Items, whatever General says (main.ts lookAtLogin)
   demo?: boolean; // a made-up library (scripts/demo.mjs)
   agentInstalled?: boolean; // Claude Code is on this Mac (or the demo's stand-in); whether Do It for Me can run is setup.agent
   // What Claude is at besides each service's own run: its first look at each site (and what it's waiting for you to do
@@ -393,6 +432,7 @@ export interface Snapshot {
   mine?: YMineView | null; // your own trained model, when Query a Past You runs on it
   // What's new since the version that last ran, shown once after an update (shared/version.ts); null once it's seen.
   whatsNew?: Release[] | null;
+  unlocks?: boolean; // achievements pop up as they're unlocked (not in read-only mode, which can't keep that you saw them)
 }
 
 // Export Your Library (main library_export.ts, py/export_library.py): the library in one .zip, saved where you choose.
@@ -422,6 +462,7 @@ export interface SetupView {
   macBrowser: string; // the Mac's own default, by name
   macBrowserId: string | null; // and which of `browsers` it is, when it's one of them
   pageBrowser: string | null; // chosen for export pages (an id), or null for the Mac's default
+  fda: boolean | null; // Full Disk Access, when it's known: without it Mail, notifications and Safari's history can't be read
   agentBrowser: { id: string; name: string } | null; // where Do It for Me works
   agent: AgentReady; // whether Do It for Me can run here
   phone: PhoneInfo | null;
@@ -431,6 +472,7 @@ export interface SetupView {
   devices: { udid: string; device: string; product: string; date: string | null }[];
   device: string | null;
   deviceRead: { device: string; udid: string } | null; // read before, and not the one now read: what came from it is still in the library
+  phoneRead: string | null; // the device whose data is in the library, by name, whichever is picked
 }
 
 // The Ask assistant's settings, and what this Mac has for it.
@@ -452,7 +494,7 @@ export interface ContentGroup { title: string; rows: { label: string; count: num
 // A record as it is, for a source's samples (py/glance.py samples): what it is, when, who, what it says, and a few
 // things from its meta (call length, steps, the repository...).
 export interface SampleRecord {
-  rowid: number; source: string; kind: string; ts: string; ts_end?: string | null; author?: string | null; is_me: boolean;
+  rowid: number; source: string; kind: string; ts: string | null; ts_end?: string | null; author?: string | null; is_me: boolean; // ts: null with no time of its own (a contact)
   thread?: string | null; thread_name?: string | null; title?: string | null; text?: string | null; url?: string | null;
   meta: Record<string, string | number | boolean>;
 }
@@ -516,11 +558,7 @@ export interface ServiceEntry {
 // bridge.py try-mapping: what a mapping finds across the whole export, before anything is saved.
 export interface MappingPreview {
   mapping: { service: string; version: number; items: Record<string, unknown>[] };
-  rules: { describe: string; kind: string; file: string; files: number; items: number; timed: number; first: string | null; last: string | null;
-    sample: { ts?: string; title?: string; text?: string; author?: string }[]; repeats?: number }[]; // repeats: items whose id another has
-  structured: number;
-  mapped: number;
-  unmapped: string[];
+  rules: { describe: string; kind: string; items: number }[]; // items: how many it finds
   error?: string;
 }
 

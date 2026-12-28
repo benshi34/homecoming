@@ -2,8 +2,10 @@
 falls back to the macOS Contacts "me" card. Used to set is_me on emails, chats and exports."""
 
 import json
+import re
 
 from common import CORPUS
+from phones import e164
 
 PATH = CORPUS / "identity.json"
 
@@ -33,6 +35,16 @@ ME = load()
 
 def is_me_name(name):
     return bool(name) and name.strip().lower() in ME["names_l"] | ME["usernames_l"]
+
+
+# A phone number and nothing else, as an app shows one: "+1 (415) 555-0100", with marks around it that keep its order.
+PHONE_SHAPED = re.compile(r"\+?[\d\s().\u2010-\u2013-]{7,}")
+
+
+def is_me_phone(number):
+    """Whether something written as a phone number is one of yours, however each is written."""
+    s = re.sub(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]", "", str(number or "")).strip()
+    return bool(PHONE_SHAPED.fullmatch(s)) and e164(s) in {e164(p) for p in ME["phones"]} - {None}
 
 
 def is_me_email(addr):

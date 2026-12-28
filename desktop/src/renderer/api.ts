@@ -1,6 +1,6 @@
 import type { AskConversation, AskEvent, AskProvider, AskSettings, AskSummary, KeyKind } from '../shared/ask.ts';
 import type { ExploreProgress } from '../shared/explore.ts';
-import type { AskView, DirectoryEntry, ExportPart, LibrarySizes, Onboarding, Settings, Snapshot } from '../shared/types.ts';
+import type { AskView, DirectoryEntry, ExportPart, LibrarySizes, Onboarding, Settings, SettingsPatch, Snapshot } from '../shared/types.ts';
 import type { TrainCompare, TrainingState, TrainSettings, TrainSurvey } from '../shared/training.ts';
 import type { Release } from '../shared/version.ts';
 import type { YConversation, YFaceless, YIdea, YOpened, YPerson, YPortrait, YPortraits, YPush } from '../shared/yourself.ts';
@@ -8,13 +8,14 @@ import type { YConversation, YFaceless, YIdea, YOpened, YPerson, YPortrait, YPor
 export interface Api {
   snapshot(): Promise<Snapshot>;
   onSnapshot(cb: (s: Snapshot) => void): () => void;
-  onToast(cb: (t: { text: string; kind: string; undo?: { sourceId: string; action: string }; about?: string }) => void): () => void; // undo: a button that runs it; about: its source
+  onToast(cb: (t: { text: string; kind: string; undo?: { sourceId: string; action: string }; about?: string }) => void): () => void; // undo: a button that runs it; about: its source; no text: errors about it are over
   onMenu(cb: (cmd: string) => void): () => void;
   action(sourceId: string, action: string, payload?: unknown): Promise<{ ok: boolean; error?: string; id?: string; ids?: string[]; data?: unknown }>;
   dropFiles(files: File[], sourceId: string | null): Promise<{ ok: boolean; error?: string }>;
-  settings(patch: Partial<Settings>): Promise<Settings>;
+  dragApp(): Promise<boolean>; // Homecoming itself, dragged out of the window: into System Settings' Full Disk Access list
+  guide(op: 'close' | 'asked' | 'fit', id: string, height?: number): Promise<void>; // an export's steps, beside its page in your browser (main export_guide.ts)
+  settings(patch: SettingsPatch): Promise<Settings>;
   onboarding(patch: Partial<Onboarding>): Promise<Onboarding>;
-  jobLog(sourceId: string): Promise<string[]>;
   directory(): Promise<DirectoryEntry[]>;
   aiChrome(): Promise<'connected' | 'not connected' | 'no claude code'>; // Do It for Me's Claude in Chrome, there or not
   icons(): Promise<Record<string, [string, string]>>; // brand logos: slug or source id -> [hex, svg path]
@@ -44,7 +45,7 @@ type TrainDone = { ok: true; error?: undefined } | { ok?: undefined; error: stri
 export interface TrainApi {
   (op: { op: 'survey' }): Promise<TrainSurvey | { error: string }>;
   (op: { op: 'check-key' }): Promise<{ ok: true } | { ok: false; text: string }>;
-  (op: { op: 'start'; settings: TrainSettings } | { op: 'pause' | 'resume' | 'discard' | 'own' } | { op: 'use'; model: string | null }): Promise<TrainDone>;
+  (op: { op: 'start'; settings: TrainSettings } | { op: 'pause' | 'resume' | 'pay' | 'discard' | 'own' } | { op: 'use'; model: string | null }): Promise<TrainDone>;
   (op: { op: 'delete'; model: string; here?: boolean }): Promise<TrainDone & { here?: true }>; // here: Tinker couldn't be asked, so only this Mac is left
   (op: { op: 'compare'; model: string }): Promise<TrainCompare[]>;
 }
@@ -65,6 +66,7 @@ export interface YourselfApi {
   (op: { op: 'ideas'; person: YPerson; version: string }): Promise<YIdea[] | YFailed>; // what to text as them, for that you
   (op: { op: 'status' }): Promise<{ state: 'ready' | 'stale' | 'missing' | 'no-library' } | YFailed>; // the lookup file: a quick look
   (op: { op: 'prepare' }): Promise<{ ready: boolean } | YFailed>;
+  (op: { op: 'photos-name' }): Promise<string | null | YFailed>; // the name you said is you in Photos
   (op: { op: 'portraits'; versions: string[] }): Promise<YPortraits | YFailed>; // photos of you for each you, the one shown first
   (op: { op: 'pictures'; photos: YPortrait[] }): Promise<Record<string, string> | YFailed>; // each as a square picture, by its row
   (op: { op: 'faces'; people: YPerson[] }): Promise<Record<string, string> | YFailed>; // a picture of each person there is one of, by their id

@@ -1,16 +1,18 @@
 // Train Your Own: runs the pipeline that trains a model of you (py/train.py; TRAINING.md has the lines between them),
 // answers its Codex messages, and keeps what's shown of it (state.json, beside the run's own folder). The pipeline saves
-// each thing it finishes, so stopping it is always safe: a pause, a quit, a crash, sleep and a Codex limit all end its
-// process, and starting it again goes on from there. This decides when that is.
+// each thing it finishes, so stopping it is always safe: a pause, a quit, a crash and a Codex limit all end its process,
+// and starting it again goes on from there. This decides when that is. Only a training step at Tinker is worth waiting for
+// first: it's paid for.
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AskFix } from '../shared/ask.ts';
-import { addPoint, currentStep, freshSteps, goingRun, pauseWords, TRAIN_DEFAULTS, type TRAIN_SIZES, type TrainCompare, type TrainedModel, type TrainingState, type TrainOp, type TrainPause,
+import { canPay, currentStep, dollars, estimate, freshSteps, goingRun, pauseWords, TRAIN_DEFAULTS, type TRAIN_SIZES, type TrainCompare, type TrainedModel, type TrainingState, type TrainOp, type TrainPause,
   type TrainRun, type TrainScore, type TrainSettings, type TrainStepState, type TrainSurvey } from '../shared/training.ts';
 import { lineSplitter } from './bridge.ts';
+import { logError } from './errors.ts';
 import { childEnv, type Paths } from './paths.ts';
 import { tieToApp } from './tied.ts';
 
@@ -42,15 +44,17 @@ export interface TrainWaits {
   tick: number; // how often a wait is looked at
   pace: number; // the least time watched before saying how long is left
   save: number; // state.json, while only numbers move
+  saving: number; // for the training to save its place, when it's to stop: a little more than it gives itself (train_run.py)
+  woken: number; // for it to say something after the Mac was asleep
 }
-export const WAITS: TrainWaits = { restart: [5_000, 30_000, 120_000], limit: 30 * 60_000, network: 3 * 60_000, other: 30 * 60_000, tick: 15_000, pace: 60_000, save: 5_000 };
+export const WAITS: TrainWaits = { restart: [5_000, 30_000, 120_000], limit: 30 * 60_000, network: 3 * 60_000, other: 30 * 60_000, tick: 15_000, pace: 60_000, save: 5_000, saving: 130_000, woken: 10 * 60_000 };
 // Every wait this long, for the tests.
-export const waitsOf = (ms: number): TrainWaits => ({ restart: [ms, ms, ms], limit: ms, network: ms, other: ms, tick: Math.min(200, ms), pace: ms, save: 200 });
+export const waitsOf = (ms: number): TrainWaits => ({ restart: [ms, ms, ms], limit: ms, network: ms, other: ms, tick: Math.min(200, ms), pace: ms, save: 200, saving: Math.max(ms, 20_000), woken: ms });
 
 const AT_ONCE = 6; // Codex messages under way together
 const PACE_OVER = 15 * 60_000; // the pace is the last quarter hour's
 const TASKPOLICY = '/usr/sbin/taskpolicy';
-const NEEDS_YOU: TrainPause[] = ['signin', 'tinker-key', 'tinker-balance', 'space'];
+const NEEDS_YOU: TrainPause[] = ['signin', 'tinker-key', 'tinker-balance', 'price', 'space'];
 const NO_NAME = 'It needs your name first, since everything it learns starts with who you are. Add it in General.';
 const NO_KEY = 'It needs a Tinker API key. It carries on once you add one.';
 
@@ -142,7 +146,7 @@ export function stepsFrom(raw: unknown): TrainStepState[] {
   });
 }
 
-const WHYS: TrainPause[] = ['you', 'quit', 'limit', 'signin', 'network', 'ai-off', 'tinker-key', 'tinker-balance', 'space', 'other'];
+const WHYS: TrainPause[] = ['you', 'quit', 'limit', 'signin', 'network', 'ai-off', 'tinker-key', 'tinker-balance', 'price', 'space', 'other'];
 const safeId = (x: unknown) => (typeof x === 'string' && /^[\w-]{1,80}$/.test(x) ? x : null);
 
 export function runFrom(raw: unknown): TrainRun | null {
@@ -157,8 +161,7 @@ export function runFrom(raw: unknown): TrainRun | null {
     ...(status === 'paused' ? { pause: { why: oneOf(p?.why, WHYS, 'you'), text: str(p?.text), ...(str(p?.until) ? { until: str(p?.until) } : {}), ...(p?.guess === true ? { guess: true } : {}) } } : {}),
     ...(str(r.error) ? { error: str(r.error) } : {}),
     steps: stepsFrom(r.steps),
-    curve: objs(r.curve).filter((c) => num(c.k) > 0 && typeof c.loss === 'number').map((c) => ({ k: num(c.k), of: num(c.of), loss: num(c.loss) })),
-    cost: num(r.cost), asked: num(r.asked), worked: num(r.worked), ...(model ? { model } : {}),
+    cost: num(r.cost), ...(num(r.most) > 0 ? { most: num(r.most) } : {}), ...(num(r.price) > 0 ? { price: num(r.price) } : {}), worked: num(r.worked), ...(r.began === true ? { began: true as const } : {}), ...(model ? { model } : {}),
   };
 }
 
@@ -183,7 +186,6 @@ function compareFrom(raw: unknown): TrainCompare[] {
   return objs(raw).filter((x) => str(x.id)).map((x) => ({
     id: str(x.id), at: str(x.at), real: str(x.real), yours: str(x.yours), codex: str(x.codex),
     chat: objs(x.chat).filter((m) => str(m.text)).map((m) => ({ who: m.who === 'me' ? 'me' as const : 'them' as const, text: str(m.text) })),
-    ...(['yours', 'codex', 'same'].includes(str(x.better)) ? { better: str(x.better) as TrainCompare['better'] } : {}),
   }));
 }
 
@@ -196,8 +198,8 @@ const readJson = (file: string): unknown => {
 };
 
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
-// How far it has got: whole steps, then the items in the one it's on, then the training steps.
-const reached = (r: TrainRun) => r.steps.reduce((n, s, i) => n + (s.status === 'done' ? 1e6 : i === currentStep(r) ? s.done : 0), 0) + (r.curve.at(-1)?.k ?? 0);
+// How far it has got: whole steps, then the items in the one it's on.
+const reached = (r: TrainRun) => r.steps.reduce((n, s, i) => n + (s.status === 'done' ? 1e6 : i === currentStep(r) ? s.done : 0), 0);
 
 // ----------------------------------------------------------------
 
@@ -210,8 +212,15 @@ export class Train {
   private models: TrainedModel[] = [];
   private using: string | null = null;
   private own = false; // your model is one you train: while it isn't, nothing trains and none is used
+  private leftover: string[] = []; // addresses at Tinker of what's deleted here: kept until Tinker says it's gone too
+  private swept = 0; // when it was last asked to
+  private sweeping = false;
+  private undeleted = false; // and it couldn't be, or didn't
 
   private child: ChildProcess | null = null;
+  private tie: ChildProcess | undefined; // what ends it should the app go without a word
+  private resting = false; // the person paused it, and it's saving its place
+  private heard = 0; // lines from it
   private again: NodeJS.Timeout | null = null; // the next start, after it stopped without a word
   private clock: NodeJS.Timeout | null = null;
   private fails = 0;
@@ -272,6 +281,7 @@ export class Train {
     this.run = runFrom(raw.run);
     this.models = (Array.isArray(raw.models) ? raw.models : []).map(modelFrom).filter((m): m is TrainedModel => !!m);
     this.using = this.models.some((m) => m.id === raw.using) ? str(raw.using) : null;
+    this.leftover = (Array.isArray(raw.leftover) ? raw.leftover : []).filter((p): p is string => str(p).startsWith('tinker://'));
     this.own = typeof raw.own === 'boolean' ? raw.own : !!this.using || goingRun(this.run) || this.run?.status === 'failed'; // one kept before this was said
   }
 
@@ -281,7 +291,7 @@ export class Train {
     try {
       fs.mkdirSync(this.folder, { recursive: true, mode: 0o700 });
       const tmp = `${this.file}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ version: 1, own: this.own, run: this.run, models: this.models, using: this.using }, null, 1), { mode: 0o600 });
+      fs.writeFileSync(tmp, JSON.stringify({ version: 1, own: this.own, run: this.run, models: this.models, using: this.using, leftover: this.leftover }, null, 1), { mode: 0o600 });
       fs.renameSync(tmp, this.file);
     } catch (e) {
       this.host.log(`Couldn't save your model's state: ${(e as Error).message}`);
@@ -291,7 +301,7 @@ export class Train {
   private changed() {
     this.save();
     this.host.awake(this.run?.status === 'running');
-    if (goingRun(this.run) && !this.quitting) this.clock ??= setInterval(() => this.tick(), this.waits.tick);
+    if ((goingRun(this.run) || this.leftover.length) && !this.quitting) this.clock ??= setInterval(() => this.tick(), this.waits.tick);
     else if (this.clock) {
       clearInterval(this.clock);
       this.clock = null;
@@ -307,7 +317,7 @@ export class Train {
   }
 
   view(): TrainingState {
-    return { own: this.own, run: this.run, models: this.models, using: this.using, key: this.host.hasKey() };
+    return { own: this.own, run: this.run, models: this.models, using: this.using, key: this.host.hasKey(), ...(this.undeleted && this.leftover.length ? { undeleted: true as const } : {}) };
   }
 
   // Under way, or waiting to carry on by itself: the app stays for it when its window is closed.
@@ -328,9 +338,10 @@ export class Train {
       case 'check-key': return this.checkKey();
       case 'start': return this.start(settingsFrom(a.settings));
       case 'pause':
-        if (goingRun(this.run)) this.pause('you');
+        this.rest();
         return { ok: true };
       case 'resume': return this.resume();
+      case 'pay': return this.pay();
       case 'discard':
         this.clearRun();
         this.changed();
@@ -345,7 +356,7 @@ export class Train {
         this.using = a.model;
         this.own = a.model !== null;
         // On Codex, nothing is trained: a run going waits, with what it finished, until it's resumed.
-        if (!this.own && goingRun(this.run)) this.pause('you');
+        if (!this.own && goingRun(this.run)) this.rest();
         else this.changed();
         return { ok: true };
       case 'delete': return this.remove(String(a.model), a.here === true);
@@ -364,11 +375,12 @@ export class Train {
     if (of && this.surveyed?.of === of) return this.surveyed.v;
     try {
       const v = await this.py<TrainSurvey>(['survey'], { name: this.host.name() ?? '', zone: zone() }, 5 * 60_000);
-      if (!Array.isArray(v.years) || !Array.isArray(v.people)) throw new Error('It didn’t say what’s there.');
+      if (!Array.isArray(v.years) || !Array.isArray(v.people)) throw new Error('no years or people in what it said');
       this.surveyed = { of, v };
       return v;
     } catch (e) {
-      return { error: this.plain((e as Error).message) };
+      logError('Train Your Own (counting messages)', this.plain((e as Error).message));
+      return { error: 'If it keeps happening, see Setup Checks.' };
     }
   }
 
@@ -381,7 +393,7 @@ export class Train {
       this.poke('tinker-key');
       return { ok: true };
     } catch (e) {
-      this.host.log(`Checking the Tinker key: ${this.plain((e as Error).message, key)}`);
+      logError('Train Your Own (checking the key)', this.plain((e as Error).message, key));
       return { ok: false, text: 'The key couldn’t be checked. Look at your connection and try again.' };
     }
   }
@@ -396,9 +408,10 @@ export class Train {
     try {
       const no = await this.host.blocked();
       if (no) return { error: no.text };
-      this.clearRun();
+      // (With the last one's folder there, its job would be done again: other years, and people since left out.)
+      if (!this.clearRun()) return { error: 'The last training’s files couldn’t be deleted. Try again.' };
       this.own = true;
-      this.run = { id: crypto.randomUUID(), name, settings, startedAt: new Date().toISOString(), status: 'running', steps: freshSteps(), curve: [], cost: 0, asked: 0, worked: 0 };
+      this.run = { id: crypto.randomUUID(), name, settings, startedAt: new Date().toISOString(), status: 'running', steps: freshSteps(), cost: 0, most: estimate(settings).dollars[1], worked: 0 };
       this.fails = 0;
       this.go();
       return { ok: true };
@@ -419,8 +432,26 @@ export class Train {
     }
     this.own = true;
     this.fails = 0;
+    if (this.run?.pause?.why === 'price' && this.run.price) this.run.most = this.run.price; // the yes it was waiting for
     this.go();
     return { ok: true };
+  }
+
+  // The paid model instead of the free one: the examples are the same, and its job is read again when it starts.
+  private pay(): Promise<{ ok: true } | { error: string }> | { error: string } {
+    const run = this.run;
+    if (this.host.readOnly) return { error: this.host.readOnly };
+    if (!run || !canPay(run)) return { error: 'It’s being trained already.' };
+    const file = path.join(this.runDir, 'job.json');
+    const job = obj(readJson(file));
+    const settings: TrainSettings = { ...run.settings, speed: 'paid' };
+    if (!job) return { error: 'It couldn’t be changed. Try again.' };
+    this.pause('you');
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify({ ...job, settings }), { mode: 0o600 });
+    fs.renameSync(`${file}.tmp`, file);
+    run.settings = settings;
+    run.most = run.cost + estimate(settings).dollars[1];
+    return this.resume();
   }
 
   // ---------------------------------------------------------------- the pipeline's process
@@ -436,21 +467,22 @@ export class Train {
     run.status = 'running';
     delete run.pause;
     delete run.error;
+    delete run.price;
     this.halt = null;
     this.looks = { step: '', at: [] };
     this.mark = Date.now();
     this.best = reached(run);
     fs.mkdirSync(this.runDir, { recursive: true, mode: 0o700 });
-    const child = this.spawn(['run', '--dir', this.runDir], key, true);
+    const child = this.spawn(['run', '--dir', this.runDir, '--most', String(run.most ?? estimate(run.settings).dollars[1])], key, true);
     this.child = child;
     let last = ''; // its last words, should it stop without saying why
     const ended = (how: string) => {
       if (child !== this.child) return; // stopped on purpose, or it had said how it ended
       this.child = null;
       this.dropAsks();
-      const words = this.plain(last, key);
-      this.host.log(`Training stopped by itself (${how}). ${words}`.trim());
-      this.stumbled(words);
+      if (this.resting) return this.pause('you');
+      logError('Train Your Own', `stopped by itself (${how}). ${this.plain(last, key)}`);
+      this.stumbled();
     };
     const out = lineSplitter((line) => child === this.child && this.hear(line, key));
     const err = lineSplitter((line) => {
@@ -478,7 +510,8 @@ export class Train {
     if (run && fs.existsSync(TASKPOLICY)) cmd.unshift(TASKPOLICY, '-c', 'utility');
     const child = spawn(cmd[0], cmd.slice(1), { cwd: this.host.paths.repo, env: { ...childEnv(this.host.paths, process.env), ...(key ? { TINKER_API_KEY: key } : {}) }, stdio: ['pipe', 'pipe', 'pipe'], detached: run });
     child.stdin!.on('error', () => undefined); // it had ended: "close" says how
-    tieToApp(child, run);
+    const tie = tieToApp(child, run);
+    if (run) this.tie = tie;
     return child;
   }
 
@@ -486,6 +519,7 @@ export class Train {
   private stop() {
     if (this.again) clearTimeout(this.again);
     this.again = null;
+    this.resting = false;
     const child = this.child;
     this.child = null;
     this.dropAsks();
@@ -497,15 +531,32 @@ export class Train {
     }
   }
 
+  // A step under way at Tinker, which is paid for whether it's kept or not.
+  private get training() {
+    return this.run?.status === 'running' && !!this.child && this.run.steps[currentStep(this.run)].id === 'train';
+  }
+
+  // The person's pause. In training it's asked to save its place first, and says so itself (hear); if it can't, it's ended.
+  private rest() {
+    if (!goingRun(this.run) || this.resting) return;
+    if (!this.training) return this.pause('you');
+    if (this.again) clearTimeout(this.again);
+    this.again = setTimeout(() => this.pause('you'), this.waits.saving);
+    this.resting = true;
+    this.child!.stdin!.write('{"stop": true}\n');
+    this.run!.steps[currentStep(this.run!)].note = 'Saving its place';
+    this.changed();
+  }
+
   // It stopped without a word: started again up to three times, each after a longer wait, then it says so. Getting
   // further than it had starts the count over.
-  private stumbled(text: string) {
+  private stumbled() {
     if (!this.run) return;
     this.work();
     if (reached(this.run) > this.best) this.fails = 0;
     const wait = this.waits.restart[this.fails];
     this.fails++;
-    if (wait === undefined) return this.failed(text || 'It stopped without saying why.');
+    if (wait === undefined) return this.failed();
     this.startIn(wait);
     this.changed();
   }
@@ -517,12 +568,13 @@ export class Train {
     }, ms);
   }
 
-  private failed(text: string) {
+  // text: what's wrong, when it's something to act on. Anything else is in errors.log, and the page says to try again.
+  private failed(text = '') {
     if (!this.run) return;
     this.work();
     this.stop();
     this.run.status = 'failed';
-    this.run.error = text;
+    if (text) this.run.error = text;
     delete this.run.left;
     this.changed();
     this.host.tell('Training stopped', 'Something went wrong. What it finished is saved, so it can try again from there.');
@@ -537,6 +589,7 @@ export class Train {
     this.run.pause = { why, text, ...(until ? { until: new Date(until.at).toISOString(), ...(until.guess ? { guess: true } : {}) } : {}) };
     delete this.run.left;
     delete this.run.error;
+    delete this.run.steps[currentStep(this.run)].note; // (what it was doing)
     this.offline = why === 'network' && !this.host.online();
     this.changed();
     if (!quiet && NEEDS_YOU.includes(why)) this.host.tell('Your model’s training is waiting', pauseWords(this.run.pause, new Date()));
@@ -549,11 +602,13 @@ export class Train {
       m = obj(JSON.parse(line));
     } catch { /* something it printed */ }
     if (!run || !m) return;
+    this.heard++;
     switch (m.type) {
       case 'steps': {
         const was = currentStep(run);
         // Started again, it goes back over what's on file, step by step: one that was done stays done here meanwhile.
         run.steps = stepsFrom(m.steps).map((s, i) => (run.steps[i].status === 'done' ? run.steps[i] : s));
+        if (run.steps.some((s) => s.id === 'train' && s.done)) run.began = true;
         this.look();
         if (currentStep(run) !== was) this.changed();
         else this.moved();
@@ -564,7 +619,6 @@ export class Train {
         return this.pump();
       }
       case 'train':
-        if (num(m.k) > 0 && typeof m.loss === 'number' && Number.isFinite(m.loss)) run.curve = addPoint(run.curve, { k: num(m.k), of: num(m.of), loss: m.loss });
         run.cost = Math.max(run.cost, num(m.cost));
         return this.moved();
       case 'log': return this.host.log(`Training: ${this.plain(str(m.text), key)}`);
@@ -572,23 +626,31 @@ export class Train {
         const why = oneOf(m.why, WHYS, 'other');
         const text = this.plain(str(m.text), key);
         this.host.log(`Training is waiting (${why}). ${text}`.trim());
+        if (why === 'price') {
+          run.price = num(m.price);
+          return this.pause(why, `${run.cost > 0 ? 'With what’s spent already, it' : 'It'} comes to ${dollars(run.price)} at Tinker. You were shown at most ${dollars(run.most ?? estimate(run.settings).dollars[1])}.`);
+        }
         const halt = this.halt?.why === why ? this.halt : null;
         const known = halt?.until ? Date.parse(halt.until) : NaN;
         const guess = why === 'limit' ? this.waits.limit : why === 'network' ? this.waits.network : why === 'other' ? this.waits.other : 0;
         const until = known > Date.now() ? { at: known, guess: false } : guess ? { at: Date.now() + guess, guess: true } : undefined;
-        return this.pause(why, halt?.say || (why === 'other' || why === 'space' ? text : ''), until);
+        // What can't be reached is worth saying only when this Mac is online.
+        return this.pause(why, halt?.say || (why === 'other' || why === 'space' || (why === 'network' && this.host.online()) ? text : ''), until);
       }
       case 'done': return this.finished(m.model);
       case 'error':
-        this.host.log(`Training: ${this.plain(str(m.text), key)}`);
-        return this.failed(this.plain(str(m.text), key) || 'It stopped without saying why.');
+        logError('Train Your Own', this.plain(str(m.raw) || str(m.text), key));
+        return this.failed(this.plain(str(m.text), key));
     }
   }
 
   private finished(raw: unknown) {
     const run = this.run!;
     const model = modelFrom({ ...obj(raw), id: safeId(obj(raw)?.id) ?? run.id });
-    if (!model) return this.failed('It finished without saying where the model is.');
+    if (!model) {
+      logError('Train Your Own', 'it finished without saying where the model is');
+      return this.failed();
+    }
     this.work();
     this.stop();
     this.keepCompare(model.id);
@@ -648,8 +710,6 @@ export class Train {
       const text = await this.host.complete(a.system, a.user, ctl.signal);
       if (ctl.signal.aborted) return;
       this.answer(a.id, { text });
-      if (this.run) this.run.asked++;
-      this.moved();
     } catch (e) {
       if (ctl.signal.aborted) return;
       const x = e as Error & { detail?: string; fix?: AskFix };
@@ -657,7 +717,7 @@ export class Train {
       const t: CodexTrouble = no ? { why: 'ai-off' } : codexTrouble(`${x.detail ?? ''}\n${x.message}`, new Date(), x.fix);
       this.answer(a.id, { error: this.plain(x.message), why: t.why, ...(t.until ? { until: t.until } : {}) });
       if (t.why === 'limit' || t.why === 'signin' || t.why === 'ai-off') this.halt ??= { ...t, say: no ?? (x.fix === 'install' ? 'Codex isn’t on this Mac anymore. It carries on once it is.' : '') };
-      else this.host.log(`Training: a Codex message didn't work (${t.why}): ${this.plain(x.message)}`);
+      else logError('Train Your Own (a Codex message)', this.plain(`${t.why}: ${x.message}\n${x.detail ?? ''}`));
     } finally {
       if (this.asking.get(a.id) === ctl) this.asking.delete(a.id);
       if (!ctl.signal.aborted) this.pump();
@@ -674,6 +734,7 @@ export class Train {
 
   // Waits are kept by the clock on the wall, so a Mac that slept through one goes on when it wakes.
   private tick() {
+    if (Date.now() - this.swept >= this.waits.other) void this.sweep();
     const run = this.run;
     if (run?.status === 'running') return this.moved();
     const p = run?.status === 'paused' ? run.pause : undefined;
@@ -684,7 +745,10 @@ export class Train {
 
   // At launch: what a quit, a crash or a wait that's over since left.
   open() {
-    if (this.host.readOnly || !this.run) return;
+    if (this.host.readOnly) return;
+    if (!this.run && fs.existsSync(this.runDir) && !fs.existsSync(path.join(this.runDir, 'result.json'))) this.clearRun(); // one that couldn't be deleted
+    else void this.sweep();
+    if (!this.run) return;
     const why = this.run.status === 'paused' ? this.run.pause?.why : undefined;
     if (this.run.status === 'running' || why === 'quit' || why === 'ai-off') return this.go();
     this.changed();
@@ -694,6 +758,7 @@ export class Train {
 
   // What it was waiting for came: AI on, signed in, a key that works.
   poke(why: 'ai-off' | 'signin' | 'tinker-key') {
+    if (why === 'tinker-key') void this.sweep();
     if (this.run?.status === 'paused' && this.run.pause?.why === why) this.go();
   }
 
@@ -709,15 +774,28 @@ export class Train {
     else this.changed();
   }
 
-  // The Mac was asleep: its connection to Tinker didn't live through that, so it's started again once the network's back.
+  // The Mac was asleep: its connections didn't live through that, so it's started again once the network's back. A training
+  // step would be paid for again, though, and Tinker may well have it: that's left alone, unless nothing more is heard from it.
   woke() {
-    if (this.run?.status !== 'running' || !this.child) return;
-    this.stop();
-    this.startIn(this.waits.restart[0]);
+    if (this.run?.status !== 'running' || !this.child || this.resting) return;
+    const again = () => {
+      this.stop();
+      this.startIn(this.waits.restart[0]);
+    };
+    if (!this.training) return again();
+    const heard = this.heard;
+    if (this.again) clearTimeout(this.again);
+    const longer = this.run.settings.speed === 'free' ? 12 : 1; // there a step can wait an hour for its turn
+    this.again = setTimeout(() => heard === this.heard && again(), this.waits.woken * longer);
   }
 
   quit() {
     this.quitting = true;
+    if (this.training) { // it saves its place without the app, and is gone in two minutes at most
+      this.child!.stdin!.write('{"stop": true}\n');
+      this.tie?.kill();
+      this.child = null;
+    }
     if (this.run?.status === 'running') this.pause('quit');
     if (this.clock) clearInterval(this.clock);
     this.clock = null;
@@ -726,19 +804,43 @@ export class Train {
 
   // ---------------------------------------------------------------- deleting
 
-  // The run and everything it saved: here, and (best effort) the states it saved at Tinker. Not a trained model.
-  private clearRun() {
+  // The run and everything it saved: here, and the states it saved at Tinker. Not a trained model. Whether its folder is gone.
+  private clearRun(): boolean {
     this.stop();
-    const kept = new Set(this.models.map((m) => m.path));
-    const left = this.pathsOf().filter((p) => !kept.has(p));
-    const key = this.host.key();
-    if (left.length && key) void this.py(['delete'], { paths: left }, 5 * 60_000, key).catch((e: Error) => this.host.log(`Couldn't delete what a run saved at Tinker: ${this.plain(e.message, key)}`));
+    const kept = this.models.map((m) => m.path);
+    this.leftover = [...new Set([...this.leftover, ...this.pathsOf()])].filter((p) => !kept.includes(p));
     this.run = null;
+    this.save(); // the addresses first: nothing else has them once the folder is gone
+    void this.sweep();
     try {
-      fs.rmSync(this.runDir, { recursive: true, force: true });
+      fs.rmSync(this.runDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); // (its process, just ended, may have been writing)
+      return true;
     } catch (e) {
       this.host.log(`Couldn't delete the run's folder: ${(e as Error).message}`);
+      return false;
     }
+  }
+
+  // Deletes at Tinker what's deleted here. What it couldn't is tried again: at the next launch, with a new key, and now and then.
+  private async sweep() {
+    if (!this.leftover.length || this.sweeping || this.host.readOnly) return;
+    this.sweeping = true;
+    this.swept = Date.now();
+    const paths = [...this.leftover];
+    const key = this.host.key();
+    let gone = false;
+    try {
+      gone = !!key && (await this.py<{ failed?: number }>(['delete'], { paths }, 5 * 60_000, key)).failed === 0;
+      if (key && !gone) throw new Error('not all of it was deleted');
+    } catch (e) {
+      logError('Train Your Own (deleting what a run saved at Tinker)', this.plain((e as Error).message, key));
+    }
+    this.sweeping = false;
+    if (gone) this.leftover = this.leftover.filter((p) => !paths.includes(p));
+    this.undeleted = !gone;
+    if (this.quitting) return;
+    this.changed();
+    if (gone) void this.sweep(); // what was added meanwhile
   }
 
   // What the run saved at Tinker, as its log says.
@@ -759,10 +861,11 @@ export class Train {
       const key = this.host.key();
       if (!key) return { error: 'Deleting it from Tinker needs your Tinker API key.', here: true };
       try {
-        const r = await this.py<{ failed?: number }>(['delete'], { paths: [...new Set([model.path, ...(last ? this.pathsOf() : [])])] }, 5 * 60_000, key);
-        if (num(r.failed)) throw new Error(`${num(r.failed)} not deleted`);
+        const r = await this.py<{ failed?: number; refused?: number }>(['delete'], { paths: [...new Set([model.path, ...(last ? this.pathsOf() : [])])] }, 5 * 60_000, key);
+        if (num(r.refused)) return { error: 'Tinker doesn’t let your API key delete it, so it’s still there. Add the key it was trained with in AI Settings, then try again.', here: true };
+        if (r.failed !== 0) throw new Error(`${num(r.failed)} not deleted`);
       } catch (e) {
-        this.host.log(`Couldn't delete your model from Tinker: ${this.plain((e as Error).message, key)}`);
+        logError('Train Your Own (deleting a model at Tinker)', this.plain((e as Error).message, key));
         return { error: 'Tinker didn’t delete it, so it’s still there. Try again in a while.', here: true };
       }
     }
@@ -773,6 +876,8 @@ export class Train {
     }
     fs.rmSync(this.compareFile(id), { force: true });
     if (last && this.run?.model === id) {
+      // From this Mac only, the model stays at Tinker, as was said; what else its run saved there goes when it can.
+      this.leftover.push(...(here ? this.pathsOf().filter((p) => p !== model.path && !this.leftover.includes(p)) : []));
       this.run = null;
       fs.rmSync(this.runDir, { recursive: true, force: true });
     }
@@ -789,8 +894,8 @@ export class Train {
       let out = '';
       let err = '';
       const timer = setTimeout(() => p.kill('SIGKILL'), timeoutMs);
-      p.stdout!.on('data', (d) => (out += d));
-      p.stderr!.on('data', (d) => (err = (err + d).slice(-2000)));
+      p.stdout!.setEncoding('utf8').on('data', (d: string) => (out += d));
+      p.stderr!.setEncoding('utf8').on('data', (d: string) => (err = (err + d).slice(-2000)));
       p.on('error', (e) => {
         clearTimeout(timer);
         reject(e);

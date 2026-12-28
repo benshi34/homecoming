@@ -7,10 +7,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { claudeChecked, DESKTOP, launch, REPO, type Running, type Sandbox, sandbox, sandboxEnv } from './harness.ts';
+import { PY } from '../python.ts';
 
 let sb: Sandbox;
 let run: Running;
-const PY = process.env.UMP_PYTHON || '/usr/local/bin/python3';
 const look = async (name: string) => process.env.UMP_SHOTS && run.page.screenshot({ path: path.join(process.env.UMP_SHOTS, `${name}.png`) });
 // Twenty made-up people, each with a chat: the first texted most, the last least.
 const NAMES = ['Ada Byron', 'Bea Moss', 'Cal Reyes', 'Dot Lim', 'Eli Park', 'Fay Wren', 'Gus Hale', 'Hal Ito', 'Ivy Cole', 'Jo Banks',

@@ -51,6 +51,64 @@ class IdentifyArchiveTests(Sandbox):
     def identify(self, *paths):
         return {Path(r["path"]).name: r for r in jsonout(bridge(["identify", *map(str, paths)], self.home, self.corpus))}
 
+    def test_whatsapp_chats_loose_and_in_other_languages(self):
+        lines = "".join(f"14/01/2024, 15:0{i} - {who}: {x}\n" for i, (who, x) in enumerate((("Luna", "hola"), ("Ada", "gracias"), ("Luna", "bien"))))
+        prose = "Notes about the WhatsApp chat with Luna, on paper.\n1/14/24: call her back.\n"
+        r = self.identify(
+            self.make("WhatsApp Chat with Luna.txt", lines.encode()),
+            self.make("Chat de WhatsApp con Luna.txt", lines.encode()),
+            self.make("luna.txt", lines.encode()),
+            self.make("short.txt", b"14/01/2024, 15:04 - Luna: hola\n"),  # one message, in a file named after nothing
+            self.make("WhatsApp notes.txt", prose.encode()),
+            self.make("Chat de WhatsApp con Luna.zip", zip_bytes({"Chat de WhatsApp con Luna.txt": lines})),
+            self.make("papers.zip", zip_bytes({"notes about whatsapp.txt": prose, "b.txt": "b"})))
+        self.assertEqual({k: v["kind"] for k, v in r.items()}, {
+            "WhatsApp Chat with Luna.txt": "whatsapp_chats", "Chat de WhatsApp con Luna.txt": "whatsapp_chats", "luna.txt": "whatsapp_chats",
+            "short.txt": None, "WhatsApp notes.txt": None, "Chat de WhatsApp con Luna.zip": "whatsapp_chats", "papers.zip": None})
+
+    def test_discords_packages_in_small_letters(self):
+        folder = "messages/c345678901234567890"
+        old = {"account/user.json": "{}", "messages/index.json": "{}", "messages/345678901234567890/messages.csv": "ID,Timestamp,Contents,Attachments"}
+        r = self.identify(self.make("package.zip", zip_bytes({"account/user.json": "{}", "messages/index.json": "{}", f"{folder}/messages.json": "[]"})),
+                          self.make("2020.zip", zip_bytes(old)), self.make("other.zip", zip_bytes({"messages/index.json": "{}", "b.json": "{}"})))
+        self.assertEqual({k: v["kind"] for k, v in r.items()}, {"package.zip": "discord", "2020.zip": "discord", "other.zip": None})
+
+    def test_linkedins_files_with_the_members_id(self):
+        r = self.identify(self.make("export.zip", zip_bytes({"Connections_123456.csv": "First Name", "Profile_123456.csv": "First Name"})))
+        self.assertEqual(r["export.zip"]["kind"], "linkedin")
+
+    def test_slacks_export_of_one_member_as_text(self):
+        r = self.identify(self.make("export.zip", zip_bytes({"channels/general.txt": "[2024-01-15 00:00:00] <ada_l> Tea\n[2024-01-15 00:00:01] <jin> Sure\n"})),
+                          self.make("lists.zip", zip_bytes({"channels/general.txt": "BBC One\nBBC Two\n"})))
+        self.assertEqual({k: v["kind"] for k, v in r.items()}, {"export.zip": "slack", "lists.zip": None})
+
+    def test_twitters_archive_from_before_2018(self):
+        r = self.identify(self.make("tweets.zip", zip_bytes({"index.html": "<html>", "data/js/tweet_index.js": "var tweet_index = []",
+                                                              "data/js/tweets/2016_01.js": "Grailbird.data.tweets_2016_01 = []"})))
+        self.assertEqual(r["tweets.zip"]["kind"], "x")
+
+    def test_photos_in_other_languages_and_spotify_with_only_videos(self):
+        r = self.identify(*(self.make(f"{n}.zip", zip_bytes({f"Takeout/{folder}/Rain.png": "png"}))
+                            for n, folder in enumerate(("Google Zdjęcia/Zdjęcia z 2024", "Google フォト/2024 年の写真", "Google Foto's/Reis"))),
+                          self.make("video.zip", zip_bytes({"MyData/endvideo_0.json": "[]"})))
+        self.assertEqual([v["kind"] for v in r.values()], ["google_photos_drive"] * 3 + ["spotify"])
+
+    def test_metas_older_downloads_and_encrypted_chats(self):
+        chat = json.dumps({"title": "Kites", "participants": [], "messages": []})
+        secret = json.dumps({"participants": ["Ada", "Jin"], "threadName": "Jin", "messages": [{"senderName": "Jin", "text": "Tulips", "timestamp": 1}]})
+        old = {"messages/inbox/kites_12/message_1.json": chat}
+        r = self.identify(
+            self.make("facebook-ada.zip", zip_bytes({**old, "posts/your_posts_1.json": "[]"})),
+            self.make("renamed.zip", zip_bytes({**old, "likes_and_reactions/pages.json": "[]"})),
+            self.make("ada_20211001.zip", zip_bytes({**old, "followers_and_following/followers.json": "[]"})),
+            self.make("whose.zip", zip_bytes(old)),
+            self.make("messages.zip", zip_bytes({"Jin_123.json": secret, "media/a.jpg": "jpg"})),
+            self.make("messages (1).zip", zip_bytes({"messages/Jin_123.json": secret})),
+            self.make("other.zip", zip_bytes({"Jin_123.json": '{"participants": 2}'})))
+        self.assertEqual({k: v["kind"] for k, v in r.items()}, {
+            "facebook-ada.zip": "facebook", "renamed.zip": "facebook", "ada_20211001.zip": "instagram", "whose.zip": None,
+            "messages.zip": "facebook", "messages (1).zip": "facebook", "other.zip": None})
+
     def test_names_as_windows_and_a_mac_write_them(self):
         mac = zip_bytes({"Cafe\u0301/conversations.json": CHATGPT["conversations.json"], "Cafe\u0301/user.json": "{}"})
         mac = patch_headers(mac, flags_off=0x800)  # Archive Utility's: UTF-8 names, without the flag that says so
@@ -150,10 +208,10 @@ class IdentifyArchiveTests(Sandbox):
 
     def test_the_probe_names_mail_sources_as_imports_does(self):
         imp = self.corpus / "imports"
-        for rel in ("hotmail/Inbox.mbox", "mail/Inbox.mbox", "work/Saved/Archive.mbox", "instagram/Outlook.olm", "takeout-1/x.mbox"):
+        for rel in ("hotmail/Inbox.mbox", "mail/Inbox.mbox", "work/Saved/Archive.mbox", "instagram/Outlook.olm", "takeout-1/x.mbox", "school/Old mail/Inbox/Note.eml"):
             (imp / rel).parent.mkdir(parents=True, exist_ok=True)
             (imp / rel).write_text("From x\n")
-        self.assertEqual(sorted(self.probe()["mailbox_sources"]), ["hotmail", "instagram_mail", "mail_mail", "work"])
+        self.assertEqual(sorted(self.probe()["mailbox_sources"]), ["hotmail", "instagram_mail", "mail_mail", "school", "work"])
 
 
 if __name__ == "__main__":

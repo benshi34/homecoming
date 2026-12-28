@@ -115,11 +115,12 @@ def main():
             for r in con.execute(f"select {sel('ZHISTORYITEM', cols)} from ZHISTORYITEM"):
                 entity, ts = ents.get(r["Z_ENT"], ""), from_apple(r["ZCREATETIME"])
                 query = (r["ZQUERY"] or "").strip()
+                put = w.add
                 if ts and (ts[:19], query) in on_phone:
+                    put = w.set_aside  # kept there
                     w.skip(f"recent:{r['Z_PK']}")
                     w.notes["in_the_iphone_backup"] = w.notes.get("in_the_iphone_backup", 0) + 1
                     w.left_out("same_as_another", "ZHISTORYITEM", detail="already brought in from the iPhone backup's Maps", tally=True)
-                    continue
                 coords = {"lat": r["ZLATITUDE"], "lon": r["ZLONGITUDE"]} if r["ZLATITUDE"] or r["ZLONGITUDE"] else {}
                 meta = {"entity": entity, **coords}
                 if "Directions" in entity or entity in ("HistoryMultiPointRoute", "HistoryTransitItem"):
@@ -128,21 +129,21 @@ def main():
                     to = (end or via[-1:] or [None])[0]
                     frm = (start or (via[:1] if len(via) > 1 else []) or [None])[0]
                     title = f"Directions to {to}" if to else "Directions"
-                    w.add(id=f"recent:{r['Z_PK']}", kind="directions", ts=ts, author="me", is_me=True, title=title,
-                          text=title + (f" from {frm}" if frm else ""),
-                          meta=clean({**meta, "from": frm, "to": to, "interrupted": bool(r["ZNAVIGATIONINTERRUPTED"]) or None}))
+                    put(id=f"recent:{r['Z_PK']}", kind="directions", ts=ts, author="me", is_me=True, title=title,
+                        text=title + (f" from {frm}" if frm else ""),
+                        meta=clean({**meta, "from": frm, "to": to, "interrupted": bool(r["ZNAVIGATIONINTERRUPTED"]) or None}))
                 elif query or "Search" in entity:
                     shown = (r["ZLOCATIONDISPLAY"] or "").strip()
-                    w.add(id=f"recent:{r['Z_PK']}", kind="search", ts=ts, author="me", is_me=True, title=query or shown,
-                          text=f"Searched Maps for {query or shown}" + (f" near {shown}" if shown and query else ""),
-                          meta=clean({**meta, "near": shown or None}))
+                    put(id=f"recent:{r['Z_PK']}", kind="search", ts=ts, author="me", is_me=True, title=query or shown,
+                        text=f"Searched Maps for {query or shown}" + (f" near {shown}" if shown and query else ""),
+                        meta=clean({**meta, "near": shown or None}))
                 else:
                     names, lines = place_details(r["ZMAPITEMSTORAGE"] or mixin.get(r["ZMAPITEM"]))
                     name = r["ZCUSTOMNAME"] or (names[0] if names else None)
                     what = place(name, ", ".join(lines) or None) or "a place"
-                    w.add(id=f"recent:{r['Z_PK']}", kind="place_lookup", ts=ts, author="me", is_me=True,
-                          title=name or what, text=f"Looked at {what} in Maps",
-                          meta=clean({**meta, "place": name, "address": ", ".join(lines) or None}))
+                    put(id=f"recent:{r['Z_PK']}", kind="place_lookup", ts=ts, author="me", is_me=True,
+                        title=name or what, text=f"Looked at {what} in Maps",
+                        meta=clean({**meta, "place": name, "address": ", ".join(lines) or None}))
 
         if has("ZFAVORITEITEM", "ZCREATETIME"):
             cols = ("Z_PK", "ZCREATETIME", "ZCUSTOMNAME", "ZMAPITEMNAME", "ZMAPITEMADDRESS", "ZMAPITEMCATEGORY", "ZTYPE",

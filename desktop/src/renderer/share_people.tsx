@@ -16,6 +16,7 @@ import type { People } from '../shared/explore.ts';
 import { count } from '../shared/format.ts';
 import { firstNames, fitPack, longestFirst, packCircles, type Ranked, ribbons, runs, shareFileName, yearsShown } from '../shared/share.ts';
 import { Avatar, tone } from './explore.tsx';
+import { widthOf } from './fit_type.ts';
 import { Glyph } from './icons.tsx';
 import { MadeWith, type PictureSize, ShareSheet, StylePicker, YearTimeline } from './share.tsx';
 
@@ -202,12 +203,13 @@ function Circle({ years, first, totals }: Props) {
         <div className="pp-bubbles" style={{ width: CIRCLE.w, height: CIRCLE.h }}>
           {shown.map((p, i) => {
             const d = Math.max(8, Math.round(2 * rs[i] * k));
+            const name = p.name.trim(), whole = d >= 92 && widthOf(name, 12, 700) <= 0.84 * d - 21; // the tag's most, less its sides
             return (
               <span key={p.key} className={`pp-bubble ${d >= 92 ? 'big' : d >= 56 ? 'mid' : ''}`} style={{ left: at[i].x - d / 2, top: at[i].y - d / 2, width: d, height: d, ...tone(toneOf(p.name)) }}>
                 <Avatar name={p.name} who={p.key} size={d} />
                 {d >= 56 && (
                   <span className="pp-tag">
-                    <b className="truncate">{d >= 92 ? p.name.trim() : firstOf(first, p.name)}</b>
+                    <b className="truncate">{whole ? name : firstOf(first, p.name)}</b>
                     {d >= 92 && <em>{count(p.messages)}</em>}
                   </span>
                 )}

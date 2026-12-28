@@ -2,9 +2,10 @@
 
     python3 desktop/scripts/release_copy.py OUT [--corpus PATH] [--allow TERM ...]
 
-Copies the committed versions (git archive HEAD, so nothing uncommitted and nothing ignored) of README.md, WHAT_TO_TRY.md,
-CHANGELOG.md, .gitignore, desktop/ and connectors/ into OUT, which must not exist yet. The research notes, the evals and the
-experiments stay behind, and so does the demo (npm run demo).
+Copies the committed versions (git archive HEAD, so nothing uncommitted and nothing ignored) of README.md, PRIVACY.md,
+WHAT_TO_TRY.md, CHANGELOG.md, .gitignore, desktop/ and connectors/, and the few files of harness/ and training/ the app
+runs on (SHARED), into OUT, which must not exist yet. The rest of the research, the evals and the experiments stay
+behind, and so does the demo (npm run demo).
 
 Then it scans every text file in OUT for the names, emails, usernames and phone numbers in the corpus's
 identity.json, and the full names of everyone with 20 or more messages in corpus.db, and exits 1 if any turn up.
@@ -27,16 +28,23 @@ import tarfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-PATHS = ["README.md", "WHAT_TO_TRY.md", "CHANGELOG.md", ".gitignore", "desktop", "connectors"]
-DEMO_FILES = ["desktop/scripts/demo.mjs", "desktop/scripts/demo_library.py", "desktop/test/e2e/demo.test.ts", "desktop/test/unit/demo.test.ts"]
+PATHS = ["README.md", "PRIVACY.md", "WHAT_TO_TRY.md", "CHANGELOG.md", ".gitignore", "desktop", "connectors"]
+# What Query a Past You and Train Your Own run on: the files package_mac.mjs builds into the app, and no others of theirs.
+SHARED = [*(f"harness/{n}.py" for n in ("codex_loop", "index", "profiles", "revise", "sqlview", "style_bank", "t3")),
+          "training/build_sft.py", "training/sft_families.py"]
+DEMO_FILES = ["desktop/scripts/demo.mjs", "desktop/scripts/demo_library.py", "desktop/test/e2e/demo.test.ts", "desktop/test/unit/demo.test.ts",
+              "desktop/test/e2e/home.test.ts", "desktop/test/e2e/click_through.test.ts"]  # these play on the demo's library
 NOT_SCANNED = re.compile(r"(^|/)vendor/|services\.json$|service_icons\.json$|world_land\.json$|categories\.json$|link_check\.json$|THIRD_PARTY\.md$")
 
 
 def export(out: Path):
-    tar = subprocess.run(["git", "-C", str(REPO), "archive", "--format=tar", "HEAD", *PATHS], check=True, capture_output=True).stdout
+    tar = subprocess.run(["git", "-C", str(REPO), "archive", "--format=tar", "HEAD", *PATHS, *SHARED], check=True, capture_output=True).stdout
     out.mkdir(parents=True)
     with tarfile.open(fileobj=io.BytesIO(tar)) as t:
         t.extractall(out, filter="data")
+    # The names the research's own runs go by when none are given. The app always gives them.
+    sft = out / "training/build_sft.py"
+    sft.write_text(re.sub(r"(add_argument\('--aliases', default=)'[^']*'", r"\1''", sft.read_text()))
     # The research repo commits its evals on purpose; the release has none.
     gi = out / ".gitignore"
     lines = gi.read_text().splitlines()
@@ -44,6 +52,9 @@ def export(out: Path):
     # Nor the demo (npm run demo): its scripts, its test, its npm script and its part of desktop/README.md.
     for rel in DEMO_FILES:
         (out / rel).unlink()
+    for f in (out / "desktop/test").rglob("*.ts"):  # and every other test that plays on its library: it couldn't run there
+        if re.search(r"from '[./]+/scripts/demo\.mjs'", f.read_text()):
+            f.unlink()
     pkg = out / "desktop/package.json"
     text, n = re.subn(r'\n    "demo": "[^"\n]*",', "", pkg.read_text())
     readme = out / "desktop/README.md"

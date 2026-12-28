@@ -12,10 +12,10 @@ import zlib from 'node:zlib';
 import { after, before, test } from 'node:test';
 import { selfGap, selvesNote, VERBS, versionLabel, versionsOf, type YConversation } from '../../src/shared/yourself.ts';
 import { claudeChecked, confirmClaudeSheet, DESKTOP, launch, REPO, type Running, type Sandbox, sandbox, sandboxEnv, shot, snap as snapOf, undraggable } from './harness.ts';
+import { PY } from '../python.ts';
 
 let sb: Sandbox;
 let run: Running;
-const PY = process.env.UMP_PYTHON || '/usr/local/bin/python3';
 const SHOTS = process.env.UMP_SHOTS;
 const look = async (name: string) => {
   await shot(run.page, name);
@@ -139,7 +139,7 @@ test('Query a Past You waits for AI to be on, as Ask does, then lists who you te
         if ((seen[v] ??= []).at(-1) !== state) seen[v].push(state);
       }
       for (const id of ['yourself-people-loading', 'yourself-loading', 'yourself-preparing']) if (document.querySelector(`[data-testid=${id}]`)) shown.add(id);
-      const said = document.querySelector('[data-testid=yourself-stage] .y-stage-text')?.textContent;
+      const said = document.querySelector('[data-testid=yourself-stage] .verb')?.textContent;
       if (said && stages.at(-1) !== said) stages.push(said);
     };
     new MutationObserver(note).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['data-picture'] });
@@ -409,7 +409,7 @@ test('you on December 15 of a past year: the thread and the library stop there, 
   plan('codex', { answer: 'FIND: Tasca', when: [{ has: 'DRAFT:', answer: 'what dinner lol' }, { has: '\n~ ', answer: 'What dinner?' }] });
   await p.locator('[data-testid=yourself-you][data-version="2024"]').click();
   await p.locator('[data-testid=yourself-you-label]', { hasText: 'You on December 15, 2024' }).waitFor();
-  await p.locator('[data-testid=yourself-note]', { hasText: 'This is you on December 15, 2024. Nothing after that day is known' }).waitFor();
+  await p.locator('[data-testid=yourself-note]', { hasText: 'You on December 15, 2024. Knows nothing after that day.' }).waitFor();
   // Another you is another conversation: what was typed to you now isn't here, and the real thread ends in 2024.
   await p.locator('[data-testid=yourself-real]').nth(1).waitFor();
   assert.deepEqual(await p.locator('[data-testid=yourself-real]').allInnerTexts(), ['are you coming to the lake in July?', 'yes!! driving up friday']);
@@ -420,7 +420,7 @@ test('you on December 15 of a past year: the thread and the library stop there, 
   assert.equal(await past.first().innerText(), 'omg hi, it\'s been forever. what\'s new?');
   const why = p.locator('[data-testid=yourself-idea-peek] .y-peek-why');
   assert.equal(await why.first().innerText(), 'You last texted in June 2024');
-  assert.match(await why.nth(1).innerText(), /for this you|this you's clock/);
+  assert.match(await why.nth(1).innerText(), /^It's /);
   // Alan hadn't written yet: still listed, last, and said so.
   assert.deepEqual(await menuPeople(), ['Grace Hopper\niMessage · 2 messages', 'Alan Turing\niMessage · no messages yet then']);
   await p.locator('[data-testid=yourself-input]').fill('what time was that dinner again');
@@ -486,6 +486,14 @@ test('each you has a picture of you from the months up to its day; the slider is
   assert.equal(await selected(), '2024');
   assert.equal(await slider.getAttribute('aria-valuetext'), 'You on December 15, 2024');
 
+  // Return does what a click on it does: its other photos, in reach of the keyboard; Esc puts you back on the slider.
+  await p.keyboard.press('Enter');
+  await p.locator('[data-testid=yourself-photos]').waitFor();
+  await p.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'yourself-photo');
+  await p.keyboard.press('Escape');
+  await p.locator('[data-testid=yourself-photos]').waitFor({ state: 'detached' });
+  await p.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'yourself-version');
+
   // Clicking the you that's picked offers its other photos: the ones up to its day, not the one from after it.
   await you('2024').click();
   const photos = p.locator('[data-testid=yourself-photos] [data-testid=yourself-photo]');
@@ -514,7 +522,8 @@ test('each you has a picture of you from the months up to its day; the slider is
     const t0 = performance.now();
     const frame = () => {
       seen.push(Number(el.style.getPropertyValue('--k')));
-      if (performance.now() - t0 < 1200) requestAnimationFrame(frame);
+      const t = performance.now() - t0;
+      if (t < 1200 || (t < 6000 && seen.at(-1) !== 1)) requestAnimationFrame(frame); // a busy Mac takes longer to come to rest
       else done(seen);
     };
     requestAnimationFrame(frame);
@@ -700,9 +709,9 @@ test('your model on Claude Code, with your account or a key: it writes the reply
   };
   plan('codex', { answer: 'not from here' });
 
-  await runsOn('claude-code', 'claude-opus-5-6');
-  await p.getByTestId('yourself-provider').filter({ hasText: 'Claude Code · Opus 5.6' }).waitFor();
-  assert.deepEqual(await reply('around till six'), { who: ['claude'], models: ['claude-opus-5-6'] });
+  await runsOn('claude-code', 'claude-opus-5-5');
+  await p.getByTestId('yourself-provider').filter({ hasText: 'Claude Code · Opus 5.5' }).waitFor();
+  assert.deepEqual(await reply('around till six'), { who: ['claude'], models: ['claude-opus-5-5'] });
 
   // A key: asked for right there, then Anthropic's data settings for keys, checked on their own.
   await runsOn('anthropic');
@@ -714,14 +723,14 @@ test('your model on Claude Code, with your account or a key: it writes the reply
   await p.getByTestId('yourself-send').click();
   await confirmClaudeSheet(p);
   await p.getByTestId('yourself-reply').filter({ hasText: 'around till six' }).nth(1).waitFor();
-  assert.deepEqual(await reply('sure, call me'), { who: ['claude'], models: ['claude-sonnet-5-5'] });
+  assert.deepEqual(await reply('sure, call me'), { who: ['claude'], models: ['claude-opus-5-6'] });
 
   // Saved as its own; your assistant's pick and models are what they were.
   const now = await ask();
   assert.deepEqual([now.provider, now.models], [before.provider, before.models]);
-  assert.deepEqual([now.yours, now.yourModels], ['anthropic', { 'claude-code': 'claude-opus-5-6' }]);
+  assert.deepEqual([now.yours, now.yourModels], ['anthropic', { 'claude-code': 'claude-opus-5-5' }]);
   const kept = saved().find((c) => c.version === 'now')!;
-  assert.deepEqual(kept.turns.map((t) => [t.provider, t.model]), [['claude-code', 'claude-opus-5-6'], ['anthropic', 'claude-sonnet-5-5'], ['anthropic', 'claude-sonnet-5-5']]);
+  assert.deepEqual(kept.turns.map((t) => [t.provider, t.model]), [['claude-code', 'claude-opus-5-5'], ['anthropic', 'claude-opus-5-6'], ['anthropic', 'claude-opus-5-6']]);
 
   await runsOn('codex');
   await p.getByTestId('yourself-provider').filter({ hasText: 'Codex · GPT-6.2 Sol' }).waitFor();
@@ -807,23 +816,25 @@ test('a simulated partner runs one exchange by default or the chosen count, usin
   await look('yourself-simulation-dark');
   await p.emulateMedia({ colorScheme: 'light' });
 
-  // A stop on the partner's side leaves no invented text and schedules no more exchanges. Retry just that turn.
+  // A stop on the partner's side leaves no invented text and schedules no more exchanges. Try Again: that one, and the
+  // rest of the two asked for.
   plan('codex', { steps: [{ sleep: 30 }], answer: 'too late' });
   await p.getByTestId('yourself-topic').fill('');
   await start.click();
   await p.locator('[data-testid=yourself-stage][data-stage=partner][aria-label="Writing as Grace Hopper…"]').waitFor();
   await look('yourself-simulate-running');
   // One word, then another.
-  const word = p.locator('[data-testid=yourself-stage] .y-stage-text');
+  const word = p.locator('[data-testid=yourself-stage] .verb');
   const one = await word.innerText();
-  await p.waitForFunction((x) => { const t = document.querySelector('[data-testid=yourself-stage] .y-stage-text')?.textContent; return !!t && t !== x; }, one);
+  await p.waitForFunction((x) => { const t = document.querySelector('[data-testid=yourself-stage] .verb')?.textContent; return !!t && t !== x; }, one);
   assert.ok(isVerb(one) && isVerb(await word.innerText()));
   await p.getByTestId('yourself-stop').click();
   await p.getByTestId('yourself-stopped').waitFor();
   assert.equal(await p.getByTestId('yourself-generated').count(), 3);
   plan('codex', { answer: 'hi!', when: [{ has: 'Write one incoming text', answer: 'hey there' }] });
   await p.getByTestId('yourself-retry').click();
-  await p.getByTestId('yourself-reply').nth(3).waitFor();
+  await p.getByTestId('yourself-reply').nth(4).waitFor();
+  await start.waitFor();
   const last = saved().find((c) => c.version === '2025')!.turns.at(-1)!;
   assert.deepEqual(last.partner, { topic: '' });
   assert.equal(last.texts[0].text, 'hey there');
@@ -832,7 +843,7 @@ test('a simulated partner runs one exchange by default or the chosen count, usin
   await p.getByTestId('yourself-again').click();
   await start.waitFor();
   assert.ok(calls().slice(count).every((c) => !c.system.startsWith('Write one incoming text')));
-  assert.equal(await p.getByTestId('yourself-turn').count(), 4);
+  assert.equal(await p.getByTestId('yourself-turn').count(), 5);
   await automatic.click();
   assert.equal(await automatic.getAttribute('aria-pressed'), 'false');
   assert.equal(await exchanges.count(), 0);
@@ -1098,7 +1109,7 @@ test('turning AI off stops a reply being written, and the page waits for AI agai
   assert.equal((await peekCard()).visible, false);
   assert.deepEqual(Object.values(await lit()), UNLIT());
   await p.evaluate(() => (window as unknown as { api: { settings(x: object): Promise<unknown> } }).api.settings({ aiOn: false }));
-  await p.locator('[data-testid=ask-ai-off]', { hasText: 'Query a Past You uses an AI agent to answer as you' }).waitFor();
+  await p.locator('[data-testid=ask-ai-off]', { hasText: 'Query a Past You uses AI to answer as you' }).waitFor();
   // Stopped, and saved as stopped, a moment after its process is.
   const now = () => saved().find((x) => x.version === 'now')!.turns.at(-1)!;
   for (let i = 0; i < 40 && !now().stopped; i++) await p.waitForTimeout(250);
@@ -1140,7 +1151,7 @@ test('on your own trained model: it answers and looks things up without Codex, w
     await run.page.getByTestId('yourself-start').waitFor();
     // Nobody to start with: a chat with another you, which is there otherwise, is Codex's.
     assert.equal(await run.page.getByTestId('yourself-summary').innerText(), 'Pick who you’ll be.');
-    assert.equal(await run.page.getByTestId('yourself-selves-head').innerText(), 'Another you (written by Codex)');
+    assert.equal(await run.page.getByTestId('yourself-selves-head').innerText(), 'Another you');
     await run.page.getByTestId('yourself-person').filter({ hasText: who }).click();
     await run.page.locator('button[data-action=yourself-begin]').click();
     await run.page.getByTestId('yourself-real').first().waitFor();
@@ -1160,7 +1171,7 @@ test('on your own trained model: it answers and looks things up without Codex, w
   const p = run.page;
   await begin('Alan Turing');
   await p.getByTestId('yourself-provider').getByText('Trained Dec 21').waitFor();
-  assert.equal(await p.getByTestId('yourself-own').innerText(), 'Your own model answers. This chat and what it looks up go to Tinker, at Thinking Machines.');
+  assert.equal(await p.getByTestId('yourself-own').innerText(), 'This chat and parts of your library go to Thinking Machines.');
   assert.equal(await p.getByTestId('yourself-privacy').count() + await p.getByTestId('agent-need').count(), 0, 'nothing about Codex');
 
   // Typed as him: a lookup, then its reply, as it wrote it. Codex isn't asked for anything.
@@ -1218,7 +1229,7 @@ test('on your own trained model: it answers and looks things up without Codex, w
   // Another you: Codex, and the page says so.
   await p.getByTestId('yourself-who').click();
   await p.getByTestId('yourself-menu').getByTestId('yourself-self').last().click();
-  assert.equal(await p.getByTestId('yourself-selves-ai').innerText(), 'Codex writes chats between two yous. Your own model learned from chats with other people.');
+  assert.equal(await p.getByTestId('yourself-selves-ai').innerText(), 'Codex writes chats between two yous.');
   assert.equal(await p.getByTestId('yourself-own').count(), 0);
   assert.match(await p.getByTestId('yourself-provider').innerText(), /Codex/);
   assert.deepEqual(run.errors, []);

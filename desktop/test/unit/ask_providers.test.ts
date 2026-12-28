@@ -12,11 +12,11 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Ask, codexModels } from '../../src/main/ask.ts';
 import { resolvePaths } from '../../src/main/paths.ts';
-import { type AskConversation, type AskEvent, type AskSettings, DEFAULT_ASK, GPT_MODELS, thoughtsOf, yourSettings } from '../../src/shared/ask.ts';
+import { type AskConversation, type AskEvent, type AskSettings, DEFAULT_ASK, GPT_MODELS, NO_LIBRARY, yourSettings } from '../../src/shared/ask.ts';
 import { fakeModelServer } from '../fakes/model_servers.ts';
+import { PY } from '../python.ts';
 
 const DESKTOP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const PY = process.env.UMP_PYTHON || '/usr/local/bin/python3';
 
 let root: string;
 let corpus: string;
@@ -89,7 +89,7 @@ test('Claude Code with your account: tools through the app, and its sandbox keep
   assert.match(results(a.turn.events)[0].text, /^count\(\*\)\n2\n/);
   const ran = claudeLog();
   const arg = (k: string) => ran.args[ran.args.indexOf(k) + 1];
-  assert.equal(arg('--model'), 'claude-sonnet-5-5');
+  assert.equal(arg('--model'), 'claude-opus-5-6');
   assert.equal(arg('--tools'), '');
   assert.equal(arg('--permission-mode'), 'dontAsk');
   for (const f of ['--no-session-persistence', '--strict-mcp-config', '--include-partial-messages']) assert.ok(ran.args.includes(f), f);
@@ -168,7 +168,7 @@ test('a Claude Code from before its thinking could be asked for answers anyway, 
     assert.equal(a.turn.error, undefined);
     assert.equal(a.turn.answer, 'Two events.');
     assert.ok(!claudeLog().args.some((x: string) => x.startsWith('--thinking-display')), 'asked again without it');
-    assert.deepEqual(thoughtsOf(a.turn.events).parts, [], 'its thinking left out: nothing to show');
+    assert.ok(thinking(a.turn.events).every((e) => !e.text), 'its thinking left out');
     plan('claude-plan.json', { answer: 'Three.', notes: false, steps: [] });
     await answer('And now?', a.id);
     assert.ok(!claudeLog().args.some((x: string) => x.startsWith('--thinking-display')), 'remembered');
@@ -206,8 +206,7 @@ test('Codex\'s reasoning comes as its thinking, a stretch at a time, apart from 
   const a = await answer('Where was dinner?');
   assert.equal(a.turn.error, undefined);
   assert.equal(a.turn.answer, 'Found it.');
-  assert.deepEqual(thoughtsOf(a.turn.events).parts, [
-    { kind: 'thought', text: '**Searching your texts**\n\nFor the dinner.' }, { kind: 'looked', n: 1 }, { kind: 'thought', text: '**Reading what came back**' }]);
+  assert.deepEqual(thinking(a.turn.events).map((e) => e.text), ['**Searching your texts**\n\nFor the dinner.', '**Reading what came back**']);
   assert.ok(thinking(a.turn.events).every((e) => typeof e.seconds === 'number' && e.seconds >= 0), 'how long each took');
   await answer('And who with?', a.id);
   assert.doesNotMatch(codexLog().prompt, /Searching your texts|Reading what came back/);
@@ -258,7 +257,54 @@ test('Codex with your ChatGPT sign-in answers one question at a time: two at onc
   }
   assert.ok(Date.now() - t0 >= 2000, `one after the other (${Date.now() - t0} ms)`);
   const second = done(b.id)!.p.conversation!.turns.at(-1)!;
-  assert.ok(second.events.some((e) => e.t === 'notice' && /^Waiting for Codex to finish another answer first/.test((e as { text: string }).text)));
+  const said = [...done(a.id)!.p.conversation!.turns, second].map((t) => t.events.flatMap((e) => (e.t === 'notice' ? [e.text] : [])));
+  assert.deepEqual(said, [[], ['Waiting for another answer to finish…', '']], 'and that it\'s over once it is');
+});
+
+test('Stop while it waits its turn: over at once, the next one still waits, and another picked meanwhile isn\'t asked', async () => {
+  settings.provider = 'codex';
+  settings.models = {};
+  plan('codex-plan.json', { answer: 'Done.', notes: false, steps: [{ sleep: 3 }] });
+  fs.rmSync(path.join(root, 'claude.json'), { force: true });
+  sent = [];
+  const over = (id: string) => sent.find((x) => x.ch === 'ask-done' && x.p.id === id)?.p.conversation!.turns.at(-1);
+  const wait = async (what: string, ok: () => unknown) => {
+    for (const end = Date.now() + 30_000; !ok(); await new Promise((r) => setTimeout(r, 20))) if (Date.now() > end) throw new Error(what);
+  };
+  const [a, b, c] = ['First?', 'Second?', 'Third?'].map((q) => ask.ask(null, q).id);
+  await wait('b waiting', () => sent.some((x) => x.p.id === b && x.p.event?.t === 'notice'));
+  settings.provider = 'claude-code';
+  ask.stop(b);
+  await wait('b over', () => over(b));
+  assert.equal(over(b)!.stopped, true);
+  assert.equal(over(a), undefined, 'the first is still answering');
+  await wait('a over', () => over(a));
+  assert.equal(over(c), undefined, 'the third didn\'t start beside it');
+  const t = Date.now();
+  await wait('c over', () => over(c));
+  assert.ok(Date.now() - t > 2000, 'it began once the first was over');
+  assert.deepEqual([over(c)!.provider, over(c)!.answer], ['codex', 'Done.'], 'by the one it was asked of');
+  assert.ok(!fs.existsSync(path.join(root, 'claude.json')), 'not the one picked since');
+});
+
+test('the app quit while it was answering: opened again, it was stopped, and can be tried again', async () => {
+  settings.provider = 'claude-code';
+  plan('claude-plan.json', { answer: 'Never.', steps: [{ sleep: 30 }] });
+  sent = [];
+  const { id } = ask.ask(null, 'Where was I?');
+  assert.equal(ask.get(id)!.turns[0].stopped, undefined, 'under way');
+  const saved = path.join(root, 'userData', 'ask', `${id}.json`);
+  const cut = fs.readFileSync(saved, 'utf8'); // as it's left on disk
+  ask.stop(id);
+  while (!sent.some((s) => s.ch === 'ask-done')) await new Promise((x) => setTimeout(x, 20));
+  fs.writeFileSync(saved, cut);
+  assert.equal(JSON.parse(cut).turns[0].stopped, undefined);
+  assert.equal(ask.get(id)!.turns[0].stopped, true);
+  plan('claude-plan.json', { answer: 'Here.', steps: [] });
+  sent = [];
+  ask.retry(id);
+  while (!sent.some((s) => s.ch === 'ask-done')) await new Promise((x) => setTimeout(x, 20));
+  assert.deepEqual(ask.get(id)!.turns.map((t) => [t.question, t.answer, t.stopped]), [['Where was I?', 'Here.', undefined]]);
 });
 
 test('Claude Code whose lookup tools didn\'t start: it stops, rather than answer without your data', async () => {
@@ -267,7 +313,7 @@ test('Claude Code whose lookup tools didn\'t start: it stops, rather than answer
   plan('claude-plan.json', { mcp: 'failed', answer: 'I can\'t see any records.', notes: false, steps: [] });
   const a = await answer('Who did I text most?');
   assert.equal(a.turn.answer, '', 'not taken for an answer');
-  assert.match(a.turn.errorDetail ?? '', /^The app's lookup tools didn't start for Claude Code \(failed\), so it stopped rather than answer without your data\./);
+  assert.equal(a.turn.error, NO_LIBRARY);
 });
 
 test('an older Codex, without GPT-6.2 Sol: run with the model the menu shows as its default, the one it is set to', async () => {
@@ -305,8 +351,16 @@ test('an agent that fails says so in plain words, keeps its own under Details, i
   while (!sent.some((x) => x.ch === 'ask-done')) await new Promise((x) => setTimeout(x, 20));
   const c = ask.get(a.id)!;
   assert.deepEqual(c.turns.map((t) => [t.question, t.answer, t.error]), [['Who did I text most?', 'Grace.', undefined]]);
+  assert.ok(!c.turns[0].events.some((e) => e.t === 'notice'), 'that it didn\'t look is worked out as it\'s shown, not kept');
   assert.equal(claudeLog().prompt, 'Who did I text most?');
   assert.equal(ask.list().find((x) => x.id === a.id)?.failed, undefined);
+
+  // An answer it looked nothing up for can be asked again too; one it did, not.
+  plan('claude-plan.json', { answer: 'Grace.', notes: false, steps: [{ tool: 'sql', input: { query: 'select 1' } }] });
+  sent = [];
+  ask.retry(a.id);
+  while (!sent.some((x) => x.ch === 'ask-done')) await new Promise((x) => setTimeout(x, 20));
+  assert.equal(ask.get(a.id)!.turns.length, 1, 'in its place');
   assert.throws(() => ask.retry(a.id), /nothing to try again/);
 
   plan('claude-plan.json', { crash: true });
@@ -322,7 +376,7 @@ test('an agent that fails says so in plain words, keeps its own under Details, i
   plan('codex-plan.json', { fail: 'unexpected status 401 Unauthorized: Your authentication token has expired. Please try signing in again.', reconnects: 2 });
   const b = await answer('Hello?');
   assert.equal(b.turn.error, 'Codex\'s sign-in has expired. Sign In opens ChatGPT\'s sign-in in your browser, to sign in again.');
-  assert.deepEqual(b.events.filter((e) => e.t === 'notice').map((e) => (e as { text: string }).text), ['Reconnecting… (try 1 of 5)', 'Reconnecting… (try 2 of 5)'],
+  assert.deepEqual(b.events.filter((e) => e.t === 'notice').map((e) => (e as { text: string }).text), ['Reconnecting…', 'Reconnecting…'],
     'reconnecting, in plain words while it lasts');
   assert.match(b.turn.errorDetail ?? '', /401 Unauthorized/);
   assert.equal(b.turn.answer, '', '"Looking." on the way isn\'t an answer');
@@ -419,7 +473,8 @@ test('a reply your model (Codex) is writing stops when asked, at once', async ()
 test('many Codex messages at once (Train Your Own): the first alone, renewing the sign-in if it is due, then beside each other', async () => {
   settings.provider = 'claude-code';
   plan('codex-plan.json', { steps: [{ sleep: 2 }], answer: 'yes', notes: false });
-  const inner = ask as unknown as { renewed: number; codexRun(...a: unknown[]): Promise<void> };
+  const inner = ask as unknown as { renewed: number; aMinute: number; codexRun(...a: unknown[]): Promise<void> };
+  inner.aMinute = 6000;
   const real = inner.codexRun;
   let now = 0;
   const seen: number[] = []; // how many were under way as each started
@@ -454,6 +509,55 @@ test('many Codex messages at once (Train Your Own): the first alone, renewing th
     assert.equal(inner.renewed, 0);
   } finally {
     inner.codexRun = real;
+  }
+});
+
+test('many at once: Codex turning them away for being too many has the next start further apart, and an answer you asked for goes first', async () => {
+  settings.provider = 'claude-code';
+  plan('codex-plan.json', { answer: 'yes', notes: false, steps: [] });
+  const inner = ask as unknown as { renewed: number; aMinute: number; paced: number; nextStart: number; asked: number; answeredAt: number; codexRun(...a: unknown[]): Promise<void> };
+  const real = inner.codexRun;
+  const started: number[] = [];
+  inner.codexRun = async function (...a) {
+    started.push(Date.now());
+    await real.apply(this, a);
+  };
+  const send = () => ask.complete('THEM:\nyou there?', 60_000, { system: 'You are Ada Lovelace.', as: { ...settings, provider: 'codex' }, together: true });
+  const again = () => Object.assign(inner, { renewed: Date.now(), nextStart: 0, answeredAt: 0, paced: Date.now(), aMinute: 6000 });
+  try {
+    // One is turned away: Codex gets past that by itself, and a fifth fewer start in a minute, so 0.75 s apart.
+    again();
+    Object.assign(inner, { aMinute: 100, paced: Date.now() - 61_000 });
+    plan('codex-plan.json', { answer: 'yes', notes: false, steps: [], reconnects: 1, says: 'exceeded retry limit, last status: 429 Too Many Requests' });
+    assert.equal(await send(), 'yes');
+    assert.equal(inner.aMinute, 80);
+    assert.equal(await send(), 'yes');
+    assert.equal(inner.aMinute, 80, 'one time, however many hear it');
+    plan('codex-plan.json', { answer: 'yes', notes: false, steps: [] });
+    started.length = 0;
+    await Promise.all([send(), send(), send()]);
+    for (const i of [1, 2]) assert.ok(started[i] - started[i - 1] > 600, `${started[i] - started[i - 1]} ms apart`);
+    // A while without: one more a minute, up to what six at once can get through.
+    Object.assign(inner, { aMinute: 20, nextStart: 0, paced: Date.now() - 3 * 60_000 });
+    await send();
+    assert.equal(inner.aMinute, 21);
+    // One turned away in a training's first seconds is another app's doing: no reason to crawl from then on.
+    Object.assign(inner, { aMinute: 18, nextStart: 0, paced: Date.now() - 61_000 });
+    plan('codex-plan.json', { answer: 'yes', notes: false, steps: [], reconnects: 1, says: '429 Too Many Requests' });
+    await send();
+    assert.equal(inner.aMinute, 14);
+    // One you're waiting for is under way: these wait until it's there.
+    again();
+    plan('codex-plan.json', { steps: [{ sleep: 1.5 }], answer: 'yes', notes: false });
+    started.length = 0;
+    let done = 0;
+    const yours = ask.complete('THEM:\nand you?', 60_000, { system: 'You are Ada Lovelace.', as: { ...settings, provider: 'codex' } }).then(() => (done = Date.now()));
+    await Promise.all([yours, send(), send()]);
+    assert.equal(started.length, 3);
+    assert.ok(started[1] >= done, 'after your answer');
+  } finally {
+    inner.codexRun = real;
+    again();
   }
 });
 

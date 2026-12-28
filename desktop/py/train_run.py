@@ -19,18 +19,25 @@ from types import SimpleNamespace
 
 WAIT = float(os.environ.get("UMP_TRAIN_WAIT") or 1)  # tests: every wait is this many times as long
 SETTLE = 10  # seconds a run that must stop still listens for the answers to what it already asked
+SAVING = 120  # seconds it has to finish a training step and save its place, when it's told to stop
+LEAVING = threading.Event()  # it's been told to, and is on its way out: nobody need be listening any more
 
 
 class Pause(Exception):
-    """The run can't go on now, and can later. `why` is one of training.ts's TrainPause."""
+    """The run can't go on now, and can later. `why` is one of training.ts's TrainPause; `more` goes to the app with it."""
 
-    def __init__(self, why, text):
+    def __init__(self, why, text, **more):
         super().__init__(text)
-        self.why, self.text = why, text
+        self.why, self.text, self.more = why, text, more
 
 
 class Fail(Exception):
-    """Waiting won't help. The text can be shown as it is."""
+    """Waiting won't help. The text can be shown as it is; without one there's nothing to do but try again. raw: what broke, for
+    the app's errors.log."""
+
+    def __init__(self, text="", raw=None):
+        super().__init__(text)
+        self.raw = raw
 
 
 class Halt(Exception):
@@ -54,7 +61,7 @@ def emit(**event):
             sys.stdout.write(line)
             sys.stdout.flush()
         except (BrokenPipeError, ValueError):  # the app is gone
-            os._exit(0)
+            if not LEAVING.is_set(): os._exit(0)
 
 
 def log(text):
@@ -165,6 +172,7 @@ class Codex:
         self.here = threading.local()  # .scope: the list this thread is working down (each)
         self.waiting, self.back, self.n = {}, {}, 0
         self.stopped, self.until = None, 0
+        self.training = False  # a step under way at Tinker is paid for: told to stop, it's finished first (Tune)
 
     def listen(self):
         threading.Thread(target=self._listen, daemon=True).start()
@@ -175,6 +183,7 @@ class Codex:
                 a = json.loads(line)
                 key = self.waiting.get(a.get("id"))
             except (ValueError, AttributeError, TypeError): continue
+            if a.get("stop") is True: self._leave()
             if key is None: continue  # the job again, or an answer to an earlier start's question
             try:
                 if not a.get("error") and isinstance(a.get("text"), str):
@@ -184,7 +193,19 @@ class Codex:
                 self.back[a["id"]] = a
                 self.waiting.pop(a["id"], None)
                 self.now.notify_all()
-        os._exit(0)  # the app closed the line: it's stopping, or gone
+        if not LEAVING.is_set(): os._exit(0)  # the app closed the line: it's stopping, or gone
+
+    def _leave(self):
+        """The app says to stop: at once, or in training when the step under way is done and its place saved, within SAVING seconds."""
+        def now():
+            emit(type="pause", why="you", text="")
+            leave(0)
+        if LEAVING.is_set(): return
+        LEAVING.set()
+        if not self.training: now()
+        late = threading.Timer(SAVING, now)
+        late.daemon = True
+        late.start()
 
     def keep(self, key, text):
         self.lines.add(dict(key=key, text=text))
@@ -244,7 +265,7 @@ class Codex:
             if why in STOPS: raise self.stop(Pause(why, STOPS[why]))
             tried[why] += 1
             if tried[why] > len(TRIES[why]):
-                if why == "network": raise self.stop(Pause("network", "Codex can't be reached."))
+                if why == "network": raise self.stop(Pause("network", "Codex can’t be reached."))
                 raise Unanswered
             self.rest(TRIES[why][tried[why] - 1])
 
@@ -326,14 +347,14 @@ def each(codex, items, do, found, failed, *, at_once=4, worth=None, need=None, t
                         left_behind()
                         results[i] = r
                         count()
-                    elif isinstance(e, Pause): s.error = s.error or e
+                    elif isinstance(e, (Pause, Fail)): s.error = s.error or e  # neither is this item's own trouble
                     elif full(e): s.error = s.error or no_space()
                     else:
                         if not isinstance(e, Unanswered): log(f"One item left out: {where(e)}")
                         s.bad.append((i, "no answer" if isinstance(e, Unanswered) else where(e), isinstance(e, Unanswered)))
                         if len(s.bad) >= 5:
-                            s.error = s.error or (Pause("other", "Codex keeps failing.") if all(b[2] for b in s.bad) else Fail(f"Something went wrong: {s.bad[-1][1]}."))
-            except OSError as x: s.error = s.error or (no_space() if full(x) else Fail(f"Something went wrong: {where(x)}."))
+                            s.error = s.error or (Pause("other", "Codex keeps failing.") if all(b[2] for b in s.bad) else Fail(raw=s.bad[-1][1]))
+            except OSError as x: s.error = s.error or (no_space() if full(x) else Fail(raw=where(x)))
             if s.over or s.error: codex.wake()
 
     count()

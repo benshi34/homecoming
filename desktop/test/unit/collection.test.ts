@@ -20,9 +20,9 @@ test('tracks climb Bronze to Diamond+, saying how far to the next tier; one-offs
   const won = achievements(all, null, 500);
   const t = tracks(won);
   assert.deepEqual(Object.keys(t), ['sources', 'records'], 'what needs the stats waits for them');
-  assert.deepEqual([t.sources.tier, TIERS[t.sources.tier], t.sources.detail, t.sources.goal], [0, 'Bronze', '1 source', 'Silver at 5 sources']);
+  assert.deepEqual([t.sources.tier, TIERS[t.sources.tier], t.sources.detail, t.sources.goal], [0, 'Bronze', '1 source', 'Silver at 10 sources']);
   assert.ok(won.tracks.every((x) => !('next' in x)), 'a medal goes nowhere: any source would bring more records');
-  assert.equal(t.sources.progress, 0, 'Bronze at 1, Silver at 5: none of the way yet');
+  assert.equal(t.sources.progress, 0, 'Bronze at 1, Silver at 10: none of the way yet');
   assert.deepEqual([t.records.tier, t.records.goal, t.records.progress], [-1, 'Bronze at 1,000 records', 0.5], 'not yet Bronze: half way to it');
   const o = ones(won);
   assert.deepEqual([o.mac.earned, o.mac.detail, o.mac.next], [false, '1 of 2 from this Mac', { source: 'notes' }], 'what isn\'t on this Mac doesn\'t count; the one left opens');
@@ -56,6 +56,9 @@ test('from the stats: years back, messages, photos, emails, a writing streak, an
   assert.deepEqual([o.night.earned, o.night.detail], [true, '1 in 3 of your messages after 11 pm']);
   assert.equal(o.early, undefined, 'not an early bird: not shown at all');
   assert.deepEqual(won.oneOffs.map((x) => [x.id, x.earned]), [['mac', true], ['night', true], ['account', false]], 'earned one-offs first');
+  // Only days still to come (a calendar of next year's): no years back, though they have dates.
+  assert.deepEqual([tracks(achievements(all, stats({ first: '2199-03-01', last: '2199-03-18' }), 18)).years].map((x) => [x.tier, x.detail]), [[-1, 'All still to come']]);
+  assert.equal(tracks(achievements(all, stats(), 18)).years.detail, 'Nothing dated yet');
   // Too few messages to say when you write; no messages of yours, no streak.
   const quiet = achievements(all, stats({ first: '2021-01-01', last: '2026-01-01', messages: 4000, mine: { messages: 0, hours: Array(24).fill(0), streak: [0, null, null] } }), 10);
   assert.equal(tracks(quiet).streak, undefined);

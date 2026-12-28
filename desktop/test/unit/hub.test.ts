@@ -54,3 +54,10 @@ test('a search that names one exactly has nothing to add by name; a part of a na
   assert.ok(!namedExactly(searchRows(rows, 'watt'), 'watt'));
   assert.ok(!namedExactly(searchRows(rows, 'Zorblet Stories'), 'Zorblet Stories'));
 });
+
+test('what a service goes by finds it: Gmail is Google\'s, and isn\'t offered as one to add by name', () => {
+  const rows = hubRows([...dir, { slug: 'gmail', name: 'Gmail', domains: ['gmail.com'], category: 'mail' }], views(), [], null);
+  assert.equal(rows.filter((r) => r.name === 'Gmail').length, 0, 'not a second one');
+  assert.deepEqual(searchRows(rows, 'gmail').map((r) => r.sourceId), ['google_takeout']);
+  assert.ok(namedExactly(rows, 'GMAIL') && !namedExactly(rows, 'gma'));
+});

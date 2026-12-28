@@ -6,16 +6,15 @@ and last day, and one thing worth saying (its longest run of days in a row, or i
 whole, what its achievements are worked out from (shared/collection.ts): messages, photos and emails, the hours and days you
 sent messages, and the first and last day of anything.
 
-One pass over the records the sources hold, read-only, in this Mac's own time zone, as glance.py counts them (Health's
+One pass over the records the sources hold, read-only, by the clock where you were then, as glance.py counts them (Health's
 raw samples, contacts, ads and the like aren't something you did and aren't counted).
 
   python3 bridge.py collection < {"groups": {"imessage": ["imessage"], "google": ["gmail", "google_activity"]}}"""
 
 import collections
-import datetime as dt
 import sqlite3
 
-from glance import DAY_KINDS, NOT_ACTIVITY, _day, _plural, _streak, _whole_day, _word
+from glance import DAY_KINDS, NOT_ACTIVITY, _day, _plural, _said, _streak, _word, counted, zones
 
 # A kind that is this much of a source's records names what it holds ("412,880 messages"); otherwise "records".
 MAIN_SHARE = 0.6
@@ -38,17 +37,15 @@ def collection(db_path, groups):
     if not keys:
         return {"sources": {}, "records": 0, "messages": 0, "photos": 0, "emails": 0, "mine": {"messages": 0, "hours": [0] * 24, "streak": [0, None, None]}, "first": None, "last": None}
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
-    con.create_function("whole_day", 2, _whole_day)
+    there = zones.then(db_path)
     q = ",".join("?" * len(keys))
     where = f"source in ({q}) and ts is not null and kind not in ({','.join('?' * len(NOT_ACTIVITY))})"
     args = [*keys, *sorted(NOT_ACTIVITY)]
-    dated = f"kind in ({','.join(repr(k) for k in sorted(DAY_KINDS))}) or length(ts) = 10 or (kind = 'event' and json_extract(meta, '$.all_day') = 1)"
-    day = f"case when {dated} then whole_day(ts, meta) else date(ts, 'localtime') end"
 
     # Per manifest key: its kinds, and its days.
     kinds = collections.defaultdict(collections.Counter)
     days = collections.defaultdict(collections.Counter)
-    for source, kind, d, n in con.execute(f"select source, kind, {day} d, count(*) from records where {where} group by source, kind, d", args):
+    for source, kind, d, _, n in counted(con, "source, kind", where, args, there):
         kinds[source][kind] += n
         if d:
             days[source][d] += n
@@ -56,11 +53,10 @@ def collection(db_path, groups):
     # The messages you sent: the days (for the longest run) and the hours (for when you write).
     hours, sent_days = [0] * 24, collections.Counter()
     mine = f"source in ({q}) and ts is not null and kind = 'message' and is_me = 1"
-    for d, h, timed, n in con.execute(f"select {day} d, cast(strftime('%H', ts, 'localtime') as integer) h, not coalesce(({dated}), 0) t, count(*) "
-                                      f"from records where {mine} group by d, h, t", keys):
+    for _, d, h, n in counted(con, "kind", mine, keys, there):
         if d:
             sent_days[d] += n
-        if timed and h is not None:
+        if h is not None:
             hours[h] += n
     con.close()
 
@@ -77,9 +73,8 @@ def collection(db_path, groups):
             continue
         every.update(k)
         main_kind, main_n = k.most_common(1)[0]
+        main_kind = _said(main_kind, ks)
         one, many = _word(main_kind) if main_n >= MAIN_SHARE * total else ("record", "records")
-        if main_kind == "media" and sid == "spotify":
-            one, many = "play", "plays"  # songs and podcasts, played (media is YouTube's videos watched too)
         years, months = collections.Counter(), collections.Counter()
         for d, n in dd.items():
             years[d[:4]] += n

@@ -2,17 +2,22 @@
 // moving it there. Browsers and Mail leave half-written files behind under temporary names, so a file
 // counts only once its name is final and its size has stopped changing.
 
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { BY_ID } from '../shared/catalog.ts';
 import { mailSource } from '../shared/status.ts';
 import type { Identified } from '../shared/types.ts';
+import { freeBytes } from './library_export.ts';
 
 const PARTIAL = /\.(crdownload|download|part|partial|tmp|opdownload)$|\.partial\.mbox$|^Unconfirmed \d+/i;
 const STILL_WRITING = ['.part', '.crdownload', '.download'];
 const FILE_EXT = /\.(zip|vcf|mbox|olm|vtt|tgz|tar\.gz)$/i;
 // Folders: what an export's zip is called, or (unzipped by Safari) the folder at its top ("Takeout", "Spotify Account Data").
-const EXPORT_NAMES = /^(takeout\b|takeout-|instagram-|facebook-|export-|twitter-|discord|package|my_spotify_data|spotify (account data|extended streaming history)|mydata$|complete_linkedindataexport|basic_linkedindataexport|export_|whatsapp chat)/i;
+const EXPORT_NAMES = /^(apple_health_export|takeout\b|takeout-|instagram-|facebook-|export-|twitter-|discord|package|my_spotify_data|spotify (account data|extended streaming history)|mydata$|complete_linkedindataexport|basic_linkedindataexport|export_|whatsapp chat)/i;
+// Apple Health's export.xml on its own ("Exportieren.xml", "导出.xml": bridge.py looks in it to be sure).
+const HEALTH_XML = /^(export|导出)[^.]*\.xml$/i;
 // What's at the top of an unzipped export whose folder is named after nothing in particular (ChatGPT's "<hash>-<date>", Claude's
 // "data-<date>", a Slack workspace's export): looked for one level down, so other folders cost a directory listing.
 const EXPORT_INSIDE = ['conversations.json', 'your_instagram_activity', 'your_facebook_activity', 'channels.json', 'Takeout', 'StreamingHistory_music_0.json',
@@ -24,7 +29,7 @@ export function looksLikeExport(dir: string): boolean {
   } catch {
     return false;
   }
-  if (names.some((n) => EXPORT_INSIDE.includes(n) || /^Streaming_History|^StreamingHistory/.test(n))) return true;
+  if (names.some((n) => EXPORT_INSIDE.includes(n) || /^Streaming_?History|^end(song|video)(_\d+)?\.json$/.test(n))) return true;
   return names.includes('data') && (() => {
     try {
       return fs.readdirSync(path.join(dir, 'data')).some((n) => n === 'tweets.js' || n === 'account.js');
@@ -45,7 +50,7 @@ export function isPartial(name: string): boolean {
 export function isCandidate(name: string, isDir: boolean): boolean {
   if (isPartial(name) || OUR_EXPORT.test(name)) return false;
   if (isDir) return /\.mbox$/i.test(name) || EXPORT_NAMES.test(name);
-  return FILE_EXT.test(name) || /^(timeline|location-history)\.json$/i.test(name);
+  return FILE_EXT.test(name) || /^(timeline|location-history)( ?\(\d+\))?\.json$/i.test(name) || /whatsapp.*\.txt$/i.test(name) || HEALTH_XML.test(name); // (Android's chat, loose)
 }
 
 // The folder under corpus/imports/ a recognized file goes in.
@@ -69,24 +74,73 @@ export function uniquePath(p: string, exists: (p: string) => boolean = fs.exists
   }
 }
 
-// rename(2) when the file and the corpus share a volume. From another volume (an external drive kept for
-// big exports) the file is copied and the original left where it is.
-export async function moveInto(src: string, destDir: string,
-  rename: (a: string, b: string) => Promise<void> = fs.promises.rename): Promise<{ dest: string; copied: boolean }> {
+// Names files on their way in will have: two of the same name at once (one from Downloads, one dropped) are two files.
+const taken = new Set<string>();
+const sameName = (p: string) => p.normalize('NFC').toLowerCase(); // as the disk sees it
+
+// A copy from another volume that won't fit where the library is.
+export class NoRoom extends Error {
+  readonly need: number;
+  readonly free: number;
+  constructor(need: number, free: number) {
+    super(`needs ${need} bytes, ${free} free`);
+    this.need = need;
+    this.free = free;
+  }
+}
+
+// rename(2) when the file and the corpus share a volume: it takes no more space. From another volume (an external
+// drive kept for big exports) the file is copied, if there's room, and the original left where it is. With `keep` (one
+// picked from outside Downloads: it may have a place there) the original always is: a copy on the same volume shares its
+// blocks (clonefile), so it takes no space either; where it can't, it's an ordinary copy, if there's room.
+export async function moveInto(src: string, destDir: string, rename: (a: string, b: string) => Promise<void> = fs.promises.rename,
+  room: (dir: string) => number = freeBytes, keep = false, clone = cloned): Promise<{ dest: string; copied: boolean }> {
   await fs.promises.mkdir(destDir, { recursive: true });
-  const dest = uniquePath(path.join(destDir, path.basename(src)));
+  const dest = uniquePath(path.join(destDir, path.basename(src)), (p) => taken.has(sameName(p)) || fs.existsSync(p));
+  taken.add(sameName(dest));
   try {
-    await rename(src, dest);
-    return { dest, copied: false };
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
+    if (keep) {
+      if (await clone(src, dest)) return { dest, copied: true };
+    } else {
+      try {
+        await rename(src, dest);
+        return { dest, copied: false };
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
+      }
+    }
+    const st = await fs.promises.stat(src);
+    const need = st.isDirectory() ? await dirSize(src) : st.size;
+    const free = room(destDir);
+    if (need > free) throw new NoRoom(need, free);
     // Copied under a name imports.py leaves alone (.partial: still arriving), then renamed: an import that runs meanwhile
     // doesn't read half of it.
     const part = `${dest}.partial`;
     await fs.promises.rm(part, { recursive: true, force: true });
-    await fs.promises.cp(src, part, { recursive: true, errorOnExist: true, force: false });
-    await fs.promises.rename(part, dest);
+    try {
+      await fs.promises.cp(src, part, { recursive: true, errorOnExist: true, force: false });
+      await fs.promises.rename(part, dest);
+    } catch (e) {
+      await fs.promises.rm(part, { recursive: true, force: true }); // half a copy, taking up what room there was
+      throw e;
+    }
     return { dest, copied: true };
+  } finally {
+    taken.delete(sameName(dest));
+  }
+}
+
+async function cloned(src: string, dest: string): Promise<boolean> {
+  if ((await fs.promises.stat(src)).dev !== (await fs.promises.stat(path.dirname(dest))).dev) return false;
+  const part = `${dest}.partial`; // imports.py leaves it alone until it's whole
+  await fs.promises.rm(part, { recursive: true, force: true });
+  try {
+    await promisify(execFile)('/bin/cp', ['-cRHp', src, part]); // Node's own copy doesn't share
+    await fs.promises.rename(part, dest);
+    return true;
+  } catch {
+    await fs.promises.rm(part, { recursive: true, force: true });
+    return false;
   }
 }
 
@@ -138,6 +192,10 @@ export class FolderWatcher {
           this.quiet = null;
           void this.scan();
         }, QUIET_MS);
+      });
+      this.watcher.on('error', () => { // the folder went (a disk unplugged): polling covers it
+        this.watcher?.close();
+        this.watcher = null;
       });
     } catch {
       /* the folder may not exist yet; polling covers it */

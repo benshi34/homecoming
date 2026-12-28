@@ -105,5 +105,142 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(rs[0]["thread_name"], "Greetings")
 
 
+def claude_session(home, slug, sid, cwd, texts):
+    d = home / ".claude/projects" / slug
+    d.mkdir(parents=True, exist_ok=True)
+    rows = [{"type": "user", "uuid": f"{sid}-{i}", "sessionId": sid, "cwd": cwd, "timestamp": f"2026-10-20T10:0{i}:00Z",
+             "message": {"role": "user", "content": t}} for i, t in enumerate(texts)]
+    (d / f"{sid}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+class LeaveOutTests(unittest.TestCase):
+    """$CORPUS_DIR/ai_coding.json's leave_out: sessions run in those folders aren't read, and what an earlier run kept
+    of them goes."""
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.home, self.corpus = Path(t.name) / "home", Path(t.name) / "corpus"
+        self.corpus.mkdir(parents=True)
+        h = str(self.home)
+        claude_session(self.home, "-Users-ada-src-app", "keep", f"{h}/src/app", ["fix the login bug"])
+        claude_session(self.home, "-Users-ada-evals-run-3", "eval", f"{h}/evals/run-3/item", ["HELDOUT-ALPHA"])
+        claude_session(self.home, "-private-var-folders-xy-T-tmp1", "tmp", "/private/var/folders/xy/T/tmp1", ["HELDOUT-BETA"])
+        days = self.home / ".codex/sessions/2026/10/20"
+        days.mkdir(parents=True)
+        def rollout(name, rows):
+            (days / f"rollout-{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        # A session in a left-out folder, and a fork of it made somewhere else: the fork's copy of it is left out too.
+        rollout("a", [meta("E", "2026-10-20T09:00:00Z", cwd=f"{h}/evals/run-4"),
+                      msg("user", "HELDOUT-GAMMA", "2026-10-20T09:00:01Z")])
+        rollout("b", [meta("F", "2026-10-20T09:10:00Z", forked="E", cwd=f"{h}/src/app"),
+                      meta("E", "2026-10-20T09:00:00Z", cwd=f"{h}/evals/run-4"),
+                      msg("user", "HELDOUT-GAMMA", "2026-10-20T09:00:01Z"),
+                      msg("user", "now the real question", "2026-10-20T09:10:01Z")])
+
+    def configure(self, leave_out):
+        (self.corpus / "ai_coding.json").write_text(json.dumps({"leave_out": leave_out}))
+
+    def test_sessions_in_left_out_folders_are_not_read(self):
+        self.configure(["~/evals", "/var/folders/xy/*"])
+        texts = " ".join(r["text"] for r in run(self.home, self.corpus))
+        self.assertIn("fix the login bug", texts)
+        self.assertIn("now the real question", texts)
+        self.assertNotIn("HELDOUT", texts)
+
+    def test_what_an_earlier_run_kept_goes(self):
+        before = " ".join(r["text"] for r in run(self.home, self.corpus))
+        self.assertIn("HELDOUT-ALPHA", before)  # nothing set: everything is read
+        self.configure(["~/evals/run-*", "/private/var/folders/xy"])
+        recs = run(self.home, self.corpus)
+        self.assertNotIn("HELDOUT", " ".join(r["text"] for r in recs))
+        self.assertIn("fix the login bug", " ".join(r["text"] for r in recs))
+
+    def test_a_session_that_ever_works_in_a_left_out_folder_is_left_out_whole(self):
+        h = str(self.home)
+        d = self.home / ".claude/projects/-home"
+        d.mkdir(parents=True)
+        rows = [{"type": "user", "uuid": f"mv-{i}", "sessionId": "mv", "cwd": cwd, "timestamp": f"2026-10-21T10:0{i}:00Z",
+                 "message": {"role": "user", "content": text}}
+                for i, (cwd, text) in enumerate([(h, "plan the week"), (f"{h}/evals/run-9", "HELDOUT-DELTA")])]
+        (d / "mv.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        before = " ".join(r["text"] for r in run(self.home, self.corpus))
+        self.assertIn("plan the week", before)  # nothing set: all of it
+        self.configure(["~/evals"])
+        texts = " ".join(r["text"] for r in run(self.home, self.corpus))
+        self.assertNotIn("HELDOUT-DELTA", texts)
+        self.assertNotIn("plan the week", texts)  # said elsewhere, by the same session, and kept by the run before: gone too
+        self.assertIn("fix the login bug", texts)
+
+    def test_a_list_that_cant_be_used_stops_the_read_and_keeps_what_was_there(self):
+        run(self.home, self.corpus)
+        kept = (self.corpus / "normalized/ai_coding.jsonl").read_text()
+        env = {**os.environ, "HOME": str(self.home), "CORPUS_DIR": str(self.corpus), "CODEX_HOME": str(self.home / ".codex")}
+        for bad in ('{"leave_out": ["~/evals",]}', '{"leave_out": "~/evals"}', '["~/evals"]'):
+            (self.corpus / "ai_coding.json").write_text(bad)
+            r = subprocess.run([sys.executable, "ai_coding.py"], cwd=CONNECTORS, env=env, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertIn("ai_coding.json", r.stderr)
+            self.assertEqual((self.corpus / "normalized/ai_coding.jsonl").read_text(), kept, bad)
+
+    def test_what_a_left_out_folder_kept_out_is_recorded(self):
+        self.configure(["~/evals"])
+        run(self.home, self.corpus)
+        ledger = (self.corpus / "left_out/ai_coding.jsonl").read_text()
+        self.assertIn("in_a_folder_you_left_out", ledger)
+        self.assertNotIn("HELDOUT", ledger)
+
+    def test_a_folder_only_sharing_a_prefix_stays(self):
+        self.configure(["~/src/ap"])
+        self.assertIn("fix the login bug", " ".join(r["text"] for r in run(self.home, self.corpus)))
+
+    def test_resumed_codex_session_in_a_left_out_folder_is_left_out_whole(self):
+        days = self.home / ".codex/sessions/2026/10/21"
+        days.mkdir(parents=True)
+        messages = []
+        for n, (name, cwd, text) in enumerate([("a", self.home / "src/app", "plan the migration"),
+                                              ("b", self.home / "evals/run-9", "HELDOUT-RESUMED"),
+                                              ("c", self.home / "src/app", "finish the migration")]):
+            start = f"2026-10-21T09:{n}0:00Z"
+            messages.append(msg("user", text, f"2026-10-21T09:{n}0:01Z"))
+            rows = [meta("resumed", start, cwd=str(cwd)), *messages]
+            (days / f"rollout-{name}-resumed.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        before = run(self.home, self.corpus)
+        self.assertEqual([r["text"] for r in before if r["thread"] == "resumed"],
+                         ["plan the migration", "HELDOUT-RESUMED", "finish the migration"])
+        self.configure(["~/evals"])
+        after = run(self.home, self.corpus)
+        self.assertEqual([r["text"] for r in after if r["thread"] == "resumed"], [])
+        self.assertIn("fix the login bug", " ".join(r["text"] for r in after))
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class CodexMemoryTests(unittest.TestCase):
+    def test_a_big_history_is_read_a_file_at_a_time(self):
+        # 120 sessions of ~400 KB each (48 MB), a few resumed and forked: the reader holds about one file, not them all
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        days = Path(t.name) / ".codex/sessions/2026/10/01"
+        days.mkdir(parents=True)
+        big = "x" * 40_000
+        # and one session whose file is mostly tool output (20 MB): only its messages are kept, not the file
+        noise = {"type": "response_item", "timestamp": "2026-10-01T02:00:00Z", "payload": {"type": "function_call_output", "output": "y" * 200_000}}
+        (days / "rollout-2026-10-01T00-00-999.jsonl").write_text("".join(json.dumps(r) + "\n" for r in
+            [meta("TOOLS", "2026-10-01T02:00:00Z"), msg("user", "run it", "2026-10-01T02:00:01Z"), *[noise] * 100]))
+        for i in range(120):
+            forked = f"S{i - 1}" if i % 10 == 9 else None
+            rows = [meta(f"S{i}", f"2026-10-01T00:{i // 60:02d}:{i % 60:02d}Z", forked=forked)]
+            rows += [msg("user" if k % 2 else "assistant", f"{i}-{k} {big}", f"2026-10-01T01:00:{k:02d}Z") for k in range(10)]
+            (days / f"rollout-2026-10-01T00-00-{i:03d}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        code = ("import tracemalloc, ai_coding\n"
+                "class W:\n    notes = {}\n    def add(self, **r): self.n = getattr(self, 'n', 0) + 1\n    def left_out(self, *a, **k): pass\n"
+                "w = W(); tracemalloc.start(); ai_coding.codex(w)\n"
+                "print(w.n, tracemalloc.get_traced_memory()[1] // 2**20)")
+        env = {**os.environ, "HOME": t.name, "CODEX_HOME": str(Path(t.name) / ".codex")}
+        r = subprocess.run([sys.executable, "-c", code], cwd=CONNECTORS, env=env, capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        n, peak_mb = map(int, r.stdout.split())
+        self.assertGreater(n, 1000)
+        self.assertLess(peak_mb, 12, "peak MiB while reading 48 MB of sessions")

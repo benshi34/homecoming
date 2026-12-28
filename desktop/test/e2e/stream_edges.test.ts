@@ -6,9 +6,9 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { launch, REPO, type Running, type Sandbox, sandbox, sandboxEnv } from './harness.ts';
+import { launch, REPO, type Running, type Sandbox, sandbox, sandboxEnv, shot } from './harness.ts';
+import { PY } from '../python.ts';
 
-const PY = process.env.UMP_PYTHON || '/usr/local/bin/python3';
 let sb: Sandbox | undefined;
 let run: Running | undefined;
 after(async () => {
@@ -50,12 +50,11 @@ test('a month whose records are all left out is empty, and the one before has it
     { id: 'c1', source: 'calls', kind: 'call', ts: '2026-08-20T18:00:00Z', thread_name: 'Grace Hopper', meta: { direction: 'outgoing', seconds: 300 } },
   ]);
   const p = await openStream();
-  assert.match(await p.locator('.explore-hero').innerText(), /0\s+events in September 2026[\s\S]*2 records aren't events/);
+  assert.match(await p.locator('.explore-hero').innerText(), /0\s+events in September 2026/);
   await p.locator('[data-testid=stream-none]').waitFor();
   assert.equal(await p.locator('[data-testid=stream-day-jump]').count(), 30);
   assert.equal(await p.locator('[data-testid=stream-day-jump]:not([disabled])').count(), 0);
   assert.equal((await p.locator('[data-testid=stream-kind-all]').innerText()).replace(/\s+/g, ' '), 'Everything 0');
-  assert.match(await p.locator('[data-testid=stream-file]').innerText(), /isn't saved as a file yet/, 'no file for a month with no events');
   await p.click('[data-testid=stream-prev]');
   await p.locator('[data-testid=stream-event]').first().waitFor({ timeout: 60_000 });
   assert.equal(await p.locator('[data-testid=stream-event]').count(), 1);
@@ -75,7 +74,8 @@ test('a corpus with no dated records: this month, empty, and nothing to step to'
   await start([{ id: 'x1', source: 'contacts', kind: 'contact', title: 'Grace Hopper' }]);
   const p = await openStream();
   assert.match(await p.locator('.explore-hero').innerText(), /0\s+events in/);
-  await p.locator('[data-testid=stream-none]').waitFor();
+  await p.locator('[data-testid=stream-none]', { hasText: 'Nothing in your library is from this month or earlier.' }).waitFor();
+  await shot(p, 'stream-no-dates');
   assert.equal(await p.locator('[data-testid=stream-month] option').count(), 1, 'the month it shows');
   assert.equal(await p.locator('[data-testid=stream-prev]').isDisabled(), true);
   assert.equal(await p.locator('[data-testid=stream-next]').isDisabled(), true);

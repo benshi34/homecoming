@@ -276,6 +276,12 @@ class MessageTests(Base):
         self.run_import()
         (r,) = self.of("messenger", "message")
         self.assertEqual((r["text"], r["thread"], r["ts"]), ("One file per chat", "grace_hopper_10", iso(T)))
+        # Or all of them at the top, with the media in a folder beside them.
+        e2ee["messages"][0]["media"] = [{"uri": "./media/kite.jpg"}]
+        self.zip("facebook/messages.zip", {"grace_hopper_10.json": e2ee, "media/kite.jpg": b"jpg"})
+        self.run_import()
+        (r,) = self.of("messenger", "message")
+        self.assertEqual((r["text"], r["thread"], [Path(x).name for x in r["meta"]["files"]]), ("One file per chat\n[photo]", "grace_hopper_10", ["kite.jpg"]))
 
     @unittest.expectedFailure  # Instagram's single messages.json (before Dec 2020) is left as records: usernames, not names, so it can't be matched to a newer export's copy of the same chats
     def test_instagram_before_2021_one_messages_json(self):
@@ -284,6 +290,85 @@ class MessageTests(Base):
             {"sender": "ada_l", "created_at": "2019-09-30T10:01:00.000000+00:00", "text": "Old reply"}]}]})
         self.run_import()
         self.assertEqual(sorted((r["text"], r["is_me"]) for r in self.of("instagram", "message")), [("Old DM", False), ("Old reply", True)])
+
+
+class SecondExportTests(Base):
+    """The same account's download again, later: the first one plus a little more."""
+
+    def twice(self, first, second, app="facebook", folder="inbox/grace_123456789", again=None):
+        root = {"facebook": FB, "instagram": IG}[app]
+        self.zip(f"{app}/{app}-ada-2026-01-05-AbCd.zip", {f"{root}{folder}/message_1.json": first})
+        self.zip(f"{app}/{app}-ada-2026-02-05-EfGh.zip", {f"{root}{again or folder}/message_1.json": second})
+        self.run_import()
+        return sorted(self.of("messenger" if app == "facebook" else app, "message"), key=lambda r: r["ts"])
+
+    def test_a_group_thats_been_renamed_is_one_chat(self):
+        people = ["Ada Lovelace", "Grace Hopper", "Alan Turing"]
+        one = [msg("Ada Lovelace", T, "Pier 5"), msg("Grace Hopper", T + 1, "Tea?")]
+        got = self.twice(thread("tea", people, one), thread("supper", people, [*one, msg("Alan Turing", T + 2, "Supper instead?")]),
+                         folder="inbox/tea_987654321", again="inbox/supper_987654321")
+        self.assertEqual([(r["text"], r["thread"], r["thread_name"]) for r in got],
+                         [(x, "tea_987654321", "supper") for x in ("Pier 5", "Tea?", "Supper instead?")], "its first folder, its name now")
+
+    def test_what_happened_to_a_message_since(self):
+        two = ["Grace Hopper", "Ada Lovelace"]
+        heart = {"reaction": "❤", "actor": "Grace Hopper", "timestamp": T + 50}
+        first = [msg("Ada Lovelace", T, "Kites?", reactions=[{"reaction": "👍", "actor": "Alan Turing"}]), msg("Grace Hopper", T + 1, "The code is 4417"),
+                 msg("Grace Hopper", T + 2, "See you at 5"), msg("Alan Turing", T + 3, "ok"), msg("Alan Turing", T + 4, "Alan Turing sent an attachment."),
+                 msg("Grace Hopper", T + 5, "Bye")]
+        second = [msg("Ada Lovelace", T, "Kites?", reactions=[{"reaction": "😂", "actor": "Alan Turing"}, heart]), msg("Grace Hopper", T + 1, is_unsent=True),
+                  msg("Grace Hopper", T + 2, "See you at 6"), msg("Facebook user", T + 3, "ok"), msg("Alan M. Turing", T + 4, "Alan M. Turing sent an attachment."),
+                  msg("Grace Hopper", T + 5, "Bye")]
+        got = self.twice(thread("Grace Hopper", two, first), thread("Grace Hopper", two, second))
+        self.assertEqual([(r["text"], r["author"]) for r in got if r["ts"] != iso(T + 2)], [
+            ("Kites?", "me"), ("The code is 4417", "Grace Hopper"), ("ok", "Alan Turing"), ("Alan Turing sent an attachment.", "Alan M. Turing"), ("Bye", "Grace Hopper")])
+        self.assertEqual(got[0]["meta"]["reactions"], [{"who": "Alan Turing", "reaction": "😂"}, {"who": "Grace Hopper", "reaction": "❤", "ts": iso(T + 50)}])
+        self.assertEqual(got[1]["meta"], {"unsent": True}, "taken back since: what it said is kept, and that it was")
+        before, after = sorted((r for r in got if r["ts"] == iso(T + 2)), key=lambda r: r["text"])
+        self.assertEqual((before["text"], before["meta"]), ("See you at 5", {"tier": "superseded", "replaced_by": after["id"]}))
+        self.assertEqual((after["text"], after.get("meta")), ("See you at 6", None))
+
+    def test_a_photo_that_came_with_only_one_of_them(self):
+        root = f"{FB}inbox/grace_123456789/photos/"
+        chat = lambda folder: thread("Grace Hopper", ["Grace Hopper", "Ada Lovelace"], [  # noqa: E731
+            msg("Grace Hopper", T, photos=[{"uri": f"{FB}inbox/{folder}/photos/1.jpg"}])])
+        self.zip("facebook/facebook-ada-2026-01-05-AbCd.zip", {f"{FB}inbox/grace_123456789/message_1.json": chat("grace_123456789"), f"{root}1.jpg": b"jpg"})
+        self.zip("facebook/facebook-ada-2026-02-05-EfGh.zip", {f"{FB}inbox/gracehopper_123456789/message_1.json": chat("gracehopper_123456789"),
+                                                               f"{FB}inbox/gracehopper_123456789/photos/1.jpg": b"jpg"})
+        self.run_import()
+        (r,) = self.of("messenger", "message")
+        self.assertEqual(len(r["meta"]["files"]), 1)
+        self.assertNotIn("facebook_files", self.recs, "the second copy is the message's too, not left over")
+
+    def test_unzipped_or_not_its_lists_are_read_once(self):
+        # Safari unzips a download into a folder named after it; a list's parts are cut elsewhere once it has grown.
+        like = lambda who, t: {"title": who, "string_list_data": [{"href": f"https://www.instagram.com/p/{who}/", "value": "👍", "timestamp": t}]}  # noqa: E731
+        post = lambda n, t, caption: {"media": [{"uri": f"media/posts/202609/{n}.jpg", "creation_timestamp": t, "title": caption}]}  # noqa: E731
+        self.folder("instagram/instagram-ada_l-2026-01-05-AbCd", {
+            "your_instagram_activity/likes/liked_posts.json": {"likes_media_likes": [like("grace_h", T)]},
+            "your_instagram_activity/media/posts_1.json": [post("a", T, "Kites"), post("b", T, "Boats"), post("c", T, ""), post("d", T, "")],
+            "media/posts/202609/a.jpg": b"a"})
+        self.folder("instagram/instagram-ada_l-2026-02-05-EfGh", {
+            "your_instagram_activity/likes/liked_posts.json": {"likes_media_likes": [like("alan_t", T + 9), like("grace_h", T)]},
+            "your_instagram_activity/media/posts_1.json": [post("z", T + 9, "New"), post("a", T, "Kites, all of them")],
+            "your_instagram_activity/media/posts_2.json": [post("b", T, "Boats"), post("c", T, ""), post("d", T, "")],
+            "media/posts/202609/a.jpg": b"a", "media/posts/202609/b.jpg": b"b"})
+        self.run_import()
+        self.assertEqual(sorted(r["title"] for r in self.of("instagram_activity", "reaction")), ["alan_t", "grace_h"])
+        posts = self.of("instagram_activity", "post")
+        self.assertEqual(sorted(r["text"].partition("\n")[2] for r in posts), ["", "", "Title: Boats", "Title: Kites", "Title: Kites, all of them", "Title: New"])
+        was, now = (next(r for r in posts if r["text"].endswith(x)) for x in ("Title: Kites", "all of them"))
+        self.assertEqual((was["meta"].get("tier"), was["meta"].get("replaced_by")), ("superseded", now["id"]), "its caption was changed")
+        (boats,) = (r for r in posts if r["text"].endswith("Boats"))
+        self.assertEqual([Path(x).name for x in boats["meta"]["files"]], ["b.jpg"], "the photo only the second one came with")
+
+    def test_messages_in_order_within_a_second(self):
+        self.zip("instagram/instagram-ada_l-2026.zip", {f"{IG}inbox/grace_1/message_1.json": thread("Grace Hopper", ["Grace Hopper", "Ada Lovelace"], [
+            {**msg("Ada Lovelace", T, "second"), "timestamp_ms": T * 1000 + 1}, msg("Grace Hopper", T, "first"), msg("Ada Lovelace", T + 5, "third")])})
+        self.run_import()
+        got = self.thread_of("instagram", "grace_1")
+        self.assertEqual([r["text"] for r in got], ["first", "second", "third"], "in order by their times as text, as they're sorted everywhere")
+        self.assertEqual((got[0]["ts"], got[2]["ts"]), (iso(T)[:-1] + ".000000Z", iso(T + 5)))
 
 
 class FileTests(Base):
@@ -308,6 +393,17 @@ class FileTests(Base):
         self.assertTrue(any("saved a link" in r["text"] for r in self.of("facebook_activity")))
         # What couldn't be read is said so, not counted as read.
         self.assertTrue({f"{FB}inbox/cut_2", "your_facebook_activity/posts"} <= self.unclaimed(), self.unclaimed())
+        self.assertEqual(self.manifest["messenger"]["notes"], {"unread_files": 2}, "for its page: two cut short (an empty one has nothing in it)")
+
+    def test_a_download_thats_been_downloaded_again_whole(self):
+        good = thread("Grace Hopper", ["Grace Hopper", "Ada Lovelace"], [msg("Grace Hopper", T, "Hello")])
+        cut = json.dumps(good)[:60]
+        self.zip("instagram/instagram-ada_l-2026-01-05.zip", {f"{IG}inbox/grace_1/message_1.json": cut})
+        self.run_import()
+        self.assertEqual((self.manifest["instagram"]["count"], self.manifest["instagram"]["notes"]), (0, {"unread_files": 1}))
+        self.zip("instagram/instagram-ada_l-2026-01-05 (1).zip", {f"{IG}inbox/grace_1/message_1.json": good})
+        self.run_import()
+        self.assertEqual((self.manifest["instagram"]["count"], self.manifest["instagram"].get("notes")), (1, None))
 
     def test_a_zip_in_parts(self):
         # A big download comes as several zips: a chat in one, its second half and its photos in another.
@@ -340,6 +436,12 @@ class FileTests(Base):
         docs = " ".join(r["text"] for r in self.of("imported_documents"))
         self.assertIn("Look at this", docs)
         self.assertIn("grace_h", docs)
+        # And its page can say why there are no messages, until there's a download that's JSON.
+        self.assertEqual((self.manifest["instagram"]["count"], self.manifest["instagram"]["notes"]), (0, {"web_pages": 2}))
+        self.zip("instagram/instagram-ada_l-2026-again.zip", {f"{IG}inbox/grace_1/message_1.json": thread("Grace Hopper", ["Grace Hopper", "Ada Lovelace"], [
+            msg("Grace Hopper", T, "Look at this")])})
+        self.run_import()
+        self.assertEqual((self.manifest["instagram"]["count"], self.manifest["instagram"].get("notes")), (1, None))
 
     @unittest.expectedFailure  # HTML conversations aren't read as messages: Meta's class names change between versions and its dates are in the account's language; the app asks for JSON
     def test_html_conversations_are_read_as_messages(self):
@@ -351,6 +453,17 @@ class FileTests(Base):
 
 
 class ActivityTests(Base):
+    def test_what_others_wrote_on_your_timeline_is_theirs(self):
+        wrote = lambda title, post: {"timestamp": T, "data": [{"post": post}], "title": title}  # noqa: E731
+        self.zip("facebook/facebook-ada-2026.zip", {
+            "your_facebook_activity/posts/other_people_s_posts_to_your_timeline.json": [
+                wrote("Grace Hopper wrote on Ada Lovelace's timeline.", "Happy birthday"), wrote("Alan Turing a \u00e9crit sur le journal de Ada Lovelace.", "Joyeux anniversaire"),
+                wrote("Ada Lovelace wrote on her own timeline.", "Thanks all")],
+            "your_facebook_activity/posts/your_posts_1.json": [wrote("Ada Lovelace updated her status.", "Mine")]})
+        self.run_import()
+        got = {r["text"].split("Post: ")[1].split("\n")[0]: (r.get("author"), r["is_me"]) for r in self.of("facebook_activity")}
+        self.assertEqual(got, {"Happy birthday": ("Grace Hopper", False), "Joyeux anniversaire": (None, False), "Thanks all": ("me", True), "Mine": ("me", True)})
+
     def test_instagram_before_and_after_2023(self):
         self.zip("instagram/ada_l_20211001.zip", {
             "content/posts_1.json": [{"media": [{"uri": "media/posts/202109/1.jpg", "creation_timestamp": T, "title": moji("Tide pools 🌊")}]}],

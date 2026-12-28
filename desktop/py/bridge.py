@@ -33,7 +33,6 @@ import plistlib
 import re
 import shutil
 import sqlite3
-import stat
 import subprocess
 import sys
 import time
@@ -49,8 +48,12 @@ CONNECTORS = REPO / "connectors"
 sys.path.insert(0, str(CONNECTORS))
 for extra in filter(None, os.environ.get("UMP_EXTRA_PYPATH", "").split(os.pathsep)):
     sys.path.insert(0, extra)
-from library_paths import photos_libraries
+from full_disk_access import access, early, full_disk_access, guard  # noqa: E402
+guard()  # before anything of this Mac's is looked at: until Full Disk Access is on, nothing macOS would ask about is
+from library_paths import photos_libraries  # noqa: E402
 import common  # noqa: E402 - connectors/common.py: how zips are read, as imports.py reads them
+from health_export import health_xml  # noqa: E402
+import zones  # noqa: E402
 
 HOME = Path.home()
 LIB = HOME / "Library"
@@ -84,48 +87,18 @@ MAC_PATHS = {
     "apple_maps": [LIB / "Containers/com.apple.Maps/Data/Maps/MapsSync_0.0.1"],
     "voice_memos": [LIB / "Group Containers/group.com.apple.VoiceMemos.shared/Recordings"],
     "notion_local": [LIB / "Application Support/Notion/notion.db"],
-    "zotero": [HOME / "Zotero/zotero.sqlite"],  # or wherever its prefs.js says (zotero.py)
+    "zotero": [],  # its database, wherever its settings keep it (zotero.py), at probe time
     # and Obsidian vaults wherever they are, read with these (not looked for alone: see PROTECTED)
     "documents": [HOME / "Documents", HOME / "Desktop", LIB / "Mobile Documents", LIB / "CloudStorage", HOME / "Dropbox"],
+    "devices": [LIB / "Application Support/MobileSync/Backup"],
     "git_commits": [HOME / "Documents", HOME / "Desktop", LIB / "Mobile Documents/com~apple~CloudDocs",
                     *(HOME / d for d in ("Developer", "Code", "code", "Projects", "projects", "src", "dev", "git", "repos", "workspace"))],
 }
-# Files only Full Disk Access can read. The first one that exists decides.
-FDA_PROBES = [LIB / "Messages/chat.db", LIB / "Safari/History.db", LIB / "Mail",
-              LIB / "Group Containers/group.com.apple.notes/NoteStore.sqlite",
-              LIB / "Application Support/CallHistoryDB/CallHistory.storedata", BACKUPS,
-              LIB / "Application Support/com.apple.TCC/TCC.db"]
 
 
 def out(obj):
     sys.stdout.write(json.dumps(obj, default=str) + "\n")
     sys.stdout.flush()
-
-
-def access(path):
-    """'ok' if readable, 'blocked' if macOS refuses (no Full Disk Access), 'absent' if it isn't there."""
-    try:
-        st = os.stat(path)
-        if stat.S_ISDIR(st.st_mode):
-            os.listdir(path)
-        else:
-            with open(path, "rb") as f:
-                f.read(1)
-        return "ok"
-    except FileNotFoundError:
-        return "absent"
-    except (PermissionError, OSError) as e:
-        return "blocked" if isinstance(e, PermissionError) or getattr(e, "errno", None) in (1, 13) else "absent"
-
-
-def full_disk_access():
-    for p in FDA_PROBES:
-        a = access(p)
-        if a == "ok":
-            return True, str(p)
-        if a == "blocked":
-            return False, str(p)
-    return None, None
 
 
 def read_plist(path):
@@ -182,7 +155,7 @@ def backups():
             "udid": (info or {}).get("Target Identifier") or (info or {}).get("Unique Identifier") or d.name,
             "device": (info or {}).get("Device Name"), "product": (info or {}).get("Product Type"),
             "ios": (info or {}).get("Product Version"),
-            "date": date.replace(tzinfo=dt.timezone.utc).isoformat() if isinstance(date, dt.datetime) else None,
+            "date": date.replace(tzinfo=None).isoformat() + "Z" if isinstance(date, dt.datetime) else None,
             "encrypted": bool((manifest or {}).get("IsEncrypted")),
             "finished": bool(info) and (d / "Manifest.db").exists() and snapshot in (None, "finished"),
             "in_progress": snapshot not in (None, "finished"),
@@ -232,7 +205,10 @@ def identity():
 
 
 def suggest_identity():
-    """The Contacts "me" card, as a starting point for identity.json."""
+    """The Contacts "me" card, as a starting point for identity.json. Not before Full Disk Access is asked for: macOS
+    would ask about your contacts then (see PROTECTED)."""
+    if early(full_disk_access()[0]):
+        return None
     try:
         from contacts import load_contacts
         for c in load_contacts():
@@ -245,10 +221,11 @@ def suggest_identity():
 
 
 def mailbox_sources():
-    """Folders under corpus/imports/ holding mailbox exports (.mbox, Outlook's .olm, at the top or a folder down): each is its
-    own source, named as imports.py names it (hotmail; mail_mail for one in imports/mail/, which isn't Mail's)."""
+    """Folders under corpus/imports/ holding mailbox exports (.mbox, Outlook's .olm, at the top or two folders down): each is its
+    own source, named as imports.py names it (hotmail; mail_mail for one in imports/mail/, which isn't Mail's). A folder of
+    messages saved one by one (.eml) is one too."""
     root = CORPUS / "imports"
-    found, marks = [], ("*.mbox", "*/*.mbox", "*.olm", "*/*.olm")
+    found, marks = [], [f"{down}*.{ext}" for down in ("", "*/", "*/*/") for ext in ("mbox", "olm", "eml", "emlx")]
     if root.exists():
         for d in sorted(root.iterdir()):
             if d.is_dir() and not d.name.startswith((".", "takeout")) and any(x for m in marks for x in d.glob(m)):
@@ -330,16 +307,14 @@ def fix_shell_retention():
     text = rc.read_text(errors="replace") if rc.exists() else ""
     if not ours_in(text):
         block = f"{ZSH_KEEP}\nsetopt EXTENDED_HISTORY\nHISTSIZE=1000000\nSAVEHIST=1000000\n"
-        rc.write_text(text + ("" if not text or text.endswith("\n") else "\n") + ("\n" if text else "") + block)
+        with rc.open("a", encoding="utf-8") as f:  # added to, so what's there stays as it is, whatever its encoding
+            f.write(("" if not text or text.endswith("\n") else "\n") + ("\n" if text else "") + block)
     return shell_retention()
 
 
-# Folders macOS asks about one by one without Full Disk Access. Before the Setup Assistant is past that step
-# (UMP_DEFER_FOLDERS=1, from the app), they're left for later, so no question comes before anything says why. Cloud
-# drives' folders and other apps' own data can be asked about too (macOS 14 and later), so they wait the same way.
-PROTECTED = [HOME / "Documents", HOME / "Desktop", HOME / "Downloads", LIB / "Mobile Documents", LIB / "CloudStorage",
-             HOME / "Dropbox", LIB / "Group Containers/group.net.whatsapp.WhatsApp.shared",
-             LIB / "Containers/com.apple.Maps", LIB / "Containers/com.apple.iBooksX"]
+# Folders of yours macOS asks about one by one without Full Disk Access: what's read from them waits for it. (Other apps'
+# own data, and your contacts, full_disk_access.py refuses everywhere. These you can also open a file from.)
+PROTECTED = [HOME / "Documents", HOME / "Desktop", LIB / "Mobile Documents", LIB / "CloudStorage", HOME / "Dropbox"]
 DOWNLOADS = Path(os.environ.get("UMP_DOWNLOADS") or HOME / "Downloads")
 
 
@@ -350,16 +325,23 @@ def _protected(p):
 
 def probe():
     fda, fda_path = full_disk_access()
-    defer = os.environ.get("UMP_DEFER_FOLDERS") == "1" and fda is not True
-    look = lambda p: "later" if defer and _protected(p) else access(p)
+    # Before the Setup Assistant is past Full Disk Access (UMP_DEFER_FOLDERS=1, from the app): nothing is looked for yet.
+    defer = early(fda)
     sources = {}
     import browsers
     import phones
-    found_browsers = browsers.found()
+    import zotero
+    found_browsers = [] if defer else browsers.found()
     histories = [p for b in found_browsers if b["id"] != "safari" for _, p in browsers.history_files(b["id"])]
+    found_now = {"browser_history": histories, "zotero": [Path(zotero.data_dir()) / "zotero.sqlite"]}
     for name, paths in MAC_PATHS.items():
-        states = [look(p) for p in [*paths, *(histories if name == "browser_history" else [])]]
-        sources[name] = "ok" if "ok" in states else "blocked" if "blocked" in states else "absent"
+        paths = [*paths, *found_now.get(name, [])]
+        # Any of it in a folder macOS would ask about (Git's Documents and Desktop, beside a ~/Code), and its reader would: all of it waits.
+        states = ["later"] if defer else ["blocked"] if fda is False and any(map(_protected, paths)) else [access(p) for p in paths]
+        sources[name] = next((x for x in ("ok", "blocked") if x in states), "absent")
+    # This Mac is one of your devices, with no iPhone backed up too (UMP_SETUP_SYSTEM=0, for tests: only what's in the home)
+    if sources["devices"] == "absent" and sys.platform == "darwin" and os.environ.get("UMP_SETUP_SYSTEM") != "0":
+        sources["devices"] = "ok"
     from common import git_bin
     if not git_bin():  # commits can't be read without git
         sources["git_commits"] = "absent"
@@ -376,7 +358,7 @@ def probe():
         "python": {"path": sys.executable, "version": sys.version.split()[0], **python_modules()},
         "fda": fda, "fda_path": fda_path,
         # Whether the Downloads folder can be looked in (exports land there): "later" until it's asked.
-        "downloads": look(DOWNLOADS),
+        "downloads": "later" if defer else access(DOWNLOADS),
         "sources": sources,
         "corpus": {"path": str(CORPUS), "exists": CORPUS.exists(), "real_path": str(CORPUS.resolve()),
                    "in_icloud": in_icloud(CORPUS) if CORPUS.exists() else in_icloud(CORPUS.parent),
@@ -460,6 +442,12 @@ def stats():
         except sqlite3.Error:
             pass  # an index from before records had meta
         con.close()
+    # When each source starts and ends, by the clock then. (Midnight at Greenwich is mostly a whole day: shared/format.ts.)
+    there = zones.then(db)
+    for m in (m for m in manifest.values() if isinstance(m, dict)):
+        for k in ("first", "last"):
+            if m.get(k) and not re.search(r"T00:00:00(Z|\+00:00)$", str(m[k])):
+                m[k] = zones.shown(m[k], there)
     return {"manifest": manifest, "years": years, "copies": copies, "device": sorted(device), "facets": facets,
             "db_mtime": db.stat().st_mtime if db.exists() else None,
             "manifest_mtime": manifest_path.stat().st_mtime if manifest_path.exists() else None}
@@ -509,10 +497,8 @@ def _shape(values, depth=0, examples=False):
     if depth > SHAPE_DEPTH:
         return "…"
     if all(isinstance(v, dict) for v in values):
-        keys = []
-        for v in values:
-            keys += [k for k in v if k not in keys]
-        if _map_like(keys):  # a lookup table keyed by ids or names: say so, without the keys
+        keys = list(dict.fromkeys(k for v in values for k in v))
+        if _map_like(keys) or _named_alike(values, keys):  # a lookup table keyed by ids or names: say so, without the keys
             kind = "numbers" if all(re.fullmatch(r"\d+", str(k)) for k in keys) else "ids or names"
             return {"map with keys": f"{len(keys):,} {kind}", "each value": _shape([x for v in values for x in v.values()], depth + 1, examples)}
         out = {}
@@ -550,7 +536,7 @@ def _datalike(name):
 def _path_patterns(paths):
     """{path: pattern}: names that are data become *, so the request names no person, page, thread or id.
     A folder is one of many instances (a conversation, a channel, a page) when at least 4 siblings hold the same
-    kinds of files; numbers in file names are counters (message_1.json -> message_*.json)."""
+    kinds of files, or 2 none of which is named as a kind of thing is (Marin, Priya); numbers in file names are counters (message_1.json -> message_*.json)."""
     def gen_file(name):
         stem, dot, ext = name.rpartition(".") if "." in name[1:] else (name, "", "")
         stem = "*" if _datalike(stem) else re.sub(r"\d+", "*", stem)
@@ -566,9 +552,11 @@ def _path_patterns(paths):
     for parent, names in kids.items():
         counts = collections.Counter(frozenset(sig[f"{parent}/{n}" if parent else n]) for n in names)
         common, n = counts.most_common(1)[0] if counts else (None, 0)
+        alike = [x for x in names if frozenset(sig[f"{parent}/{x}" if parent else x]) == common]
+        many = n >= 4 or n >= 2 and not any(FIELD_WORDS.search(x) for x in alike)
         for name in names:
             path = f"{parent}/{name}" if parent else name
-            if _datalike(name) or (n >= 4 and frozenset(sig[path]) == common):
+            if _datalike(name) or (many and name in alike):
                 instance.add(path)
     out = {}
     for p in paths:
@@ -586,7 +574,48 @@ def _map_like(keys):
     return len(keys) >= 4 and sum(1 for k in keys if re.search(r"[^\x00-\x7f]", str(k))) * 2 > len(keys)
 
 
+# Words a field's name has and a person's doesn't: "Sent Saved Chat History".
+FIELD_WORDS = re.compile(r"history|sent|received|saved|chat|list|data|items?\b|messages?|friends?|follow|block|request|posts?\b|comment|like|search|"
+                         r"view|watch|order|purchase|video|photo|activit|record|entr(y|ies)|user|account|added|deleted|hidden|profile|event|song|"
+                         r"play|book|read|media|story|stories|note|tag|group|member|contact|address|payment|trip|ride|review|rating|import|export|"
+                         r"public|private|active|inactive|pending|current|past|old|new|all\b|other|snap|call|log|location|date|time|day|week|month|year", re.I)
+
+
+def _named_alike(values, keys):
+    """Whether an object is a lookup table by what it holds: two or more keys, each with a list or an object of the same
+    fields under it, and none named as a field is (Snapchat's chats, by friend). Its keys are names, not to be sent."""
+    if len(keys) < 2 or any(FIELD_WORDS.search(str(k)) for k in keys):
+        return False
+    under = [x for v in values for x in v.values()]
+    rows = [r for x in under for r in (x if isinstance(x, list) else [x])[:20]]
+    if not rows or not all(isinstance(r, dict) and r for r in rows):
+        return False
+    return len(set.union(*map(set, rows))) <= 2 * len(set.intersection(*map(set, rows)))
+
+
+def _merge_named_alike(groups):
+    """Files of one folder with the same fields in them, none named as a kind of thing is (Bankruptcy.json, Marin.json), are named
+    after what they're about: said as one pattern, *.json."""
+    alike = collections.defaultdict(list)
+    for pat, g in groups.items():
+        rows = [r for x in g["samples"] for r in (x if isinstance(x, list) else [x])[:1] if isinstance(r, dict)]
+        if rows:
+            folder, _, name = pat.rpartition("/")
+            alike[folder, g["ext"], frozenset(rows[0])].append((pat, name))
+    for (folder, ext, _), found in alike.items():
+        if len(found) > 1 and not any(FIELD_WORDS.search(name.rsplit(".", 1)[0]) for _, name in found):
+            into = f"{folder}/*{ext}" if folder else f"*{ext}"
+            took = [groups.pop(pat) for pat, _ in found]
+            if into in groups:
+                took.append(groups.pop(into))
+            groups[into] = {"files": sum(g["files"] for g in took), "bytes": sum(g["bytes"] for g in took), "ext": ext,
+                            "samples": [x for g in took for x in g["samples"]][:5]}
+
+
 PROMPT_BUDGET = 60_000  # characters of structure in one request
+
+
+MAPPABLE = (".json", ".csv", ".tsv", ".js")  # what a mapping reads, and its shape is described
 
 
 def describe_export(folder, examples=False, service=None):
@@ -598,17 +627,21 @@ def describe_export(folder, examples=False, service=None):
     pattern = _path_patterns([e.path for e in entries])
     groups = {}
     for e in entries:
-        g = groups.setdefault(pattern[e.path], {"files": 0, "bytes": 0, "ext": Path(e.path).suffix.lower(), "samples": []})
+        ext = Path(e.path).suffix.lower()
+        # A mapping reads only tables and JSON: any other file is said by its kind, never by its name or folders, which are
+        # often what it's about ("Journal/Marin/Diagnosis.md").
+        g = groups.setdefault(pattern[e.path] if ext in MAPPABLE else f"*{ext}", {"files": 0, "bytes": 0, "ext": ext, "samples": []})
         g["files"] += 1
         g["bytes"] += e.size or 0
-        if g["ext"] in (".json", ".csv", ".js") and len(g["samples"]) < 5 and e.size and e.size <= 50 * 2**20:
+        if g["ext"] in MAPPABLE and len(g["samples"]) < 5 and e.size and e.size <= 50 * 2**20:
             try:
                 g["samples"].append(mx.parse(e))
-            except (ValueError, UnicodeDecodeError):
+            except Exception:  # one file that can't be read is left out of the description, not the end of it
                 pass
+    _merge_named_alike(groups)
     blocks = []
     for pat, g in groups.items():
-        what = {".json": "JSON", ".js": "JSON", ".csv": "CSV", ".html": "HTML, kept as a document", ".htm": "HTML, kept as a document",
+        what = {".json": "JSON", ".js": "JSON", ".csv": "CSV", ".tsv": "CSV", ".html": "HTML, kept as a document", ".htm": "HTML, kept as a document",
                 ".pdf": "PDF, kept as a document", ".txt": "text, kept as a document"}.get(
             g["ext"], "media, kept as a file" if g["ext"] in (".jpg", ".jpeg", ".png", ".gif", ".mp4", ".mov", ".mp3", ".m4a", ".heic", ".webp") else "other")
         head = f"{pat}  ({g['files']:,} file{'s' if g['files'] != 1 else ''}, {what}, {g['bytes']:,} bytes)"
@@ -1339,7 +1372,7 @@ def mac_candidates(c):
                              env={**os.environ, "HOME": str(HOME)}).stdout
         for line in out.splitlines():
             k, _, v = line.partition(" ")
-            c.add("email" if k.endswith("email") else "name", v, "git config")
+            c.add("email" if k.endswith("email") else "name", v, "Git")
 
     def contacts_card():
         s = suggest_identity() or {}
@@ -1536,10 +1569,10 @@ def identity_candidates():
 # ---------------------------------------------------------------- identify downloads
 
 UUIDISH = re.compile(r"^Export-[0-9a-f-]{20,}")
-NOTION_PAGE = re.compile(r" [0-9a-f]{32}(_all)?\.(md|csv)$")
+NOTION_PAGE = re.compile(r" [0-9a-f]{32}(_all)?\.(md|csv|html)$")
 TAKEOUT_NAME = re.compile(r"takeout-(\d{8})T?\d*Z?-?(\d+)?-?(\d+)?", re.I)
-# Photos and Drive, as Takeout names them in English, German, Spanish, French, Italian, Portuguese, Dutch...
-TAKEOUT_MEDIA = re.compile(r"^(Google (Photos|Fotos|Foto|Zdjęcia)|Drive|Google Drive)$", re.I)
+# Photos and Drive, as Takeout names them in the account's language.
+TAKEOUT_MEDIA = re.compile(rf"^({common.GOOGLE_PHOTOS}|Drive|Google Drive)$", re.I)
 
 
 # A download a browser is still writing: Chrome's .crdownload ("Unconfirmed 1234.crdownload" at first), Safari's .download (a
@@ -1550,6 +1583,7 @@ PARTIAL = re.compile(r"\.(crdownload|download|part|partial|tmp|opdownload)$|\.pa
 META_NAME = re.compile(r"^(instagram|facebook)-.+-\d", re.I)
 META_ROOTS = {"media", "messages", "photos_and_videos", "posts", "personal_information", "connections", "your_instagram_activity",
               "your_facebook_activity", "your_activity_across_facebook", "logged_information", "preferences", "ads_information"}
+META_CHAT = re.compile(r"(^|/)messages/[^/]+/[^/]+/message_\d+\.json$")
 
 
 def _zip_names(z, limit=200_000):
@@ -1584,9 +1618,15 @@ def _zip_kind(z, filename="", depth=0):
     if not kind and len(inner) == 1 and len(names) <= 3 and depth < 2:
         if common.looks_like_bomb(inner[0], floor=1 << 20):
             return {"valid": False, "reason": "unpacks to far more than its size, which only a zip bomb does"}
-        with common.open_nested(z, inner[0]) as zz:
-            found = _zip_kind(zz, depth=depth + 1)
-        if found.get("kind") or found.get("valid") is False:
+        beside = sum(not n.endswith("/") for n in names) > 1  # other files are in it: they can be read, whatever the zip is
+        try:
+            with common.open_nested(z, inner[0]) as zz:
+                found = _zip_kind(zz, depth=depth + 1)
+        except (zipfile.BadZipFile, OSError, EOFError, zlib.error):
+            if not beside:
+                raise
+            found = {}
+        if found.get("kind") or found.get("valid") is False and not beside:
             return {**found, "entries": len(names)}
     return {"kind": kind, "entries": len(names)}
 
@@ -1594,6 +1634,26 @@ def _zip_kind(z, filename="", depth=0):
 def _partial(p):
     """Whether a browser is still writing p: by its name, or (Firefox) the .part beside it."""
     return bool(PARTIAL.search(p.name)) or any(p.with_name(p.name + x).exists() for x in (".part", ".crdownload", ".download"))
+
+
+# A download saved again beside itself: "Timeline (1).json".
+TIMELINE = re.compile(r"(?:timeline|location-history)(?: ?\(\d+\))?\.json", re.I)
+# ChatGPT's and Claude's chats: conversations.json, or in numbered parts for a long history (conversations-000.json).
+AI_CHATS = re.compile(r"conversations(?:-\d+)?\.json")
+
+
+def _imports():
+    import imports  # (when it's needed: reading a listing doesn't take the readers)
+    return imports
+
+
+def _is_whatsapp_chat(p):
+    """Whether a loose .txt is a chat, as Android's Export chat makes: by its lines, as it's read (its name can be
+    anything, in any language)."""
+    im = _imports()
+    with open(p, "rb") as f:
+        lines = f.read(200_000).decode("utf-8-sig", "replace").splitlines()
+    return im.wa_chat(lines, im.wa_named(p.name))
 
 
 def classify_names(names, peek=None, filename=""):
@@ -1611,28 +1671,38 @@ def classify_names(names, peek=None, filename=""):
     if roots & {"your_facebook_activity", "your_activity_across_facebook"} or \
             any("/your_facebook_activity/" in n or "/your_activity_across_facebook/" in n for n in names[:2000]):
         return "facebook"
-    if any(re.match(r"(.*/)?Messages/(index\.json|c\d+/)", n) for n in names) and ("Account" in roots or "Servers" in roots or any("/Account/" in n for n in names[:50])):
+    if any(re.match(r"(.*/)?Messages/(index\.json|c?\d+/)", n, re.I) for n in names) and any(re.search(r"(^|/)(Account|Servers)/", n, re.I) for n in names):
         return "discord"
-    if "Connections.csv" in base and ({"Registration.csv", "Profile.csv", "Email Addresses.csv"} & base):
+    linkedin = {re.sub(r"_\d+(?=\.csv$)", "", n) for n in base}  # some have the member's id: Connections_123456.csv
+    if "Connections.csv" in linkedin and ({"Registration.csv", "Profile.csv", "Email Addresses.csv"} & linkedin):
         return "linkedin"
     if any(UUIDISH.match(r) for r in roots) or sum(bool(NOTION_PAGE.search(n)) for n in names[:500]) >= 2:
         return "notion"
-    if any(n.endswith(("data/tweets.js", "data/account.js", "data/direct-messages.js")) for n in names):
+    if any(n.endswith(("data/tweets.js", "data/account.js", "data/direct-messages.js")) for n in names) or \
+            any(re.search(r"(^|/)data/js/tweets/\d{4}_\d{2}\.js$", n) for n in names):  # Twitter's archive before 2018
         return "x"
-    conv = [n for n in names if n.rsplit("/", 1)[-1] == "conversations.json"]
+    conv = [n for n in names if AI_CHATS.fullmatch(n.rsplit("/", 1)[-1])]
     if conv and peek:
         head = peek(conv[0])
         if '"chat_messages"' in head:
             return "claude_ai"
         if '"mapping"' in head:
             return "chatgpt"
-    if any("StreamingHistory" in n or "Streaming_History" in n for n in names):
+    # Apple Health's: its folder has this name in every language, its xml doesn't (told by what's in it).
+    health = [n for n in names if n.lower().endswith(".xml") and n.count("/") <= 2]
+    if any("apple_health_export" in n.split("/")[:-1] for n in health) or peek and any(health_xml(peek(n)[:4096].encode()) for n in health[:5]):
+        return "apple_health"
+    if any("StreamingHistory" in n or "Streaming_History" in n or re.search(r"(^|/)(endsong|endvideo)(_\d+)?\.json$", n) for n in names):
         return "spotify"
     if {"comments.csv", "posts.csv"} <= base or {"statistics.csv", "ip_logs.csv"} <= base:
         return "reddit"
-    if "_chat.txt" in base or any(re.search(r"WhatsApp Chat", n) for n in names):
+    if "_chat.txt" in base or any(re.search(r"WhatsApp Chat", n) for n in names) or \
+            any(n.lower().endswith(".txt") and "whatsapp" in n.lower() and _imports().WA_NAME.search(n) for n in base):
         return "whatsapp_chats"
     if {"users.json", "channels.json"} <= base:
+        return "slack"
+    text = next((n for n in names if re.search(r"(^|/)(channels|dms)/[^/]+\.txt$", n, re.I)), None)
+    if text and peek and _imports().SLACK_LINE.match(peek(text).lstrip("\ufeff\r\n ").partition("\n")[0].rstrip()):  # one member's conversations, as text
         return "slack"
     files = [n for n in names if not n.endswith("/")]
     # Mail: mailboxes, an Outlook for Mac archive (.olm, a zip), or a folder of messages dragged out of a mail app
@@ -1642,11 +1712,19 @@ def classify_names(names, peek=None, filename=""):
         return "mailbox"
     if files and all(n.lower().endswith(".vtt") for n in files):
         return "zoom"
-    if any(n.rsplit("/", 1)[-1] in ("Timeline.json", "location-history.json") for n in names):
+    if any(TIMELINE.fullmatch(n.rsplit("/", 1)[-1]) for n in names):
         return "maps_timeline"
     m = META_NAME.match(filename)  # a part of a Meta download with only its photos and videos
     if m and roots & META_ROOTS:
         return "instagram" if m.group(1).lower() == "instagram" else "facebook"
+    if any(META_CHAT.search(n) for n in names):  # before 2022 there was no folder that says whose it is
+        site = re.match(r"instagram|facebook", filename, re.I) or roots & {"content", "followers_and_following"} and ["instagram"] or \
+            roots & {"likes_and_reactions", "friends", "friends_and_followers", "about_you", "profile_information"} and ["facebook"]
+        return site[0].lower() if site else None
+    # Messenger's encrypted chats (messages.zip): a file a chat, each with its threadName
+    chat = next((n for n in names if n.count("/") <= 1 and n.lower().endswith(".json")), None)
+    if chat and peek and '"threadName"' in (head := peek(chat)) and '"senderName"' in head:
+        return "facebook"
     return None
 
 
@@ -1680,12 +1758,21 @@ def identify(path):
     res["size"] = st.st_size
     if lower.endswith(".vcf"):
         res["kind"] = "iphone_vcard"
-    elif lower.endswith(".mbox"):
+    elif lower.endswith((".mbox", ".eml", ".emlx")):
         res["kind"] = "mailbox"
     elif lower.endswith(".vtt"):
         res["kind"] = "zoom"
-    elif lower in ("timeline.json", "location-history.json"):
+    elif TIMELINE.fullmatch(p.name):
         res["kind"] = "maps_timeline"
+    elif lower.endswith(".txt"):
+        res["kind"] = "whatsapp_chats" if _is_whatsapp_chat(p) else None
+    elif lower.endswith(".xml"):  # Apple Health's export.xml, taken out of its zip
+        try:
+            with p.open("rb") as f:
+                if health_xml(f.read(4096)):
+                    res["kind"] = "apple_health"
+        except OSError:
+            pass
     elif lower.endswith((".tgz", ".tar.gz", ".tar")):
         # Takeout can come as .tgz: its first entries say what it is (read as a stream, so a 50 GB part isn't unpacked).
         # Each header says how far in its file ends: one far past what the archive could hold is a tar bomb's.
@@ -1805,11 +1892,13 @@ def resilient_imports(real):
     stuck = materialize(im.IMPORTS)
     if stuck:
         names = ", ".join(os.path.relpath(p, im.IMPORTS) for p in stuck[:5]) + (" …" if len(stuck) > 5 else "")
-        raise RuntimeError(f"{len(stuck)} export files are still only in iCloud ({names}). In Finder, right-click "
-                           f"corpus/imports and choose Download Now (or keep the corpus out of iCloud), then import again.")
+        raise RuntimeError(f"{len(stuck)} export files are still only in iCloud ({names}). In Finder, right-click the imports "
+                           f"folder in your library folder and choose Download Now, then import again.")
     es = im.entries()
     if not es:
         print(f"[imports] nothing in {im.IMPORTS}")
+        if im.CUT_SHORT or im.LEFT_OUT:  # as imports.main()
+            im.unclaimed_ledger(es, set())
         return []
     getattr(im, "look_up_mail", lambda: None)()  # synced mail accounts, and Mail's sorting by Message-ID (newer imports.py)
     used, failed, writers, discard = set(), [], {}, set()
@@ -1850,15 +1939,82 @@ def resilient_imports(real):
     return failed
 
 
+# How long each reader takes on a recent Mac, for the app's time left (shared/ready.ts, which corrects it by how fast this
+# Mac turns out to be): seconds whatever there is, then seconds for each GB it reads. From real first reads on an M5.
+# Mail is by its messages, below; one that isn't here takes about half a second.
+PACE = {
+    "contacts": (0.5, 0), "imessage": (0.5, 11), "whatsapp": (0.5, 11), "signal_desktop": (1, 11), "apple_notes": (1, 20),
+    "calendar_events": (0.5, 0), "reminders": (0.5, 0), "calls": (0.5, 0), "browser_history": (1.5, 10), "app_usage": (0.5, 6),
+    "ai_coding": (0.5, 1.5), "photos": (1, 2.7), "voice_memos": (1, 0), "documents": (7.5, 0), "git_commits": (2.5, 0),
+}
+MAIL_PER_MESSAGE = 0.0023
+
+
+def _bytes_in(path):
+    """How big a file or a folder is, by size alone (nothing is opened)."""
+    try:
+        if not path.is_dir():
+            return path.stat().st_size
+    except OSError:
+        return 0
+    n = 0
+    for dp, _, fns in os.walk(path):
+        for f in fns:
+            try:
+                n += os.lstat(os.path.join(dp, f)).st_size
+            except OSError:
+                pass
+    return n
+
+
+def how_long(names):
+    """Seconds each of these readers takes on a recent Mac, going by how much there is to read, and the index after them."""
+    out = {}
+    for name in names:
+        start, per_gb = PACE.get(name, (0.5, 0))
+        out[name] = start + (per_gb * sum(map(_bytes_in, MAC_PATHS.get(name, []))) / 1e9 if per_gb else 0)
+        if name == "mail_app":
+            import mail_app
+            out[name] += MAIL_PER_MESSAGE * mail_app.how_many()
+    out["build_index"] = 1 + 0.12 * sum(out.values())
+    return {k: round(v, 1) for k, v in out.items()}
+
+
+def _manifest():
+    try:
+        m = json.loads((CORPUS / "manifest.json").read_text())
+        return m if isinstance(m, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _records_new(before):
+    """How many records the sources a reader has just written have."""
+    return sum(e.get("count") or 0 for k, e in _manifest().items() if isinstance(e, dict) and e != before.get(k))
+
+
 def run_connectors(names, index=True, argv_for=None):
     import importlib
     real = sys.__stdout__
     current = ["bridge"]
+    if index and not argv_for:
+        try:
+            real.write(json.dumps({"type": "plan", "seconds": how_long(names)}) + "\n")
+            real.flush()
+        except Exception:  # only the time left goes without
+            traceback.print_exc()
+
+    def came(done, total):
+        real.write(json.dumps({"type": "progress", "connector": current[0], "done": done, "total": total}) + "\n")
+        real.flush()
+
+    common.progress = came
     sys.stdout = sys.stderr = LineEvents(real, current)
     failed = []
     for name in names:
         current[0] = name
         t = time.time()
+        before = _manifest()
         real.write(json.dumps({"type": "start", "connector": name}) + "\n")
         real.flush()
         try:
@@ -1873,7 +2029,7 @@ def run_connectors(names, index=True, argv_for=None):
                 mod.main(argv_for[name])
             else:
                 mod.main()
-            real.write(json.dumps({"type": "done", "connector": name, "seconds": round(time.time() - t, 1)}) + "\n")
+            real.write(json.dumps({"type": "done", "connector": name, "seconds": round(time.time() - t, 1), "records": _records_new(before)}) + "\n")
         except BaseException as e:  # SystemExit from a connector is a failure with a message, not our exit
             msg = str(e) if isinstance(e, SystemExit) and not isinstance(e.code, int) else f"{type(e).__name__}: {e}"
             if isinstance(e, SystemExit) and e.code in (0, None):
@@ -1913,50 +2069,11 @@ def write_identity(data):
 
 # ---------------------------------------------------------------- a phone that isn't yours
 
-PHONE_ONLY = ("iphone_contacts", "health", "health_samples")  # and every phone_* source (iLEAPP)
-
-
 def forget_phone():
     """What was read from an iPhone backup, taken out of the library, for one that turned out not to be yours (Your
-    Setup picked another): the phone's own sources, the phone's copies in Messages and calls (what this Mac had stays),
-    and the decrypted copy of the backup. The search index is rebuilt by the app afterwards."""
-    from common import read_manifest, write_atomic, write_manifest
-    norm = CORPUS / "normalized"
-    manifest = read_manifest()
-    removed = {}
-    # By the manifest and by the files there (a manifest a crash cut short names none of them).
-    here = {p.stem for p in norm.glob("*.jsonl")} if norm.is_dir() else set()
-    for src in sorted(k for k in set(manifest) | here if k.startswith("phone_") or k in PHONE_ONLY):
-        (norm / f"{src}.jsonl").unlink(missing_ok=True)
-        removed[src] = (manifest.pop(src, None) or {}).get("count", 0)
-    for src in ("imessage", "calls"):
-        f = norm / f"{src}.jsonl"
-        if not f.exists():
-            continue
-        kept, dropped, kinds, first, last = [], 0, collections.Counter(), None, None
-        for line in f.open():
-            try:
-                r = json.loads(line)
-            except ValueError:
-                continue
-            if (r.get("meta") or {}).get("copy") == "iphone":
-                dropped += 1
-                continue
-            kept.append(line if line.endswith("\n") else line + "\n")
-            kinds[r.get("kind", "?")] += 1
-            ts = r.get("ts")
-            if ts:
-                first, last = min(first or ts, ts), max(last or ts, ts)
-        write_atomic(f, "".join(kept))  # a temp name of its own: never a connector's <source>.jsonl.tmp
-        if src in manifest:
-            manifest[src].update(count=len(kept), kinds=dict(kinds), first=first, last=last)
-        removed[src] = dropped
-    write_manifest(manifest)
-    raw = CORPUS / "raw/iphone"
-    shutil.rmtree(raw / "files", ignore_errors=True)
-    for name in ("backup.json", "mirror_state.json", "Info.plist", "inventory.json", "extract_failures.json"):
-        (raw / name).unlink(missing_ok=True)
-    return {"ok": True, "removed": removed}
+    Setup picked another): connectors/forget_phone.py. The search index is rebuilt by the app afterwards."""
+    import forget_phone as f
+    return {"ok": True, "removed": f.start()}
 
 
 def exclude_icloud():
@@ -1966,7 +2083,7 @@ def exclude_icloud():
     if src.is_symlink() or src.name.endswith(".nosync"):
         return {"ok": True, "already": True, "path": str(src.resolve())}
     if not src.is_dir():
-        return {"ok": False, "error": f"{src} isn't a folder"}
+        return {"ok": False, "error": "Your library folder couldn't be found, so nothing was moved."}
     dataless = 0
     for root, dirs, files in os.walk(src, followlinks=False):
         for f in files:
@@ -1976,10 +2093,10 @@ def exclude_icloud():
             except OSError:
                 pass
     if dataless:
-        return {"ok": False, "error": f"{dataless} files in the corpus are only in iCloud. Open Finder, right-click the corpus folder and choose Download Now, then try again."}
+        return {"ok": False, "error": f"{dataless:,} files in your library are only in iCloud. In Finder, right-click your library folder and choose Download Now, then try again."}
     dst = src.with_name(src.name + ".nosync")
     if dst.exists():
-        return {"ok": False, "error": f"{dst} already exists"}
+        return {"ok": False, "error": f"There's already a folder called {dst.name} next to your library. Rename it, then try again."}
     src.rename(dst)
     src.symlink_to(dst.name)
     return {"ok": True, "path": str(dst)}
@@ -1994,6 +2111,8 @@ def main(argv):
         out(probe())
     elif cmd == "stats":
         out(stats())
+    elif cmd == "fda":  # Full Disk Access alone, looked for while it's being turned on
+        out({"fda": full_disk_access()[0]})
     elif cmd == "describe-export":
         out(describe_export(rest[0], examples="--examples" in rest,
                             service=next((a.split("=", 1)[1] for a in rest if a.startswith("--service=")), None)))
@@ -2026,13 +2145,16 @@ def main(argv):
         if "--reread" in rest:  # every export read again, none carried over (the readers changed)
             os.environ["UMP_REREAD_ALL"] = "1"
         index = "--no-index" not in rest
-        return run_connectors([r for r in rest if not r.startswith("--")], index=index)
+        with common.library_lock():
+            return run_connectors([r for r in rest if not r.startswith("--")], index=index)
     elif cmd == "index":
-        return _index_only(forget="--forget-phone" in rest)
+        with common.library_lock():
+            return _index_only(forget="--forget-phone" in rest)
     elif cmd == "iphone":
         module = os.environ.get("UMP_IPHONE_MODULE", "iphone")
         # iphone.py rebuilds the index itself
-        return run_connectors([module], index=False, argv_for={module: rest})
+        with common.library_lock():
+            return run_connectors([module], index=False, argv_for={module: rest})
     elif cmd == "identity-candidates":
         out(identity_candidates())
     elif cmd == "write-identity":
@@ -2065,10 +2187,10 @@ def main(argv):
         import glance
         db = CORPUS / "corpus.db"
         a = json.loads(sys.stdin.read() or "{}")
-        out(glance.samples(db, a.get("sources", []), a.get("mode", "years"), int(a.get("limit", 12)), int(a.get("offset", 0)), a.get("q", ""))
+        out(glance.samples(db, a.get("sources", []), a.get("mode", "years"), int(a.get("limit", 12)), a.get("after"), a.get("q", ""))
             if db.exists() else {"rows": [], "total": 0})
     elif cmd == "cards":
-        # A record for each collected source's card (glance.py cards): {"groups": {source id: manifest keys}} on stdin.
+        # A record for each collected source's card, and what's drawn with it (glance.py cards): {"groups": {source id: manifest keys}} on stdin.
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import glance
         db = CORPUS / "corpus.db"
@@ -2089,10 +2211,11 @@ def _index_only(forget=False):
     sys.stdout = sys.stderr = LineEvents(real, step)
     try:
         if forget:
-            print(f"Taken out: {json.dumps(forget_phone()['removed'])}")
+            forget_phone()
             step[0] = "build_index"
         import build_index
-        build_index.main()
+        if not build_index.main() and not (CORPUS / "corpus.db").exists():
+            raise RuntimeError("not enough space for a new index: nothing can be searched until there's one")
         real.write(json.dumps({"type": "finished", "failed": []}) + "\n")
         return 0
     except Exception as e:

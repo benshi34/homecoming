@@ -10,11 +10,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { DESKTOP, launch, type Running, type Sandbox, sandbox, sandboxEnv } from './harness.ts';
+import { PY } from '../python.ts';
 
 let sb: Sandbox;
 let run: Running;
 let library: string;
-const PY = process.env.UMP_PYTHON || '/usr/local/bin/python3';
 const ICLOUD = 'A1111111-1111-4111-8111-111111111111';
 const HERE = 'B2222222-2222-4222-8222-222222222222';
 const LIVE = 'E5555555-5555-4555-8555-555555555555';
@@ -64,7 +64,8 @@ test('on this day: which pictures are videos, how long; one here plays, one in i
   const played = await video.evaluate(async (v: HTMLVideoElement) => {
     v.muted = true;
     await v.play();
-    await new Promise((r) => setTimeout(r, 300));
+    const end = Date.now() + 10_000; // a busy Mac starts it late
+    while (!v.currentTime && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
     return { duration: v.duration, at: v.currentTime, error: v.error?.code ?? null, width: v.videoWidth };
   });
   assert.equal(played.error, null);

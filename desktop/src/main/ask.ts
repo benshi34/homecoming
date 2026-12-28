@@ -9,9 +9,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { addEvent, answerOf, explainError, followupPrompt, GPT_MODELS, isLocalAddress, keyCompany, modelNow, PROVIDER, streams, titleOf, type AskConversation, type AskEvent,
+import { addEvent, answerOf, explainError, followupPrompt, GPT_MODELS, isLocalAddress, keyCompany, maybeNotYours, modelNow, NO_LIBRARY, PROVIDER, streams, titleOf, TOO_MUCH, type AskConversation, type AskEvent,
   type AskProvider, type AskSettings, type AskSummary, type AskTurn, type KeyKind, type LocalStatus, type SignIn } from '../shared/ask.ts';
 import { lineSplitter } from './bridge.ts';
+import { logError } from './errors.ts';
 import { NO_HOOKS, runDir, runRoot } from './run_dirs.ts';
 import { childEnv, type Paths } from './paths.ts';
 import { tieToApp } from './tied.ts';
@@ -132,8 +133,9 @@ export class Ask {
       let out = '';
       let err = '';
       const timer = setTimeout(() => p.kill('SIGKILL'), timeoutMs);
-      p.stdout.on('data', (d) => (out += d));
-      p.stderr.on('data', (d) => (err += d));
+      p.stdin.on('error', () => undefined); // ended before reading it: "close" says how
+      p.stdout.setEncoding('utf8').on('data', (d: string) => (out += d));
+      p.stderr.setEncoding('utf8').on('data', (d: string) => (err += d));
       p.on('error', (e) => {
         clearTimeout(timer);
         reject(e);
@@ -269,7 +271,14 @@ export class Ask {
 
   get(id: string): AskConversation | null {
     try {
-      return JSON.parse(fs.readFileSync(this.file(id), 'utf8')) as AskConversation;
+      const conv = JSON.parse(fs.readFileSync(this.file(id), 'utf8')) as AskConversation;
+      const last = conv.turns.at(-1);
+      // The app closed while it was answering: the answer it was asked again for, or else it was stopped.
+      if (last && !this.running.has(id)) {
+        if (last.kept) conv.turns[conv.turns.length - 1] = last.kept;
+        else if (!last.endedAt && !last.answer && !last.error) last.stopped = true;
+      }
+      return conv;
     } catch {
       return null;
     }
@@ -284,6 +293,7 @@ export class Ask {
 
   remove(id: string) {
     this.stop(id);
+    this.running.delete(id); // what it was answering ends without saving it again
     fs.rmSync(this.file(id), { force: true });
   }
 
@@ -303,13 +313,14 @@ export class Ask {
   }
 
   // Starts an answer; events stream to the window as "ask-event", and "ask-done" when it's over.
-  ask(id: string | null, question: string): { id: string } {
-    const s = this.host.settings();
+  // kept: the answer it's asked again for, there again when no new one comes.
+  ask(id: string | null, question: string, kept?: AskTurn): { id: string } {
+    const s = { ...this.host.settings() }; // who it was asked of, should another be picked before it's sent
     const now = new Date().toISOString();
     const conv = (id && this.get(id)) || { id: id ?? crypto.randomUUID(), title: titleOf(question), createdAt: now, updatedAt: now, turns: [] };
     if (this.running.has(conv.id)) throw new Error('Still answering the last question.');
     const model = this.model(s);
-    const turn: AskTurn = { question, provider: s.provider, model, startedAt: now, events: [], answer: '' };
+    const turn: AskTurn = { question, provider: s.provider, model, startedAt: now, events: [], answer: '', ...(kept && { kept }) };
     const history = conv.turns.slice();
     conv.turns.push(turn);
     conv.updatedAt = now;
@@ -355,6 +366,7 @@ export class Ask {
       turn.fix = x.fix;
     }).finally(() => {
       clearTimeout(limit);
+      if (this.running.get(conv.id) !== ctl) return; // deleted meanwhile
       turn.endedAt = new Date().toISOString();
       turn.stopped = (ctl.signal.aborted && !tooLong) || undefined;
       if (tooLong) {
@@ -363,9 +375,9 @@ export class Ask {
       }
       // A failed turn has no answer: what the agent said on its way out was the error (shown, plainly, above).
       turn.answer = turn.error ? '' : turn.answer || answerOf(turn.events);
-      // An answer with no lookups behind it (a model on this Mac often skips them): said, under it.
-      if (turn.answer && !turn.error && !turn.events.some((e) => e.t === 'tool')) {
-        addEvent(turn, { t: 'notice', text: 'Answered without looking anything up in your library, so it may not be from your data. Try Again, or ask it to look.' });
+      delete turn.kept;
+      if (kept && (turn.error || turn.stopped)) {
+        conv.turns[index] = { ...kept, ...(turn.error && { missed: { error: turn.error, errorDetail: turn.errorDetail, fix: turn.fix } }) };
       }
       this.running.delete(conv.id);
       conv.updatedAt = turn.endedAt;
@@ -375,15 +387,16 @@ export class Ask {
     return { id: conv.id };
   }
 
-  // Asks a failed or stopped last question again, in its place.
+  // Asks the last question again, in its place: one that failed or was stopped, or whose answer may not be from your data.
   retry(id: string): { id: string } {
     const conv = this.get(id);
     const last = conv?.turns.at(-1);
-    if (!conv || !last || !(last.error || last.stopped)) throw new Error('There\'s nothing to try again.');
+    if (!conv || !last || !(last.error || last.stopped || maybeNotYours(conv.turns, conv.turns.length - 1))) throw new Error('There\'s nothing to try again.');
     if (this.running.has(id)) throw new Error('Still answering the last question.');
     conv.turns.pop();
     this.save(conv);
-    return this.ask(id, last.question);
+    const { missed: _, ...had } = last;
+    return this.ask(id, last.question, last.error || last.stopped ? undefined : had);
   }
 
   private runWith(s: AskSettings, run: Run): Promise<void> {
@@ -396,7 +409,7 @@ export class Ask {
   // the prompt in parts (see Run.parts).
   // as: other settings than the assistant's: who writes, and on which model (your model's, or who writes its examples).
   async complete(prompt: string, timeoutMs = 300_000, opts: { system?: string; signal?: AbortSignal; parts?: string[]; as?: AskSettings; together?: boolean } = {}): Promise<string> {
-    const s = opts.as ?? this.host.settings();
+    const s = { ...(opts.as ?? this.host.settings()) };
     const model = this.model(s);
     const ctl = new AbortController();
     let late = false;
@@ -414,6 +427,7 @@ export class Ask {
       const t = turn;
       await this.runWith(s, { turn: t, emit: (e) => addEvent(t, e), signal: ctl.signal, model, question: prompt, history: [], tools: false, system: opts.system, parts: opts.parts, together: opts.together });
     } catch (e) {
+      if (opts.signal?.aborted) throw new Error('Stopped.'); // before it had started, too
       const raw = (e as Error).message;
       const x = explainError(s.provider, raw, { localUrl: s.localUrl, localServer: s.localServer, model });
       throw Object.assign(new Error(x.text), { detail: raw, fix: x.fix });
@@ -560,8 +574,8 @@ export class Ask {
       let out = '';
       let err = '';
       const timer = setTimeout(() => p.kill(), 10_000);
-      p.stdout.on('data', (d) => (out += d));
-      p.stderr.on('data', (d) => (err += d));
+      p.stdout.setEncoding('utf8').on('data', (d: string) => (out += d));
+      p.stderr.setEncoding('utf8').on('data', (d: string) => (err += d));
       // Codex says it on stderr; Claude Code prints JSON on stdout.
       const done = () => {
         clearTimeout(timer);
@@ -634,6 +648,7 @@ export class Ask {
         if (code === 0 || run.signal.aborted) resolve();
         else reject(new Error(err.trim().split('\n').slice(-6).join('\n') || `${who} stopped (exit ${code})`));
       });
+      p.stdin.on('error', () => undefined); // ended before reading it all: "close" says how
       p.stdin.write(input);
       p.stdin.end();
     });
@@ -687,6 +702,7 @@ export class Ask {
       }
     };
     const watcher = fs.watch(box, scan);
+    watcher.on('error', () => undefined); // it looks every moment anyway
     const poll = setInterval(scan, 250); // in case a change notice is missed
     try {
       await go(dir, box);
@@ -716,7 +732,7 @@ export class Ask {
       : followupPrompt(run.question, run.history);
     await this.withRunDir(run, async (dir, box) => {
       const mcp = { command: this.host.paths.python, args: [this.toolsPath, 'mcp', '--box', box] };
-      // think: its thinking, summarized, to show as it works (the API leaves it out unless asked).
+      // think: its thinking, summarized, to keep with the conversation (the API leaves it out unless asked).
       const args = (think: boolean) => [...(withKey ? ['--bare'] : []), '-p', '--model', run.model, '--output-format', 'stream-json', '--verbose',
         '--include-partial-messages', '--no-session-persistence', '--strict-mcp-config', ...(blocks ? ['--input-format', 'stream-json'] : []),
         ...(instructions !== null ? ['--max-turns', '40'] : []),
@@ -730,7 +746,7 @@ export class Ask {
       const onLine = (ev: Record<string, unknown>): void | 'stop' => {
         if (ev.type === 'stream_event') {
           // The answer as it's written. A new block of text after earlier text starts a new paragraph. Its thinking
-          // the same way, said from the moment it starts.
+          // the same way, from the moment it starts.
           const e = (ev.event ?? {}) as { type?: string; delta?: { type?: string; text?: string; thinking?: string }; content_block?: { type?: string } };
           if (e.type === 'content_block_start' && e.content_block?.type === 'text' && run.turn.events.at(-1)?.t === 'text') run.emit({ t: 'text', text: '\n\n' });
           if (e.type === 'content_block_start' && e.content_block?.type === 'thinking') run.emit({ t: 'thinking', text: run.turn.events.at(-1)?.t === 'thinking' ? '\n\n' : '' });
@@ -752,21 +768,22 @@ export class Ask {
           // Its lookups are the app's tools, and nothing else: if they didn't start, it would answer without your data.
           const corpus = ((ev.mcp_servers ?? []) as { name: string; status: string }[]).find((x) => x.name === 'corpus');
           if (corpus?.status !== 'connected' && corpus?.status !== 'pending') {
-            failed = `The app's lookup tools didn't start for Claude Code (${corpus?.status ?? 'missing'}), so it stopped rather than answer without your data. Try again; if it keeps happening, Setup Checks shows whether Python is ready.`;
+            failed = NO_LIBRARY;
+            logError('Ask', `Claude Code didn't get the lookup tools (${corpus?.status ?? 'missing'})`);
             return 'stop';
           }
         } else if (ev.type === 'result') {
           // Its reason, wherever it put it: the result, its errors, the API's status.
           const why = [ev.result, ...(Array.isArray(ev.errors) ? ev.errors : []), ev.api_error_status ? `API status ${ev.api_error_status}` : '']
             .filter((x) => typeof x === 'string' && x.trim()).join('\n');
-          if (ev.is_error) failed = why || (ev.subtype === 'error_max_turns' ? 'It took more steps than an answer gets (40), so it stopped.' : String(ev.subtype || 'Claude Code stopped'));
+          if (ev.is_error) failed = ev.subtype === 'error_max_turns' ? `${TOO_MUCH}\n${why}`.trim() : why || String(ev.subtype || 'Claude Code stopped');
           else if (typeof ev.result === 'string') run.turn.answer = ev.result;
         }
       };
       // Its own tools are off and the sandbox makes sure: the data is reachable only through the corpus tools.
       const go = (think: boolean) => this.agent('Claude Code', '/usr/bin/sandbox-exec', ['-p', agentProfile(this.host.paths, this.host.dir, dir), bin, ...args(think)],
         input, run, onLine, dir, env);
-      // Its thinking is shown in Ask only. A Claude Code from before it could be asked for says so at once: asked again without.
+      // Its thinking is kept in Ask only. A Claude Code from before it could be asked for says so at once: asked again without.
       const think = instructions !== null && !this.thinkless.has(bin);
       try {
         await go(think).catch((e: Error) => {
@@ -790,24 +807,35 @@ export class Ask {
   private codexTurn: Promise<void> = Promise.resolve();
   private async codex(run: Run, s: AskSettings) {
     if (s.provider !== 'codex') return this.codexRun(run, s);
-    return run.together ? this.codexTogether(run, s) : this.codexInLine(run, s);
+    if (run.together) return this.codexTogether(run, s);
+    this.asked++;
+    try {
+      return await this.codexInLine(run, s);
+    } finally {
+      this.asked--;
+      this.answeredAt = Date.now();
+    }
   }
 
   private async codexInLine(run: Run, s: AskSettings) {
     const before = this.codexTurn;
     let done!: () => void;
     this.codexTurn = new Promise<void>((r) => (done = r));
-    let waiting = true;
-    const note = setTimeout(() => waiting && run.emit({ t: 'notice', text: 'Waiting for Codex to finish another answer first…' }), 500);
+    let said = false;
+    const note = setTimeout(() => {
+      said = true;
+      run.emit({ t: 'notice', text: 'Waiting for another answer to finish…' });
+    }, 500);
     try {
-      await before;
-      waiting = false;
+      await Promise.race([before, aborted(run.signal)]);
       clearTimeout(note);
+      if (said) run.emit({ t: 'notice', text: '' }); // its turn now, or stopped
+      if (run.signal.aborted) return;
       await this.codexRun(run, s);
       this.renewed = Date.now();
     } finally {
       clearTimeout(note);
-      done();
+      void before.then(done); // stopped while it waited: the next still waits for the one before it
     }
   }
 
@@ -815,9 +843,18 @@ export class Ask {
   // happen is two runs renewing the sign-in together, and Codex renews it only when it's due. So the first goes alone, in
   // the line with everything else, and renews it if it is; for an hour after one that worked, the rest run beside each
   // other, their starts a moment apart, and don't hold up an answer you're waiting for. One that fails puts it back in line.
+  //
+  // ChatGPT lets so many messages through in a minute (20, on the plan this was measured with, 2026-12-22), and turns the rest
+  // away with a 429, which Codex waits out for half a minute or more: yours, in any app, with ours. So these start no faster
+  // than that. How many it is isn't said, plans differ, and other apps use some of it: so a fifth fewer start after one is
+  // turned away, and one more a minute for every two minutes without.
   private renewed = 0;
   private renewing: Promise<void> | null = null;
   private nextStart = 0;
+  private asked = 0; // answers you're waiting for from Codex now, and when the last one came
+  private answeredAt = 0;
+  private aMinute = CODEX_MINUTE; // how many of these start in one
+  private paced = Date.now(); // when that was last settled
   private async codexTogether(run: Run, s: AskSettings) {
     while (Date.now() - this.renewed >= 3_600_000) {
       if (run.signal.aborted) throw new Error('Stopped.');
@@ -834,7 +871,13 @@ export class Ask {
         done();
       }
     }
-    const start = this.nextStart = Math.max(Date.now(), this.nextStart + CODEX_GAP);
+    // While Codex answers you, and in the moment between two of its messages for one answer, no more of these start.
+    for (const end = Date.now() + ASKED_LONGEST; (this.asked || Date.now() - this.answeredAt < ASKED_REST) && Date.now() < end && !run.signal.aborted;) await new Promise((r) => setTimeout(r, 100));
+    if (Date.now() - this.paced > CODEX_FASTER) {
+      this.aMinute = Math.min(CODEX_MOST, this.aMinute + 1);
+      this.paced = Date.now();
+    }
+    const start = this.nextStart = Math.max(Date.now(), this.nextStart + Math.max(CODEX_GAP, 60_000 / this.aMinute));
     await new Promise((r) => setTimeout(r, start - Date.now()));
     if (run.signal.aborted) throw new Error('Stopped.');
     try {
@@ -843,6 +886,15 @@ export class Ask {
       if (!run.signal.aborted) this.renewed = 0;
       throw e;
     }
+  }
+
+  // Codex was turned away for asking too often. All those under way hear it at much the same time: that's one time, not six.
+  private tooOften() {
+    const now = Date.now();
+    if (now - this.paced < 60_000) return;
+    this.aMinute = Math.max(CODEX_FEWEST, Math.floor(this.aMinute * 0.8));
+    this.paced = now;
+    this.host.log(`Codex is being asked too often: training asks it ${this.aMinute} times a minute from now on.`);
   }
 
   private async codexRun(run: Run, s: AskSettings) {
@@ -893,7 +945,7 @@ export class Ask {
       const going = this.agent('Codex', bin, args, followupPrompt(run.question, run.history), run, (ev) => {
         const item = (ev.item ?? {}) as Record<string, unknown>;
         if (ev.type === 'item.completed' && item.type === 'command_execution' && !/(^|[\s;&|("'])\.\/ask\s/.test(String(item.command ?? ''))) {
-          // Anything else it ran in its shell (the lookups through ./ask show as tool calls on their own).
+          // Anything else it ran in its shell (the lookups through ./ask are tool calls on their own).
           const id = String(item.id ?? '');
           run.emit({ t: 'tool', id, name: 'shell', input: { command: unwrapShell(String(item.command ?? '')) } });
           run.emit({ t: 'tool_result', id, text: String(item.aggregated_output ?? ''), error: item.status === 'failed' || (item.exit_code ?? 0) !== 0 });
@@ -907,11 +959,11 @@ export class Ask {
           failed = ((ev.error ?? {}) as { message?: string }).message || 'Codex stopped';
         } else if (ev.type === 'error') {
           // Reported on the way, often while it retries ("Reconnecting... 2/5 (401 Unauthorized ...)"): said plainly
-          // while it lasts, kept whole for Details should the turn fail.
+          // while it lasts, and kept whole for Details should the turn fail.
           const m = String(ev.message ?? '');
           said.push(m);
-          const n = /Reconnecting\D*(\d+)\s*\/\s*(\d+)/i.exec(m);
-          if (n) run.emit({ t: 'notice', text: `Reconnecting… (try ${n[1]} of ${n[2]})` });
+          if (s.provider === 'codex' && /\b429\b|too many requests/i.test(m)) this.tooOften();
+          if (/Reconnecting\D*\d+\s*\/\s*\d+/i.test(m)) run.emit({ t: 'notice', text: 'Reconnecting…' });
         }
       }, dir, env);
       try {
@@ -931,7 +983,13 @@ const CODEX_TOOLS_OFF = ['shell_tool', 'unified_exec', 'plugins', 'multi_agent_v
   'computer_use', 'in_app_browser', 'view_image', 'goals', 'sleep_tool', 'skill_search', 'tool_suggest', 'hooks', 'shell_snapshot', 'workspace_dependencies',
   'code_mode_host', 'remote_plugin'];
 const OWN_EFFORT = 'medium';
-const CODEX_GAP = Number(process.env.UMP_CODEX_GAP_MS ?? 400); // between two starts of codexTogether
+const CODEX_GAP = Number(process.env.UMP_CODEX_GAP_MS ?? 400); // between two starts of codexTogether, at the least
+const CODEX_MINUTE = Number(process.env.UMP_CODEX_MINUTE ?? 18); // how many of them start in a minute, to begin with
+const CODEX_FASTER = 2 * 60_000; // one more a minute is tried after this long without being turned away
+const CODEX_FEWEST = 4; // a minute, whatever else uses it up
+const CODEX_MOST = Math.max(60, CODEX_MINUTE); // six at once don't get through more
+const ASKED_REST = Number(process.env.UMP_CODEX_GAP_MS ?? 3000); // after an answer you asked for, in case its next message is on its way
+const ASKED_LONGEST = 3 * 60_000; // and those under way wait no longer than this for them
 
 const CODEX_TOOLS = `# How to run the tools here
 
@@ -947,11 +1005,14 @@ The tools are the command \`./ask\` in your working directory, with the tool's n
 
 The names and arguments are the same as the tools described above: sql, search, python, read_file, view_image. view_image saves the picture as a file and prints its path: look at it with your view_image tool. The data itself can't be read any other way (the corpus folder is closed to your shell), so don't try. Run independent lookups in parallel.`;
 
+// Over once the signal says stop.
+const aborted = (signal: AbortSignal) => new Promise<void>((r) => (signal.aborted ? r() : signal.addEventListener('abort', () => r(), { once: true })));
+
 function shq(s: string) {
   return `'${s.replaceAll("'", "'\\''")}'`;
 }
 
-// Codex reports commands as `/bin/zsh -lc "<command>"`: show the command.
+// Codex reports commands as `/bin/zsh -lc "<command>"`: the command itself.
 function unwrapShell(c: string) {
   const m = /^\/bin\/(?:ba|z)?sh -lc (["'])([\s\S]*)\1$/.exec(c);
   return m ? m[2] : c;
@@ -989,7 +1050,9 @@ function userBin(home: string, name: string): string | null {
 }
 
 // The Claude Code CLI: where installers put it (a GUI app's PATH is short), else the Claude app's own copy.
+// UMP_CLAUDE_CMD=none (and UMP_CODEX_CMD): as on a Mac without it, for the tests.
 export function findClaude(home = os.homedir()): string | null {
+  if (process.env.UMP_CLAUDE_CMD === 'none') return null;
   const found = process.env.UMP_CLAUDE_CMD || onPath('claude')
     || [path.join(home, '.claude/local/claude'), path.join(home, '.local/bin/claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude'].find(isFile)
     || userBin(home, 'claude');
@@ -1009,6 +1072,7 @@ export function findClaude(home = os.homedir()): string | null {
 
 // Codex: on the PATH, from Homebrew or your own install (npm, nvm...), or the copy inside the ChatGPT app.
 export function findCodex(home = os.homedir()): string | null {
+  if (process.env.UMP_CODEX_CMD === 'none') return null;
   return process.env.UMP_CODEX_CMD || onPath('codex') || ['/opt/homebrew/bin/codex', '/usr/local/bin/codex'].find(isFile) || userBin(home, 'codex')
     || ['/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'].find(isFile) || null;
 }
@@ -1016,12 +1080,16 @@ export function findCodex(home = os.homedir()): string | null {
 // Opened from Finder or the Dock, an app gets the system's PATH, not yours: claude or codex installed with npm, nvm,
 // Volta or the like isn't on it. Your login shell's PATH, read once at the start (interactive, as Terminal would, so
 // nvm's lines in ~/.zshrc count), is added after the system's. Five seconds at most; nothing changes if it fails.
-export async function addShellPath(env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+// Its startup files are anyone's to change, and it runs with this app's Full Disk Access, so what that opens is closed to
+// it (profile: shellProfile below).
+export async function addShellPath(env: NodeJS.ProcessEnv = process.env, profile?: string): Promise<string[]> {
   if (process.platform !== 'darwin' || env.UMP_NO_SHELL_PATH === '1') return [];
   const shell = env.SHELL && /\/(zsh|bash|fish)$/.test(env.SHELL) ? env.SHELL : '/bin/zsh';
   const mark = '__HOMECOMING_PATH__';
   const out = await new Promise<string>((resolve) => {
-    execFile(shell, ['-ilc', `printf '${mark}%s${mark}' "$PATH"`], { timeout: 5000, env: { ...env, DISABLE_AUTO_UPDATE: 'true', ZSH_DISABLE_COMPFIX: 'true' } },
+    const ask = [shell, '-ilc', `printf '${mark}%s${mark}' "$PATH"`];
+    const [cmd, ...args] = profile ? ['/usr/bin/sandbox-exec', '-p', profile, ...ask] : ask;
+    execFile(cmd, args, { timeout: 5000, env: { ...env, DISABLE_AUTO_UPDATE: 'true', ZSH_DISABLE_COMPFIX: 'true' } },
       (e, stdout) => resolve(e ? '' : String(stdout)));
   });
   const found = out.split(mark)[1];
@@ -1032,26 +1100,34 @@ export async function addShellPath(env: NodeJS.ProcessEnv = process.env): Promis
   return add;
 }
 
+// What this app's Full Disk Access opens to anything it starts: Messages, Mail, Photos and the rest, in ~/Library.
+const PRIVATE = ['Messages', 'Mail', 'Safari', 'Calendars', 'Containers', 'Group Containers', 'Daemon Containers', 'Biome', 'Suggestions', 'HomeKit',
+  'IdentityServices', 'Metadata', 'PersonalizationPortrait', 'Sharing', 'Mobile Documents', 'CloudStorage', 'Accounts', 'Cookies',
+  ...['AddressBook', 'CallHistoryDB', 'CallHistoryTransactions', 'FaceTime', 'Knowledge', 'MobileSync', 'com.apple.TCC', 'q1_user_model'].map((d) => `Application Support/${d}`)];
+
+const real = (x: string) => {
+  try {
+    return fs.realpathSync(x);
+  } catch {
+    return x;
+  }
+};
+const under = (dirs: string[]) => [...new Set(dirs)].map((d) => `(subpath ${JSON.stringify(d)})`).join(' ');
+const ours = (p: Paths, appData: string) => [p.corpus, real(p.corpus), path.join(p.repo, 'corpus'), path.join(p.repo, 'corpus.nosync'), appData, real(appData)];
+
+// Your shell, asked for its PATH: not the library, this app's data or the Mac's own.
+export function shellProfile(p: Paths, appData: string): string {
+  return `(version 1)(allow default)(deny file-read* file-write* ${under([...ours(p, appData), ...PRIVATE.map((d) => path.join(p.home, 'Library', d))])})`;
+}
+
 // What Claude Code may read: not the corpus (under any of its names) and not this app's data (keys, conversations).
 // Its tool calls run in this app, outside the sandbox.
 export function agentProfile(p: Paths, appData: string, cwd: string): string {
-  const real = (x: string) => {
-    try {
-      return fs.realpathSync(x);
-    } catch {
-      return x;
-    }
-  };
   // The library and this app's data, and what this app's Full Disk Access would otherwise open to it: the Mac's own
-  // data (Messages, Mail, Photos, other apps'), the decrypted iPhone backup, keys, documents and other disks.
-  const lib = path.join(p.home, 'Library');
-  const mac = ['Messages', 'Mail', 'Safari', 'Calendars', 'Containers', 'Group Containers', 'Biome', 'Application Support/AddressBook',
-    'Application Support/CallHistoryDB', 'Application Support/q1_user_model', 'Mobile Documents', 'CloudStorage', 'Accounts', 'Cookies']
-    .map((d) => path.join(lib, d));
-  const home = ['Pictures', 'Documents', 'Desktop', 'Downloads', 'Movies', 'Music', '.ssh', '.gnupg', '.aws'].map((d) => path.join(p.home, d));
-  const deny = [...new Set([p.corpus, real(p.corpus), path.join(p.repo, 'corpus'), path.join(p.repo, 'corpus.nosync'), appData, real(appData),
-    ...mac, ...home, '/Volumes'])];
-  return `(version 1)(allow default)(deny file-read* ${deny.map((d) => `(subpath ${JSON.stringify(d)})`).join(' ')})`
+  // data (Messages, Mail, Photos, other apps'), the iPhone's backups, keys, documents and other disks.
+  const mac = PRIVATE.map((d) => path.join(p.home, 'Library', d));
+  const home = ['Pictures', 'Documents', 'Desktop', 'Downloads', 'Movies', 'Music', '.Trash', '.ssh', '.gnupg', '.aws'].map((d) => path.join(p.home, d));
+  return `(version 1)(allow default)(deny file-read* ${under([...ours(p, appData), ...mac, ...home, '/Volumes'])})(deny file-write* ${under(ours(p, appData))})`
     + `(allow file-read* file-write* (subpath ${JSON.stringify(real(cwd))}))`;
 }
 
@@ -1059,13 +1135,6 @@ export function agentProfile(p: Paths, appData: string, cwd: string): string {
 // network, writes only in its run folder, and nothing in the home folder but the code `ask` runs. This app has Full
 // Disk Access to read Messages and the like, and its children inherit that, so the home folder is closed as a whole.
 export function codexPermissions(p: Paths, toolsPath: string): string[] {
-  const real = (x: string) => {
-    try {
-      return fs.realpathSync(x);
-    } catch {
-      return x;
-    }
-  };
   const fsRules: Record<string, string> = { [p.home]: 'deny', [real(p.home)]: 'deny', [p.corpus]: 'deny', [real(p.corpus)]: 'deny' };
   const python = path.dirname(path.dirname(real(p.python))); // its prefix, should it live in the home folder
   for (const d of [path.dirname(toolsPath), path.join(p.repo, 'connectors'), python]) {

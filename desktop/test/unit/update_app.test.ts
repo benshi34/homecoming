@@ -2,7 +2,7 @@
 // clone of it, a stand-in npm and a stand-in install_app.mjs that only says it ran. Nothing is built or downloaded.
 
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -63,7 +63,12 @@ if (fs.existsSync(process.env.HC_STATUS)) fs.appendFileSync(${JSON.stringify(log
     const r = spawnSync(process.execPath, [path.join(tester, 'desktop/scripts/update_app.mjs'), ...a], { env, encoding: 'utf8' });
     return { code: r.status, out: `${r.stdout}${r.stderr}`, ran: fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [] };
   };
-  return { root, origin, seed, tester, git, release, update, head: () => git(tester, 'rev-parse', '--short=7', 'HEAD') };
+  // As a finished npm ci leaves them.
+  const packages = () => {
+    fs.mkdirSync(path.join(tester, 'desktop/node_modules'), { recursive: true });
+    fs.writeFileSync(path.join(tester, 'desktop/node_modules/.package-lock.json'), '{}');
+  };
+  return { root, packages, origin, seed, tester, git, release, update, head: () => git(tester, 'rev-parse', '--short=7', 'HEAD') };
 }
 
 test('a new version: pulled, its packages installed, built and put in Applications, and what\'s new said', () => {
@@ -86,6 +91,7 @@ test('a new version: pulled, its packages installed, built and put in Applicatio
 
 test('up to date with GitHub, but the app in Applications isn\'t built from it: built now; --no-install leaves it', () => {
   const w = world();
+  w.packages();
   const code = w.update('--no-install');
   assert.equal(code.code, 0, code.out);
   assert.match(code.out, /up to date/);
@@ -112,7 +118,7 @@ test('from the app (--status, --open): where it is as it goes, how it ended, and
   const r = w.update('--status', status, '--open');
   assert.equal(r.code, 0, r.out);
   assert.equal(r.ran[1], `installed ${w.head()} --open`, 'opened once it\'s in place');
-  assert.deepEqual(JSON.parse(r.ran[2].slice(7)), { state: 'running', step: 'Building Homecoming 0.3.0 and putting it in Applications (about five minutes)…' });
+  assert.deepEqual(JSON.parse(r.ran[2].slice(7)), { state: 'running', step: 'Putting it together (about five minutes)…' });
   assert.deepEqual(JSON.parse(fs.readFileSync(status, 'utf8')), { state: 'done', step: 'Homecoming is updated to version 0.3.0.' });
 
   fs.appendFileSync(path.join(w.tester, 'CHANGELOG.md'), '\nmy note\n');
@@ -120,7 +126,14 @@ test('from the app (--status, --open): where it is as it goes, how it ended, and
   assert.equal(w.update('--status', status).code, 1);
   const failed = JSON.parse(fs.readFileSync(status, 'utf8'));
   assert.equal(failed.state, 'failed');
-  assert.match(failed.message, /^You've changed a file here[\s\S]*Nothing was changed/, 'its words, for the sheet');
+  assert.match(failed.message, /^You've changed a file here[\s\S]*Nothing was changed[\s\S]*Then click Try Again\.$/, 'its words, for the sheet');
+
+  // What git or npm said is for Terminal (and errors.log): the sheet says it plainly.
+  w.git(w.tester, 'checkout', '--', '.');
+  fs.rmSync(w.origin, { recursive: true });
+  const offline = w.update('--status', status);
+  assert.match(offline.out, /What git said:/);
+  assert.equal(JSON.parse(fs.readFileSync(status, 'utf8')).message, 'Couldn\'t get the new version, so nothing was changed. Check that you\'re online, then click Try Again.');
 });
 
 test('pulled, the rest is done by the new copy of the script', () => {
@@ -155,7 +168,7 @@ test('a file you changed stops it before anything is pulled, and is kept', () =>
   fs.writeFileSync(path.join(w.tester, 'desktop/package-lock.json'), '{ "changed": true }\n');
   const lock = w.update();
   assert.equal(lock.code, 1);
-  assert.match(lock.out, /package-lock\.json has changed here \(npm install does that[\s\S]*git checkout -- desktop\/package-lock\.json/);
+  assert.match(lock.out, /package-lock\.json has changed here[\s\S]*git checkout -- desktop\/package-lock\.json/);
 });
 
 test('a commit of your own that GitHub\'s doesn\'t have: stopped, never reset or forced', () => {
@@ -189,4 +202,43 @@ test('a copy from Download ZIP: how to update it instead', () => {
   const r = spawnSync(process.execPath, [path.join(zip, 'desktop/scripts/update_app.mjs')], { encoding: 'utf8', env: { ...process.env, ...GIT_ENV } });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /downloaded as a ZIP[\s\S]*Download ZIP[\s\S]*corpus\//);
+});
+
+test('--no-install after a try that stopped part-way: the code is new already, and its packages are still got', () => {
+  const w = world();
+  w.release('0.3.0', ['0.3.0', '0.2.0']);
+  const npm = path.join(w.root, 'bin/npm');
+  const works = fs.readFileSync(npm, 'utf8');
+  fs.writeFileSync(npm, '#!/bin/sh\nexit 1\n');
+  assert.equal(w.update('--no-install').code, 1);
+  fs.writeFileSync(npm, works);
+  const r = w.update('--no-install');
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /its packages aren't all there/);
+  assert.deepEqual(r.ran, ['npm ci --no-audit --no-fund']);
+  w.packages();
+  assert.deepEqual(w.update('--no-install').ran, [], 'and not again once they are');
+});
+
+test('one update at a time in a folder; one that\'s gone doesn\'t hold up the next', async () => {
+  const w = world();
+  w.release('0.3.0', ['0.3.0', '0.2.0']);
+  const lock = path.join(w.tester, '.git/homecoming-update.lock');
+  // Another that's still going: a program by that name.
+  const other = path.join(w.root, 'update_app.mjs');
+  fs.writeFileSync(other, 'setTimeout(() => {}, 60_000);');
+  const p = spawn(process.execPath, [other]);
+  await new Promise((r) => p.once('spawn', r));
+  fs.writeFileSync(lock, String(p.pid));
+  const before = w.head();
+  const r = w.update();
+  assert.equal(r.code, 1);
+  assert.match(r.out, /already being updated from this folder\. Nothing was changed/);
+  assert.equal(w.head(), before);
+  assert.deepEqual(r.ran, []);
+  assert.ok(fs.existsSync(lock), 'its lock is left to it');
+  p.kill();
+  await new Promise((done) => p.once('exit', done));
+  assert.equal(w.update().code, 0);
+  assert.equal(fs.existsSync(lock), false, 'put away when it ends');
 });

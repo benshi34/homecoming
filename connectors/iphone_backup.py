@@ -54,7 +54,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap, aes_key_unwrap
 
-from common import HOME, IPHONE as FILES, RAW, LeftOut, phone, read_json, write_atomic
+from common import HOME, IPHONE as FILES, RAW, LeftOut, library_lock, phone, read_json, write_atomic
 
 BACKUPS = HOME / "Library/Application Support/MobileSync/Backup"
 OUT = RAW / "iphone"
@@ -385,6 +385,7 @@ def other_backups(chosen):
     return out
 
 
+@library_lock()
 def main(argv=None, password=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--backup", help="backup folder (default: the most recent finished one)")

@@ -24,5 +24,5 @@ test('how it went, in words', () => {
   const space = resultView({ ok: false, error: 'space', need: 12e9, free: 3e9 }, v);
   assert.equal(space.state, 'failed');
   assert.equal(space.error, 'That drive has 3.0 GB free, and this needs about 12 GB. Choose another place, like an external drive, or leave the downloads out.');
-  assert.match(resultView({ ok: false, error: 'Permission denied' }, v).error ?? '', /^It stopped before it finished: Permission denied\.$/);
+  assert.match(resultView({ ok: false, error: 'Permission denied' }, v).error ?? '', /^The export didn't finish\. It couldn't be saved there: choose another place\.$/);
 });

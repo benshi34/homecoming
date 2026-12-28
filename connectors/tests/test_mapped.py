@@ -62,8 +62,8 @@ class MappedTests(unittest.TestCase):
     def test_shipped_tiktok_mapping_is_valid(self):
         shipped = Path(__file__).resolve().parents[2] / "desktop/data/mappings/tiktok.json"
         m = mx.validate(json.loads(shipped.read_text()))
-        self.assertTrue(all(r["zone"] == "UTC" and r["author"] == "me" for r in m["items"]))
-        self.assertEqual({r["kind"] for r in m["items"]}, {"watch", "search", "like", "post", "follow"})
+        self.assertTrue(all(r["zone"] == "UTC" and (r["author"] == "me") == (r["kind"] != "message") for r in m["items"]))
+        self.assertEqual({r["kind"] for r in m["items"]}, {"watch", "search", "like", "post", "follow", "message"})
 
 
 if __name__ == "__main__":

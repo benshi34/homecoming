@@ -9,21 +9,26 @@ Tinker lets it go by itself after two weeks, in case nobody comes back for it.
 train_log.jsonl, a line each:
   {"k", "of", "loss", "tokens", "cost"}   a step: its number, the loss a trained token, the tokens it read, dollars so far
   {"state", "k"}, {"gone"}                a state saved after step k; one deleted, or that Tinker no longer had
+  {"on"}                                  the model being trained, from here on. Another than before (the paid one instead of the
+                                          free): what the free one learned isn't the paid one's, so nothing before this counts
   {"over": true}                          training starts over: nothing before this line counts but its cost
   {"weights"}, {"kept": true}             the trained model's address; and that it no longer expires
+  {"sampled"}                             dollars for something the trained model wrote in the check (train.py)
 """
 import inspect
+import math
 import random
 import time
 
 import inkling
-from train_run import WAIT, Pause, log
+from train_run import LEAVING, WAIT, Pause, log
 
 STEP_TOKENS = 65536
 FIRST, EVERY = 5, 10
 TTL = 14 * 86400
 TRIES = (5, 15, 30, 60, 120, 240)  # seconds before each further try at something Tinker didn't do
-LONGEST = 3600  # seconds a single step may take: on the free tier it waits its turn
+LONGEST = 3600  # seconds something at Tinker may take
+IN_LINE = 6 * 3600  # and a step on the free model, which waits its turn there (70 minutes for one, 2026-12-22): asking again goes to the back of the line
 
 
 def packed(sizes, passes, seed=0):
@@ -52,7 +57,7 @@ def rate_at(k, total, peak):
 # ---------------------------------------------------------------- asking Tinker
 
 PAUSES = {"key": ("tinker-key", "Tinker didn't accept your API key."), "balance": ("tinker-balance", "Your Tinker balance is used up."),
-          "network": ("network", "Tinker can't be reached."), "busy": ("network", "Tinker is too busy to answer.")}
+          "network": ("network", "Tinker can’t be reached."), "busy": ("network", "Tinker is too busy to answer.")}
 
 
 def settled(do, seconds=LONGEST):
@@ -91,18 +96,22 @@ def result(made):
 
 class Tune:
     """go() -> (the trained model's address, steps, dollars). `examples`: {id: (messages, train_from)}; `lines`: train_log.jsonl;
-    told(k, of, loss, cost) after each step; note(text) while it does something else."""
+    told(k, of, cost) after each step; note(text) while it does something else; `most`: the dollars that were agreed to."""
 
-    def __init__(self, name, examples, settings, lines, told, note):
-        self.name, self.examples, self.lines, self.told, self.note = name, examples, lines, told, note
+    def __init__(self, name, examples, settings, lines, told, note, most=math.inf):
+        self.name, self.examples, self.lines, self.told, self.note, self.most = name, examples, lines, told, note, most
         self.rank, self.rate, self.passes = settings["rank"], settings["rate"], settings["passes"]
         self.model = inkling.FREE if settings["speed"] == "free" else inkling.PAID
         self.price = 0 if settings["speed"] == "free" else inkling.PRICE["train"]
-        self.k, self.states, self.weights, self.kept, self.tokens, self.lost = 0, [], None, False, 0, False  # states: [(k, address)] still at Tinker
+        self.longest, self.waiting = (IN_LINE, "Waiting its turn at Tinker") if settings["speed"] == "free" else (LONGEST, "Waiting for Tinker")
+        self.k, self.states, self.weights, self.kept, self.tokens, self.lost, self.on = 0, [], None, False, 0, False, None  # states: [(k, address)] still at Tinker
         for r in lines.read(): self._read(r)
 
     def _read(self, r):
-        if r.get("over"): self.k, self.weights, self.kept = 0, None, False
+        if "on" in r:
+            if self.on not in (None, r["on"]): self.k, self.states, self.weights, self.kept, self.tokens = 0, [], None, False, 0
+            self.on = r["on"]
+        elif r.get("over"): self.k, self.weights, self.kept = 0, None, False
         elif "state" in r: self.states = [s for s in self.states if s[1] != r["state"]] + [(r["k"], r["state"])]
         elif "gone" in r: self.states = [s for s in self.states if s[1] != r["gone"]]
         elif "weights" in r: self.weights, self.kept = r["weights"], bool(r.get("kept"))
@@ -139,34 +148,50 @@ class Tune:
             self._write(gone=path)
 
     def _open(self):
-        """A client to go on with, and where: the newest saved state, else the beginning."""
+        """A client to go on with, and where: the newest saved state, else the beginning. A state is given up only when Tinker
+        says it isn't there: starting over is paid for again."""
         while self.states:
             k, path = self.states[-1]
             try: return steady("picking up where it was", self._client(path)), k
             except inkling.Trouble as t:
-                if t.kind not in ("gone", "other"): raise
+                if t.kind == "refused": raise Pause(*PAUSES["key"]) from t
+                if t.kind != "gone": raise Pause("other", "Tinker couldn't open the training's saved place.") from t
                 self._write(gone=path)
                 self.lost = True
         if self.lost:
             log("Tinker no longer has the training's saved place. It starts over from the examples.")
-            self.note("Tinker no longer had its place: starting over")
+            self.note("Starting over")
         if self.k: self._write(over=True)
         return steady("starting", self._client()), 0
+
+    def _agreed(self, tokens):
+        """Before the first step is paid for: what all of them come to, with what was spent already, is asked about when it's more
+        than was agreed to."""
+        price = math.ceil((self.tokens + tokens) / 1e4 * self.price) / 100
+        if price > self.most: raise Pause("price", "", price=price)
 
     def go(self):
         form = inkling.Format()
         self.note("Getting the examples ready")
-        steps = packed({i: len(form.tokens(*e)[0]) for i, e in self.examples.items()}, self.passes)
+        sizes = {i: len(form.tokens(*e)[0]) for i, e in self.examples.items()}
+        steps = packed(sizes, self.passes)
         self.service = steady("signing in", inkling.service)
+        if self.on != self.model:
+            if self.on: self._forget(self.states)
+            self._write(on=self.model)
         if self.weights and not self.kept and not self._keep(): self._write(over=True)
         tries, furthest = 0, 0  # a new count of tries only for getting further than ever: what it does again after each is paid for again
         while not self.kept:
+            self.note(self.waiting)  # its first answer can take minutes
             client, start = self._open()
+            if not start: self._agreed(sum(sizes[i] for step in steps for i in step))
             try:
                 for k in range(start, len(steps)):
+                    if LEAVING.is_set(): raise Pause("you", "")
                     self._step(form, client, steps[k], k, len(steps))
                     if k >= furthest: tries, furthest = 0, k + 1
-                    if (k + 1 == FIRST or (k + 1) % EVERY == 0) and k + 1 < len(steps): self._save(client, k + 1)
+                    if LEAVING.is_set(): self.note("Saving its place")
+                    if (LEAVING.is_set() or k + 1 == FIRST or (k + 1) % EVERY == 0) and k + 1 < len(steps): self._save(client, k + 1)
                 self.note("Saving your model")
                 self._write(weights=self._weights(client, dict(ttl_seconds=TTL)))
                 if not self._keep(): self._write(weights=self._weights(client, {}), kept=True)
@@ -188,14 +213,14 @@ class Tune:
         def do():  # both sent before either is waited for, so the step isn't slowed by the way there and back
             sent = client.forward_backward(data, loss_fn="cross_entropy"), client.optim_step(adam)
             return [result(x) for x in sent][0]
-        out = settled(do)
+        out = settled(do, self.longest)
         weights = [d.loss_fn_inputs["weights"].data for d in data]
         said = [o["logprobs"].data for o in out.loss_fn_outputs if "logprobs" in o]
         lost = -sum(float(p) * w for ps, ws in zip(said, weights) for p, w in zip(ps, ws)) if len(said) == len(data) else float((getattr(out, "metrics", None) or {}).get("loss:sum", 0))
         loss = round(lost / max(1.0, sum(map(sum, weights))), 4)
         tokens = sum(len(ws) + 1 for ws in weights)
         self._write(k=k + 1, of=of, loss=loss, tokens=tokens, cost=round((self.tokens + tokens) / 1e6 * self.price, 4))
-        self.told(k + 1, of, loss, self.cost)
+        self.told(k + 1, of, self.cost)
 
     def _weights(self, client, more):
         return steady("saving the model", lambda: result(client.save_weights_for_sampler(self.name, **more))).path

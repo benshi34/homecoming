@@ -31,7 +31,7 @@ export function WhatsNewSheet({ releases, onClose }: { releases: Release[]; onCl
         <h2>What's New in Homecoming</h2>
       </div>
       <ReleaseNotes releases={releases} />
-      <div className="sheet-actions">
+      <div className="sheet-actions stay">
         <Button kind="primary" onClick={onClose} testAction="whats-new-done">Continue</Button>
       </div>
     </Sheet>

@@ -253,5 +253,29 @@ class PicturesTests(Mac):
         self.store("handledNicknamesKeyStore.db", [(h, archive({"hid": h, "ai": {"imageFilePath": "/x/aaa-ad", "contentIsSensitive": False}})) for h in ("+14155550100", "+14155550109")])
         self.assertEqual(self.pictures("pictures"), {"+14155550100": tag(card), "+14155550109": tag(theirs)})
 
+    def test_a_file_that_wont_open_leaves_the_others_pictures(self):
+        """Without Full Disk Access the Mac's contacts are there and won't open: the photo shared in Messages, or on
+        the iPhone's card, still shows. The same when one of those won't."""
+        phone, theirs = png(6), png(2, (2, 2, 2))
+        self.mac_card(1, "Grace", b"\x01" + png(3), numbers=["415 555 0100"])
+        self.mac.commit()
+        book, images = self.phone_books()
+        book.execute("insert into ABMultiValue values (1, 1, 3, null, '415 555 0101')")
+        images.execute("insert into ABThumbnailImage values (1, 1, 4, 0, ?)", (phone,))
+        for con in (book, images):
+            con.commit()
+            con.close()
+        (self.nick / "aaa-ad").write_bytes(theirs)
+        store = self.nick / "handledNicknamesKeyStore.db"
+        self.store(store.name, [("+14155550109", archive({"hid": "+14155550109", "ai": {"imageFilePath": "/x/aaa-ad", "contentIsSensitive": False}}))])
+        shut = [self.ab / "Sources/s1/AddressBook-v22.abcddb", self.corpus / "raw/iphone/files/HomeDomain/Library/AddressBook/AddressBookImages.sqlitedb", store]
+        every = [{"+14155550100": tag(png(3))}, {"+14155550101": tag(phone)}, {"+14155550109": tag(theirs)}]
+        self.addCleanup(lambda: [f.chmod(0o600) for f in shut])
+        for i, f in enumerate(shut):
+            with self.subTest(f.name):
+                f.chmod(0)
+                self.assertEqual(self.pictures("pictures"), {k: v for j, e in enumerate(every) if j != i for k, v in e.items()})
+                f.chmod(0o600)
+
 if __name__ == "__main__":
     unittest.main()

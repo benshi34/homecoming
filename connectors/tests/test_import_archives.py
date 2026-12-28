@@ -172,6 +172,23 @@ class Nesting(Base):
         self.assertEqual(len(self.of("chatgpt")), 2)
         self.assertIn("claude/broken.zip: inner.zip can't be opened", self.out)
         self.assertEqual([r["text"] for r in self.of("imported_documents")], ["kept"], "the rest of it is read")
+        damaged = lambda: [x for g in json.loads((self.corpus / "manifest.json").read_text())["_imports_unclaimed"] for x in g.get("damaged", [])]  # noqa: E731
+        self.assertEqual(damaged(), ["inner.zip"], "named, for the source's page")
+        self.put("claude/again.zip", zip_bytes({"inner.zip": inner}))
+        self.run_import()
+        self.assertEqual(damaged(), [], "a good copy came")
+
+    def test_nothing_in_it_but_a_damaged_one(self):
+        self.put("claude/good.zip", zip_bytes({"conversations.json": conversations(), "notes.xyz": "left"}))
+        self.run_import()
+        before = len(self.of("claude"))
+        (self.corpus / "imports/claude/good.zip").unlink()
+        inner = zip_bytes({"conversations.json": conversations()})
+        self.put("claude/outer.zip", zip_bytes({"part.zip": inner[: len(inner) // 2]}))
+        self.run_import()
+        manifest = json.loads((self.corpus / "manifest.json").read_text())
+        self.assertEqual([x for g in manifest["_imports_unclaimed"] for x in g.get("damaged", [])], ["part.zip"])
+        self.assertEqual(len(self.of("claude")), before, "what was read before stays")
 
     def test_zips_too_deep_or_bombs_are_left_out_and_listed(self):
         deep = zip_bytes({"conversations.json": conversations()})
@@ -312,11 +329,12 @@ class MailboxFolders(Base):
         self.put("instagram/Inbox.mbox", mbox("i1"))
         self.put("hotmail/Inbox.mbox", mbox("h1"))
         self.put("gmail/Archive.mbox", mbox("g1"))
+        self.put("mail/Saved/note.eml", mbox("s1").split("\n", 1)[1])
         self.put("whatsapp/receipt.eml", mbox("w1").split("\n", 1)[1])  # an attachment of a chat there: not mail
         self.run_import()
         self.assertEqual([r["text"] for r in self.of("contacts")], ["from this Mac"], "Contacts' records stay as they were")
         self.assertEqual([r["id"] for r in self.of("contacts_mail")], ["<c1@example.test>"])
-        self.assertEqual([r["id"] for r in self.of("mail_mail")], ["<o1@example.test>"])
+        self.assertEqual(sorted(r["id"] for r in self.of("mail_mail")), ["<o1@example.test>", "<s1@example.test>"], "a message saved on its own too")
         self.assertNotIn("mail", self.recs)
         self.assertEqual({r["kind"] for r in self.of("instagram")}, {"message"}, "no mail mixed in with Instagram's messages")
         self.assertEqual([r["id"] for r in self.of("instagram_mail")], ["<i1@example.test>"])

@@ -239,8 +239,9 @@ def mac_pictures():
     for path in _db_paths():
         if not path.exists():
             continue
-        con = connect(path)
+        con = None
         try:
+            con = connect(path)  # without Full Disk Access it's there and won't open: the others' pictures still show
             have = _tables(con)
             if "ZABCDRECORD" not in have or "ZTHUMBNAILIMAGEDATA" not in columns(con, "ZABCDRECORD"):
                 continue
@@ -262,7 +263,8 @@ def mac_pictures():
         except (sqlite3.Error, OSError) as e:  # one file it can't read leaves the others' photos (on stderr: never in a reply)
             print(f"[contacts] couldn't read the photos in {path.parent.name} ({type(e).__name__})", file=sys.stderr)
         finally:
-            con.close()
+            if con:
+                con.close()
     return out
 
 
@@ -273,8 +275,9 @@ def phone_pictures():
     if not (PHONE_AB.exists() and PHONE_AB_IMAGES.exists()):
         return {}
     out, pics = {}, {}
-    img, con = connect(PHONE_AB_IMAGES), connect(PHONE_AB)
+    img = con = None
     try:
+        img, con = connect(PHONE_AB_IMAGES), connect(PHONE_AB)
         have = _tables(img)
         for table in ("ABThumbnailImage", "ABFullSizeImage"):
             if table in have:
@@ -290,8 +293,9 @@ def phone_pictures():
     except (sqlite3.Error, OSError) as e:
         print(f"[contacts] couldn't read the iPhone's contact photos ({type(e).__name__})", file=sys.stderr)
     finally:
-        img.close()
-        con.close()
+        for c in (img, con):
+            if c:
+                c.close()
     return out
 
 
@@ -325,8 +329,9 @@ def shared_pictures(folder=None):
     for store in NICKNAME_STORES:
         if not (folder / store).is_file():
             continue
-        con = connect(folder / store)
+        con = None
         try:
+            con = connect(folder / store)
             for key, blob in con.execute("select key, value from kvtable"):
                 try:
                     rec = unarchive(blob)
@@ -341,7 +346,8 @@ def shared_pictures(folder=None):
         except (sqlite3.Error, OSError) as e:
             print(f"[contacts] couldn't read the photos shared in Messages ({type(e).__name__})", file=sys.stderr)
         finally:
-            con.close()
+            if con:
+                con.close()
     return out
 
 

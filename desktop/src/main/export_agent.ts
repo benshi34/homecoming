@@ -8,8 +8,10 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PROVIDER } from '../shared/ask.ts';
 import { downloadPage, type Source } from '../shared/catalog.ts';
 import type { AgentMode, AgentStatus } from '../shared/types.ts';
+import { logError } from './errors.ts';
 import { namedRunDir, NO_HOOKS, runDir } from './run_dirs.ts';
 import { tieToApp } from './tied.ts';
 
@@ -59,6 +61,10 @@ const siteOf = (h: string) => {
   return l.length > 2 && l[l.length - 2].length <= 3 && l[l.length - 1].length === 2 ? l.slice(-3).join('.') : l.slice(-2).join('.');
 };
 
+// Whether it's to look in their webmail: to find the ready email (with no link in hand), or (asking for one that's
+// confirmed by email) the email that confirms the request.
+export const looksInMail = (src: Source, mode: AgentMode, link?: string): boolean => (mode === 'download' ? !link : !!src.confirmByEmail);
+
 // browser: the one it works in (General), by name. mail.inboxes: the addresses it may look in for the email (Your
 // Setup), when not all of mail.mine.
 export function agentPrompt(src: Source, mode: AgentMode, link?: string, since?: string, mail: { mine?: string[]; inboxes?: string[]; to?: string; names?: string[] } = {},
@@ -70,9 +76,8 @@ export function agentPrompt(src: Source, mode: AgentMode, link?: string, since?:
   const own = [...new Set([...pages, ...(src.domains ?? []).map(siteOf)])].slice(0, 12);
   // Every inbox turned off in AI Settings: no email at all, only the service's own page if it shows the download there.
   const noMail = mail.inboxes?.length === 0;
-  // Webmail: to find the ready email, or (asking for one that's confirmed by email) the email that confirms the request.
   const confirm = mode === 'request' && !!src.confirmByEmail;
-  const lookInMail = ((mode === 'download' && !link) || confirm) && !noMail;
+  const lookInMail = looksInMail(src, mode, link) && !noMail;
   const sites = lookInMail ? [...own, 'their webmail (mail.google.com, outlook.live.com and the like: only to find that one email)'] : own;
   const senders = [...new Set((src.domains ?? []).filter((d) => !/^(gmail|googlemail|youtube)\./.test(d)).map(siteOf))].slice(0, 6).join(' or ') || src.name;
   const day = since ? new Date(since).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : null;
@@ -85,7 +90,7 @@ export function agentPrompt(src: Source, mode: AgentMode, link?: string, since?:
     + `Find ${src.name}'s email saying their data is ready in their email in ${browser}: search for mail from ${senders}${day ? ` since ${day}` : ''}, open the newest one about their data download, and follow its download link. Don't open or read any other email.`
     + `${mail.to ? ` ${src.name} said it would write to ${mail.to}, so look in that inbox.` : ''}${look?.length ? ` Their addresses: ${look.join(', ')} (people have several, and a service writes to the one on its account).` : ''}`
     + ` In Gmail, look in ${mail.inboxes ? 'the accounts of those addresses' : 'every account'} signed in to ${browser}, one after another in the same tab (the account switcher at the top right, or mail.google.com/mail/u/0/, /u/1/, /u/2/ and so on)${mail.inboxes ? '' : ', and in any other webmail they\'re signed in to'}. If the inbox it went to isn't signed in to ${browser}, don't call it not ready: stop and ask them, naming the address, to sign in to it in ${browser} or tell you where its mail arrives.${mail.inboxes ? ' Look only in the inboxes of the addresses above: those are the ones they said you may look in.' : ''}`;
-  const yours = src.exportIs ? ` The page may list more than one export: theirs is ${src.exportIs}. Leave any other alone.` : '';
+  const yours = src.exportIs ? ` The page may list more than one export: theirs is ${src.exportIs}${src.repeats ? ', the newest if there are several like it (it makes one every month)' : ''}. Leave any other alone.` : '';
   const ready = src.firstPartOnly
     ? `Download its first part only, even if there are more: they can be very large, and they're for them to pick. Then finish with RESULT: downloading.${yours}`
     : `${yours.trim()}${yours ? ' ' : ''}Download it: every part, if ${src.name} splits it into several files. Follow each download link or button once: a tab that opens and closes straight away, or a page that doesn't change, usually means the download started. Don't follow it again to make sure (that makes copies); the app sees the file arrive in Downloads. You're done once every part has started.`;
@@ -187,7 +192,7 @@ export function runAgent(o: { bin: string; prompt: string; resume?: string; repl
   folder?: string }): AgentRun {
   // folder: the one source's, the same each run, so its session can be carried on (run_dirs.ts namedRunDir).
   const dir = o.folder ? namedRunDir(o.folder) : runDir('homecoming-agent-');
-  const args = ['-p', '--chrome', '--model', o.model || 'sonnet', '--output-format', 'stream-json', '--verbose',
+  const args = ['-p', '--chrome', '--model', o.model || PROVIDER['claude-code'].models[0], '--output-format', 'stream-json', '--verbose',
     '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: {} }), '--setting-sources', 'project', '--tools', '',
     '--permission-mode', 'dontAsk', '--settings', JSON.stringify({ ...NO_HOOKS, permissions: { allow: BROWSER } }), ...(o.resume ? ['--resume', o.resume] : [])];
   // Only the model calls leave this Mac: no telemetry or error reports.
@@ -195,6 +200,7 @@ export function runAgent(o: { bin: string; prompt: string; resume?: string; repl
   const child = o.sandbox ? spawn('/usr/bin/sandbox-exec', ['-p', o.sandbox(dir), o.bin, ...args], { cwd: dir, env, stdio: ['pipe', 'pipe', 'pipe'] })
     : spawn(o.bin, args, { cwd: dir, env, stdio: ['pipe', 'pipe', 'pipe'] });
   tieToApp(child);
+  child.stdin.on('error', () => undefined); // it ended before reading it: "close" says how
   child.stdin.end(o.resume ? continuing(o.reply) : o.prompt);
   let session = o.resume;
   let text = '';
@@ -230,7 +236,7 @@ export function runAgent(o: { bin: string; prompt: string; resume?: string; repl
       }, Math.max(0, started + limit - Date.now()));
     };
     let buf = '';
-    child.stdout.on('data', (d) => {
+    child.stdout.setEncoding('utf8').on('data', (d: string) => {
       buf += d;
       const lines = buf.split('\n');
       buf = lines.pop() ?? '';
@@ -283,10 +289,10 @@ export function runAgent(o: { bin: string; prompt: string; resume?: string; repl
         }
       }
     });
-    child.stderr.on('data', (d) => (err += d));
+    child.stderr.setEncoding('utf8').on('data', (d: string) => (err += d));
     child.on('error', (e) => {
       clearTimeout(timer);
-      o.log(`Claude Code: ${e.message}`);
+      logError('Claude Code', e);
       resolve({ status: 'failed', note: 'Claude Code couldn\'t start.', session });
     });
     child.on('close', (code) => {
@@ -311,7 +317,7 @@ export function runAgent(o: { bin: string; prompt: string; resume?: string; repl
       const so = opened.length ? { opened } : {};
       if (stopped) return resolve({ status: 'failed', note: 'Stopped.', session, stopped: true, ...so });
       if (chrome && chrome !== 'connected') return resolve(turnOn);
-      if (code) o.log(`Claude Code exited with code ${code}.`);
+      if (code) logError('Claude Code', `exit ${code}\n${err.trim()}`);
       resolve({ status: 'failed', session, ...so, note: timedOut ? `It took more than ${Math.round(limit / 60_000)} minutes, so it was stopped.`
         : code ? 'Claude Code stopped unexpectedly.' : 'It stopped partway, without saying how far it got.' });
     });

@@ -29,13 +29,21 @@ before(async () => {
       'Login History': { LoginHistoryList: [{ Date: '2026-06-13 07:00:00', IP: '10.1.2.3' }] } },
     'Profile And Settings': { 'Profile Info': { ProfileMap: { userName: 'ada_l' } } },
   }));
+  // Its mapping from an older version of the app, and one of the person's own for a service the app has one for too.
+  fs.mkdirSync(path.join(sb.corpus, 'mappings'), { recursive: true });
+  const old = path.join(sb.corpus, 'mappings/myanimelist.json');
+  fs.writeFileSync(old, JSON.stringify({ service: 'MyAnimeList', items: [{ describe: 'Old', file: '*.xml.gz', path: 'anime', kind: 'record' }] }));
+  fs.utimesSync(old, new Date('2026-10-01T00:00:00Z'), new Date('2026-10-01T00:00:00Z'));
+  fs.writeFileSync(path.join(sb.corpus, 'mappings/letterboxd.json'), '{"service": "Mine", "items": [{"file": "a.csv"}]}');
   fs.mkdirSync(sb.userData, { recursive: true });
   fs.writeFileSync(path.join(sb.userData, 'state.json'), JSON.stringify({ version: 1, onboarding: { done: true, moreDone: true },
     services: [{ id: 'svc_tiktok', slug: 'tiktok', name: 'TikTok', folder: 'tiktok', domains: ['tiktok.com'], addedAt: '2026-10-01T00:00:00Z', from: 'found' },
       { id: 'svc_goodreads', slug: 'goodreads', name: 'Goodreads', folder: 'goodreads', domains: ['goodreads.com'], addedAt: '2026-10-01T00:00:00Z', from: 'you' },
-      { id: 'svc_mal', slug: 'myanimelist', name: 'MyAnimeList', folder: 'myanimelist', domains: ['myanimelist.net'], addedAt: '2026-10-01T00:00:00Z', from: 'you' }],
+      { id: 'svc_mal', slug: 'myanimelist', name: 'MyAnimeList', folder: 'myanimelist', domains: ['myanimelist.net'], addedAt: '2026-10-01T00:00:00Z', from: 'you' },
+      { id: 'svc_letterboxd', slug: 'letterboxd', name: 'Letterboxd', folder: 'letterboxd', domains: ['letterboxd.com'], addedAt: '2026-10-01T00:00:00Z', from: 'you' }],
     sources: { svc_tiktok: { requestedAt: '2026-10-01T00:00:00Z' }, svc_goodreads: { requestedAt: '2026-10-01T00:00:00Z' },
-      svc_mal: { requestedAt: '2026-10-01T00:00:00Z' } } }));
+      svc_mal: { requestedAt: '2026-10-01T00:00:00Z', libraryMapping: '2026-10-01T00:00:00.500Z' },
+      svc_letterboxd: { libraryMapping: '2026-10-01T00:00:00Z' } } }));
   run = await launch(sandboxEnv(sb, { UMP_NO_AUTORUN: '1' }));
 });
 after(async () => {
@@ -72,6 +80,10 @@ test('Goodreads\' library is read with its shipped mapping: every book once, by 
   assert.equal(find(s, 'svc_goodreads').section, 'done');
 });
 
+test('a mapping of the person\'s own stays as it is', () => {
+  assert.match(fs.readFileSync(path.join(sb.corpus, 'mappings/letterboxd.json'), 'utf8'), /"Mine"/);
+});
+
 test('MyAnimeList\'s list is read from its .xml.gz: an anime a record, your plans saved, its totals one record', async () => {
   const s = await until(run.page, 'MyAnimeList read', (x) => !x.jobs.length && find(x, 'svc_mal').records === 4, 120_000);
   const rows = fs.readFileSync(path.join(sb.corpus, 'normalized/myanimelist.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
@@ -82,4 +94,21 @@ test('MyAnimeList\'s list is read from its .xml.gz: an anime a record, your plan
     ['Salt Flats', 'saved', null],
   ]);
   assert.equal(find(s, 'svc_mal').section, 'done');
+});
+
+test('a library used before, on a new Mac: the services you had added are sources again', async () => {
+  const other = sandbox();
+  let again: Running | undefined;
+  try {
+    for (const d of ['imports/tiktok', 'mappings', 'imports/my-diary']) fs.mkdirSync(path.join(other.corpus, d), { recursive: true });
+    fs.copyFileSync(path.join(DESKTOP, 'data/mappings/tiktok.json'), path.join(other.corpus, 'mappings/tiktok.json'));
+    fs.writeFileSync(path.join(other.corpus, 'mappings/my-diary.json'), JSON.stringify({ service: 'My Diary', items: [{ file: 'a.csv' }] }));
+    fs.writeFileSync(path.join(other.corpus, 'mappings/gone.json'), JSON.stringify({ service: 'Gone', items: [{ file: 'a.csv' }] })); // nothing of its here
+    again = await launch(sandboxEnv(other, { UMP_NO_AUTORUN: '1' }));
+    const s = await until(again.page, 'services back', (x) => x.sources.some((v) => v.id === 'svc_tiktok'));
+    assert.deepEqual(s.sources.filter((v) => v.id.startsWith('svc_')).map((v) => v.name).sort(), ['My Diary', 'TikTok']);
+  } finally {
+    await again?.close();
+    other.cleanup();
+  }
 });

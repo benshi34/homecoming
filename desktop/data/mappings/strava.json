@@ -1,0 +1,13 @@
+{
+  "service": "Strava",
+  "version": 1,
+  "items": [
+    {"describe": "Your activities", "file": "activities.csv", "needs": ["Activity ID", "Activity Date"], "kind": "activity", "time": "Activity Date",
+     "zone": "UTC", "formats": ["%b %d, %Y, %I:%M:%S %p", "%b %d, %Y, %H:%M:%S", "%d %b %Y, %H:%M:%S", "%d %b %Y, %I:%M:%S %p"],
+     "title": ["Activity Name", "Activity Type"], "text": ["Activity Name", "Activity Type", "Activity Description", "Activity Private Note"],
+     "id": "Activity ID", "overlap": true, "author": "me",
+     "omit": ["Athlete Weight", "Bike Weight", "Weather Observation Time", "Weather Condition", "Weather Temperature", "Apparent Temperature", "Dewpoint",
+              "Humidity", "Weather Pressure", "Wind Speed", "Wind Gust", "Wind Bearing", "Precipitation Intensity", "Sunrise Time", "Sunset Time", "Moon Phase",
+              "Precipitation Probability", "Precipitation Type", "Cloud Cover", "Weather Visibility", "UV Index", "Weather Ozone"]}
+  ]
+}

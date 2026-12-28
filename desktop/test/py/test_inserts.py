@@ -117,6 +117,12 @@ class Inserts(unittest.TestCase):
         self.assertEqual(self.embed("trip", t["trip"]["id"])["trip"]["id"], t["trip"]["id"], "or by its id")
         self.assertIn("error", self.embed("trip", "2025-03-12"), "a day at home")
 
+    def test_a_video_among_the_pictures(self):
+        """thumbs also says which are videos, beside the pictures: that isn't one of them, for a day's or a trip's."""
+        code = "import explore; explore.thumbs = lambda ids, size: {'7': 'data:image/a', '9': 'data:image/b', 'videos': {'9': 12}}; print(explore.pictures([7, 9], 240))"
+        p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env={**self.env, "PYTHONPATH": str(EXPLORE.parent)}, timeout=60)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "{7: 'data:image/a', 9: 'data:image/b'}"), p.stderr[-2000:])
+
     def test_a_calendar(self):
         day = self.embed("agenda", "2025-03-12")
         self.assertEqual([(e["title"], e["start"][11:16], e["place"]) for e in day["events"]], [("Orbit review", "15:00", "Room 4"), ("Dinner with Grace", "19:30", None)])

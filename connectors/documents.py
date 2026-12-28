@@ -15,8 +15,11 @@ import zipfile
 from collections import Counter
 from pathlib import Path
 
+import office_notes
+import tables
 from apple_notes import _fields, _varint
-from common import HOME, LIB, NORM, RAW, ROOT, Writer, cloud_only, from_unix, ids_in, left_out, read_json, write_atomic
+from common import (HOME, ID_AT_START, LIB, NORM, RAW, ROOT, Writer, cloud_only, from_unix, ids_in, left_out, read_json,
+                    write_atomic)
 from email_parse import html_to_text
 from identity import ME, is_me_name
 
@@ -91,13 +94,17 @@ SHARED_DRIVE = re.compile(r"-SharedLibraries-", re.I)
 GOOGLE_NOT_MINE = ("Shared drives", "Other computers")
 # Text read before, by path: its size and time then. A file unchanged since isn't read again; its record carries over.
 READ = RAW / "documents" / "read.json"
+# Why a file's text couldn't be read that may not hold next time (textutil out of time on a busy Mac, a disk that failed),
+# as its record says: it's read again though it hasn't changed. A damaged or locked one isn't.
+MAY_PASS = re.compile(rb'"error": "(?:TimeoutExpired|TimeoutError|OSError|PermissionError)"')
 # Files only in the cloud are read only when the person turns it on in Your Setup (UMP_READ_CLOUD_FILES=1): each one is
 # brought down by reading it (macOS fetches it from iCloud or the drive's app), read as any file is, and given back.
 READ_CLOUD = os.environ.get("UMP_READ_CLOUD_FILES") == "1"
 CLOUD_BUDGET = int(os.environ.get("UMP_CLOUD_BUDGET", 4 * 2**30))  # at most this much is brought down in one run; the rest waits
 CLOUD_WAIT = 300  # seconds one file may take to come down
 GIVE_BACK_BATCH = 25  # files handed back to the cloud at a time
-READER = "3"  # 2: who made each file and where it came from (made_by, downloaded_from). 3: what was cut is recorded (left_out)
+READER = "4"  # 2: who made each file and where it came from (made_by, downloaded_from). 3: what was cut is recorded (left_out).
+# 4: comments and tracked changes inside Office files (office_notes.py)
 # What an app writes as a file's maker when it doesn't know who you are: names no one.
 APP_DEFAULT = re.compile(r"^(?:microsoft office user|office user|user|author|admin(?:istrator)?|windows user|owner|"
                          r"unknown|un-?named|python-docx)$", re.I)
@@ -270,7 +277,7 @@ def decode(data):
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
-        return data.decode("cp1252", "replace")
+        return data.decode(tables.older(data), "replace")
 
 
 def webarchive_text(path):
@@ -549,6 +556,15 @@ def walk(root, skip=SKIP_DIRS, others=(), notes=None, left=None, downloads=False
                 yield Path(dp, d), counts
 
 
+def to_try_again():
+    """The files an earlier run got only the name of, for a reason that may have passed (MAY_PASS)."""
+    try:
+        with open(NORM / "documents.jsonl", "rb") as f:
+            return {json.loads(m.group(1)) for line in f if MAY_PASS.search(line) for m in [ID_AT_START.match(line)] if m}
+    except (OSError, ValueError):
+        return set()
+
+
 def main():
     # Files an earlier run read: one now only in iCloud keeps that record rather than becoming a name, and one unchanged
     # since isn't read again (READ): its record carries over.
@@ -557,6 +573,8 @@ def main():
     # read again after identity.json changes too: whether a file is yours depends on who you are
     was = (cache.get("files") or {}) if isinstance(cache, dict) and cache.get("reader") == READER \
         and cache.get("me") == who_you_are() else {}
+    again = to_try_again()
+    was = {path: sig for path, sig in was.items() if path not in again}
     files = {}  # text read this time: its size and time
     # Folders not walked because what's in them isn't yours: unzipped exports, other people's shared folders, ~/Library
     # under a vault set at your home folder. An earlier run's records of files in them aren't kept.
@@ -707,6 +725,10 @@ def read_all(w, before, was, files, left, give_back, budget):
                 text = ""
                 w.notes["password_files"] = w.notes.get("password_files", 0) + 1
             text = re.sub(r"[ \t]+", " ", text).strip()
+            # comments, replies and tracked changes in Office and LibreOffice files, after the text
+            found = office_notes.notes(path) if ext in office_notes.OFFICE_EXT and not secret and not err else None
+            if found:
+                text = f"{text}\n\n{office_notes.as_text(found)}".strip()
             if len(text) > MAX_CHARS:
                 w.left_out("text_cut", path, cut=True, chars=len(text) - MAX_CHARS, detail=ext)
             elif not text and not err and not secret:
@@ -719,7 +741,7 @@ def read_all(w, before, was, files, left, give_back, budget):
                   text=text or name, thread=label, thread_name=str(path.parent),
                   meta={k: v for k, v in (("root", label), ("path", str(path)), ("ext", ext), ("bytes", st.st_size),
                                           ("created", from_unix(getattr(st, "st_birthtime", 0))),
-                                          ("error", err), ("chars", len(text)),
+                                          ("error", err), ("chars", len(text)), *office_notes.counts(found).items(),
                                           *((k, v[:200]) for k, v in who.items()),
                                           ("downloaded_from", where_from(path)),
                                           ("left_out", "passwords or codes: only its name is kept" if secret else None),

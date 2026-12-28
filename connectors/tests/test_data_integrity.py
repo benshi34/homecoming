@@ -128,7 +128,7 @@ class CalendarTests(Base):
         ev = {r['title']: r for r in self.got('google_calendar')}
         self.assertEqual((ev['Call from Paris']['ts'], ev['Call from Paris']['ts_end']), ('2024-06-01T08:00:00Z', '2024-06-01T09:00:00Z'))
         self.assertEqual(ev['Dentist']['ts'], '2024-06-01T14:00:00Z', 'floating: as this Mac shows it')
-        self.assertEqual(ev['Standup']['ts'], '2024-06-01T14:00:00Z', 'a zone named some other way: this Mac\'s')
+        self.assertEqual(ev['Standup']['ts'], '2024-06-01T17:00:00Z', 'a zone by Windows\' name')
         self.assertEqual(ev['Holiday']['ts'], '2024-06-01', 'a whole day stays a date')
         self.assertEqual(ev['Launch']['ts'], '2024-06-01T10:00:00Z')
 

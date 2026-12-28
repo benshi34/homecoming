@@ -1,33 +1,14 @@
-// The Setup Assistant from the first page to Home, on a fake Mac: no Full Disk Access at first, then setting
-// up ends with this Mac read. Its second part, straight on from there: an encrypted iPhone backup, one account
-// exported (its page opened in your browser, its download picked up from Downloads), and Claude Code deleting
-// transcripts. Every page is screenshotted to test-results/assistant-*.png.
+// The Setup Assistant from the first page to Explore, on a fake Mac: no Full Disk Access at first, then setting up ends
+// with this Mac read. Opened again, it's the same pages from the first; the iPhone and accounts are added in Sources.
+// Every page is screenshotted to test-results/assistant-*.png.
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { DESKTOP, find, launch, readJson, type Running, type Sandbox, sandbox, sandboxEnv, shot, snap, until } from './harness.ts';
-
-const PASSWORD = 'correct horse battery';
-const FAKE_IPHONE = `
-import json, sys, time
-from common import RAW, Writer
-
-def main(argv=None):
-    argv = argv or []
-    pw = sys.stdin.readline().rstrip("\\n") if "--password-stdin" in argv else None
-    print("[iphone_backup] Test iPhone, encrypted", flush=True)
-    time.sleep(1)
-    if pw != ${JSON.stringify(PASSWORD)}:
-        sys.exit("Wrong password: the backup's keys didn't unwrap. Nothing was written.")
-    (RAW / "iphone").mkdir(parents=True, exist_ok=True)
-    (RAW / "iphone/backup.json").write_text(json.dumps({"backup": "00008120-TEST", "backed_up": "2026-09-01 10:00:00"}))
-    with Writer("phone_whatsapp", "fixture", parser="fixture") as w:
-        w.add(id="m1", kind="message", ts="2026-09-01T00:00:00Z", text="hi")
-    time.sleep(1)
-`;
+import { DESKTOP, find, launch, openSources, pastIphone, pastWelcome, readJson, type Running, type Sandbox, sandbox, sandboxEnv, shot, snap, until } from './harness.ts';
+import { PY } from '../python.ts';
 
 let sb: Sandbox;
 let run: Running;
@@ -45,13 +26,12 @@ const cont = () => go('button[data-action=assistant-continue]');
 before(async () => {
   sb = sandbox();
   fs.chmodSync(path.join(sb.home, 'Library/Messages'), 0);
-  execFileSync(process.env.UMP_PYTHON || '/usr/local/bin/python3', [path.join(DESKTOP, 'test/fixtures/make_fixtures.py'), 'backup', sb.home]);
+  execFileSync(PY, [path.join(DESKTOP, 'test/fixtures/make_fixtures.py'), 'backup', sb.home]);
   const mods = path.join(sb.root, 'mods');
   fs.mkdirSync(mods);
-  fs.writeFileSync(path.join(mods, 'fake_iphone.py'), FAKE_IPHONE);
   // Space on the real test host must not turn this healthy fake Mac into a low-disk setup.
   fs.writeFileSync(path.join(mods, 'sitecustomize.py'), 'import shutil\nreal_usage = shutil.disk_usage\nshutil.disk_usage = lambda p: real_usage(p)._replace(free=100_000_000_000)\n');
-  // Apps on this "Mac" that the services directory knows: what the Accounts page recommends.
+  // Apps on this "Mac" that the services directory knows: what Add More suggests.
   for (const name of ['Duolingo', 'Strava', 'Goodreads', 'Letterboxd', 'Pinterest', 'Tumblr', 'Twitch', 'Etsy', 'Airbnb', 'Uber', 'Spotify']) {
     const dir = path.join(sb.home, 'Applications', `${name}.app`, 'Contents');
     fs.mkdirSync(dir, { recursive: true });
@@ -59,8 +39,7 @@ before(async () => {
       + `<string>${name}</string><key>CFBundleIdentifier</key><string>test.${name.toLowerCase()}</string></dict></plist>`);
   }
   env = sandboxEnv(sb, {
-    UMP_IPHONE_MODULE: 'fake_iphone', UMP_EXTRA_PYPATH: mods, PYTHONPATH: mods,
-    UMP_URLS: JSON.stringify({ discord: 'https://discord.example/export' }),
+    UMP_EXTRA_PYPATH: mods, PYTHONPATH: mods,
   });
   run = await launch(env, { assistant: true });
   await until(run.page, 'probe', (x) => !!x.probeTime);
@@ -75,18 +54,46 @@ test('opens on the welcome page with the step timeline', async () => {
   assert.equal(await run.page.locator('[data-testid=app]').getAttribute('data-mode'), 'assistant');
   assert.equal(await step(), 'welcome');
   assert.match(await run.page.locator('.hero h1').innerText(), /Welcome to Homecoming/);
+  assert.equal(await run.page.locator('.welcome-mission').innerText(), 'Homecoming helps you collect your digital footprint into one place to explore.');
   assert.match(await run.page.locator('[data-testid=sb-Welcome]').getAttribute('class') ?? '', /current/);
-  assert.deepEqual(await run.page.locator('[data-testid=steps-bar] .sb-label').allInnerTexts(), ['Welcome', 'Access', 'You', 'AI', 'Done'],
-    'setting up: nothing to request or back up');
-  // The tour: three steps on made-up data, labeled as such. Picking one stops it moving on by itself.
+  assert.deepEqual(await run.page.locator('[data-testid=steps-bar] .sb-label').allInnerTexts(), ['Welcome', 'Access', 'iPhone', 'You', 'AI', 'Ready'],
+    'setting up: nothing to request');
+  // Its words by themselves first. There's no leaving it: no button, nor Esc, nor the menu.
+  assert.equal(await run.page.locator('.tour').count(), 0, 'the demos wait for Next');
+  assert.equal(await run.page.locator('button[data-action=assistant-exit]').count(), 0);
+  await run.page.keyboard.press('Escape');
+  for (const cmd of ['show-home', 'show-settings', 'show-hub', 'add-service', 'open-source:imessage']) {
+    await run.app.evaluate(({ BrowserWindow }, c) => BrowserWindow.getAllWindows()[0].webContents.send(c), cmd);
+  }
+  const menu = await run.app.evaluate(({ Menu }) => ['Settings…', 'Add More Sources', 'Add a Source…', 'Home']
+    .map((l) => Menu.getApplicationMenu()!.items.flatMap((i) => i.submenu?.items ?? []).find((i) => i.label === l)?.enabled));
+  assert.deepEqual(menu, [false, false, false, false]);
+  await run.page.waitForTimeout(400);
+  assert.equal(await run.page.locator('[data-testid=app]').getAttribute('data-mode'), 'assistant');
+  assert.equal(await step(), 'welcome');
+  await shot(run.page, 'assistant-00-first');
+  // Next: the demos, and Back to the words alone.
+  const next = run.page.locator('button[data-action=assistant-continue]');
+  await next.filter({ hasText: 'Next' }).click();
+  await run.page.locator('.tour').waitFor();
+  await run.page.locator('button[data-action=assistant-back]').click();
+  await run.page.locator('.tour').waitFor({ state: 'detached' });
+  await next.filter({ hasText: 'Next' }).click();
+  await run.page.locator('.tour').waitFor();
+  // The tour: three steps on made-up data. Picking one stops it moving on by itself.
   const stage = run.page.locator('[data-testid=tour-stage]');
   assert.equal(await run.page.locator('.tour-timer').count(), 1, 'it moves on by itself until you pick a step');
   assert.equal(await run.page.locator('.tour-step').count(), 3);
-  assert.match(await stage.innerText(), /made-up data/);
+  // Step 1: each service's page asked in turn, then all of them ready.
+  const service = (state: string) => stage.locator(`[data-testid=demo-service][data-state=${state}]`);
+  await service('asked').first().locator('.scene-app').waitFor({ timeout: 5000 });
+  assert.equal(await service('ready').count(), 0, 'none is ready before it\'s been asked for');
+  await run.page.waitForFunction(() => document.querySelectorAll('[data-testid=demo-service][data-state=ready]').length === 3, null, { timeout: 12_000 });
+  // Step 2: what was in the three downloads, and on this Mac, all in.
   await run.page.click('[data-testid=tour-step-2]');
-  await stage.locator('text=All filed').waitFor({ timeout: 10_000 });
-  assert.match(await stage.innerText(), /Your library/);
+  await stage.locator('[data-testid=demo-count]', { hasText: '392,604' }).waitFor({ timeout: 15_000 });
   assert.equal(await run.page.locator('.tour-timer').count(), 0, 'a step you picked stays up');
+  assert.equal(await stage.locator('.tour-demo').count(), 1, 'the one before it has gone');
   // Step 3: the real Explore page on example data. This Mac has no corpus, so every tile being filled, and every
   // photo one of the public ones beside the page (demo_photos/explore), shows none of it came from real records.
   await run.page.click('[data-testid=tour-step-3]');
@@ -111,6 +118,11 @@ test('opens on the welcome page with the step timeline', async () => {
   await run.page.waitForTimeout(1500); // past where the pointer would have gone next: it's yours now
   assert.equal(await browse.locator('[data-testid=explore-made]').count(), 1);
   assert.equal(await run.page.locator('.demo-pointer').count(), 0);
+  // Its Your Year has one year's story, so no arrow offers another.
+  await browse.locator('[data-testid=explore-back]').click();
+  await browse.locator('[data-testid=explore-card-year]').click();
+  await browse.locator('[data-testid=year-picker-prev]').waitFor({ timeout: 10_000 });
+  for (const way of ['prev', 'next']) assert.ok(await browse.locator(`[data-testid=year-picker-${way}]`).isDisabled(), way);
   // Then a question for Ask.
   await run.page.click('[data-testid=demo-ask-tab]');
   await stage.locator('[data-testid=ask-answer]').waitFor({ timeout: 10_000 });
@@ -124,8 +136,8 @@ test('opens on the welcome page with the step timeline', async () => {
 
 test('Full Disk Access turns green when granted', async () => {
   assert.equal(await step(), 'access');
-  assert.match(await run.page.locator('[data-testid=fda-status]').innerText(), /Not allowed yet/);
-  assert.match(await run.page.locator('[data-testid=fda-status]').innerText(), /Waiting on it: Messages/);
+  assert.match(await run.page.locator('[data-testid=fda-status]').innerText(), /Not on yet/);
+  await run.page.locator('[data-testid=fda-status] [data-testid=fda-drag]').waitFor();
   await shot(run.page, 'assistant-02-access');
   fs.chmodSync(path.join(sb.home, 'Library/Messages'), 0o755);
   await run.page.locator('[data-testid=fda-status] button[data-action=recheck]').click();
@@ -134,10 +146,57 @@ test('Full Disk Access turns green when granted', async () => {
 });
 
 test('successful library checks and Mac collection need no extra pages', async () => {
-  assert.equal(await step(), 'identity', 'access goes straight to the next decision');
+  assert.equal(await step(), 'iphone', 'access goes straight to the next decision');
   assert.equal(await run.page.locator('[data-testid=library]').count(), 0);
   assert.equal(await run.page.locator('[data-testid=mac-sources]').count(), 0);
   await until(run.page, 'Mac read in the background', (x) => ['ai_coding', 'git_commits', 'documents', 'setup'].every((id) => find(x, id).section === 'done') && !x.jobs.some((j) => j.kind === 'connectors'), 120_000);
+});
+
+test('the iPhone: its backup or only its contacts; going on with neither says what that means first', async () => {
+  const p = run.page;
+  const next = p.locator('button[data-action=assistant-continue]');
+  const back = p.locator('button[data-action=assistant-back]');
+  await shot(p, 'assistant-05-iphone');
+  // This one has a backup on the Mac already: its password is all it needs, with no steps.
+  await p.locator('[data-testid=iphone-way-backup]').click();
+  await p.locator('[data-testid=iphone-status]', { hasText: 'is ready to read' }).waitFor();
+  await p.locator('[data-testid=password-form] input[type=password]').waitFor();
+  assert.equal(await p.locator('[data-testid=iphone-how]').count(), 0);
+  await shot(p, 'assistant-05-iphone-backup');
+  await back.click();
+  // Only the contacts: one thing to do at a time, each with its picture.
+  const how = (at: number) => p.locator(`[data-testid=iphone-how][data-way=contacts][data-at="${at}"]`);
+  await p.locator('[data-testid=iphone-way-contacts]').click();
+  const titles: string[] = [];
+  for (let at = 1; at <= 6; at++) {
+    await how(at).waitFor();
+    titles.push(await how(at).locator('h1').innerText());
+    assert.equal(await how(at).locator('.aim').count(), 1, `${titles.at(-1)}: one thing to press`);
+    assert.equal(await p.locator('[data-testid=contacts-status]').count(), at === 6 ? 1 : 0);
+    assert.equal(await next.innerText(), at === 6 ? 'Later' : 'Next');
+    if (at < 6) await next.click();
+  }
+  assert.deepEqual(titles, ['Open Contacts, then tap Lists', 'Hold your finger on All Contacts', 'Tap Export', 'Tap Done', 'Tap AirDrop', 'Tap this Mac']);
+  await p.locator('[data-testid=contacts-status]', { hasText: 'Waiting for your contacts' }).waitFor();
+  await how(6).getByText('Test Mac', { exact: true }).waitFor(); // as AirDrop shows it
+  await shot(p, 'assistant-05-iphone-contacts');
+  for (const at of [5, 4, 3, 2, 1]) {
+    await back.click();
+    await how(at).waitFor();
+  }
+  await back.click();
+  await p.locator('[data-testid=iphone-way-backup]').waitFor();
+  assert.equal(await next.innerText(), 'Later');
+  await next.click();
+  await p.locator('[data-testid=no-contacts]', { hasText: 'highly recommend' }).waitFor();
+  assert.equal(await step(), 'iphone', 'still here');
+  await p.locator('button[data-action=iphone-contacts]').click();
+  await p.locator('[data-testid=no-contacts]').waitFor({ state: 'detached' });
+  await how(1).waitFor();
+  await back.click();
+  await p.locator('[data-testid=iphone-way-contacts]').waitFor();
+  await pastIphone(p);
+  assert.equal(await step(), 'identity');
 });
 
 test('which of these are you: found in this Mac\'s data', async () => {
@@ -147,6 +206,15 @@ test('which of these are you: found in this Mac\'s data', async () => {
   const ada = run.page.locator('[data-testid="cand-email:ada@example.com"]');
   await ada.waitFor();
   assert.ok(await ada.locator('input').isChecked());
+  // What was unticked and added before the app was quit is as it was left, not as it was found.
+  await ada.locator('input').uncheck();
+  await run.page.fill('#add-username', 'skyloft');
+  await run.page.locator('button[data-action=add-username]').click();
+  await run.page.reload();
+  await run.page.locator('[data-testid="cand-username:skyloft"]').waitFor();
+  assert.equal(await ada.locator('input').isChecked(), false);
+  await ada.locator('input').check();
+  await run.page.locator('[data-testid="cand-username:skyloft"] input').uncheck();
   await shot(run.page, 'assistant-06-identity');
   await cont();
   assert.equal(await step(), 'ai');
@@ -167,7 +235,14 @@ test('AI, asked once: what it\'s for and which agent; Not Now moves on with it o
   assert.equal(await run.page.locator('[data-testid^=ai-provider-]').count(), 5, 'all options are still available');
   await run.page.locator('[data-testid=ai-more]').click();
   await shot(run.page, 'assistant-07-ai');
+  // The last page has no card, so this one leaves whole: no empty frame of it stays over the next page's words.
+  await run.page.evaluate(() => {
+    const w = window as unknown as { cardFrame?: string }; const d = document as unknown as { startViewTransition: (cb: () => void) => { ready: Promise<void> } };
+    const real = d.startViewTransition.bind(document);
+    d.startViewTransition = (cb) => { const t = real(cb); void t.ready.then(() => { w.cardFrame = getComputedStyle(document.documentElement, '::view-transition-group(sa-card)').backgroundColor; }); return t; };
+  });
   await go('button[data-action=ai-not-now]');
+  assert.equal(await run.page.evaluate(() => (window as unknown as { cardFrame?: string }).cardFrame), 'rgba(0, 0, 0, 0)');
   assert.equal((await snap(run.page)).settings.aiOn, false);
   assert.equal(await step(), 'done');
   // Back to AI: Not Now agreed to nothing, so the choice is there again.
@@ -179,208 +254,58 @@ test('AI, asked once: what it\'s for and which agent; Not Now moves on with it o
   assert.equal(await step(), 'done');
 });
 
-test('setting up ends with this Mac in the library; the iPhone and accounts carry on from there, or wait', async () => {
+test('setting up ends with this Mac in the library, and nothing more to go through', async () => {
   const page = run.page.locator('[data-testid=assistant] .page');
-  assert.match(await run.page.locator('.hero h1').innerText(), /Your Mac is in your library/);
-  assert.match(await run.page.locator('.hero p').innerText(), /4 of 4 sources on this Mac are in, .* records\. That's enough to explore\./);
-  assert.match(await page.locator('[data-testid=done-later]').innerText(), /Your iPhone[\s\S]*Your accounts/);
-  assert.equal(await run.page.locator('button[data-action=assistant-continue]').innerText(), 'Start Exploring');
-  assert.equal(await run.page.locator('button[data-action=assistant-exit]').count(), 0, 'nothing to skip on the last page');
+  assert.match(await run.page.locator('.hero h1').innerText(), /This Mac is in your library/);
+  assert.match(await run.page.locator('.hero p').innerText(), /^Next, a quick tutorial\.$/);
+  assert.doesNotMatch(await page.innerText(), /iPhone|accounts/);
+  assert.deepEqual(await run.page.locator('.footer-bar button').allInnerTexts(), ['Back', 'Continue']);
   assert.equal((await snap(run.page)).onboarding.done, false, 'not done until it\'s left');
   await shot(run.page, 'assistant-08-done');
-  await go('button[data-action=assistant-more]');
-  assert.equal(await step(), 'iphone');
-  const o = (await snap(run.page)).onboarding;
-  assert.ok(o.done && o.open, 'setting up is done, and the assistant stays open for the rest');
-  const labels = await run.page.locator('[data-testid=steps-bar] .sb-label').allInnerTexts();
-  assert.deepEqual(labels.map((l) => l.replace(/ \(\d+\)$/, '')), ['iPhone', 'Accounts', 'Notifications', 'Keep History', 'Done'], 'export pages appear after accounts are confirmed');
-  assert.equal(await run.page.locator('button[data-action=assistant-exit]').count(), 0);
-  assert.equal(await run.page.locator('button[data-action=assistant-back]').count(), 0, 'its first page');
-  // Left for later: Home's Add Your iPhone carries on, on the same page.
-  await run.page.locator('button[data-action=assistant-later]').click();
-  await run.page.locator('[data-testid=app][data-mode=main]').waitFor();
-  const item = run.page.locator('[data-testid=try-iphone][data-done=no]');
-  await item.waitFor();
-  await shot(run.page, 'assistant-08-home-later');
-  await item.click();
-  await run.page.locator('[data-testid=app][data-mode=assistant]').waitFor();
-  assert.equal(await step(), 'iphone');
-});
-
-test('the iPhone page takes the password, then reads the backup', async () => {
-  assert.equal(await step(), 'iphone');
-  await run.page.locator('#pw').waitFor();
-  assert.equal(await run.page.locator('.hero .badge').textContent(), 'Highly Recommended');
-  await shot(run.page, 'assistant-09-iphone');
-  await run.page.fill('#pw', 'wrong');
-  await run.page.locator('[data-testid=password-form] button[type=submit]').click();
-  await run.page.locator('[data-testid=iphone-status]', { hasText: 'That password didn\'t work' }).waitFor({ timeout: 30_000 });
-  await run.page.fill('#pw', PASSWORD);
-  await run.page.locator('[data-testid=password-form] button[type=submit]').click();
-  await until(run.page, 'phone read', (x) => find(x, 'iphone_backup').section === 'done', 60_000);
-  await run.page.locator('[data-testid=iphone-status]', { hasText: '1 record from 1 phone source' }).waitFor();
-  await run.page.locator('[data-testid^=phone-part-]').first().waitFor();
-  await cont();
-});
-
-test('choosing accounts skips the rest and builds one page per account', async () => {
-  assert.equal(await step(), 'accounts');
-  await shot(run.page, 'assistant-10-accounts');
-  const ids = (list: string) => run.page.locator(`[data-testid=${list}] [data-testid^=account-]`).evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')!.slice(8)));
-  await until(run.page, 'apps found', (x) => (x.discovery?.found.length ?? 0) >= 10, 30_000);
-  const mine = run.page.locator('[data-testid=accounts]');
-  const rec = run.page.locator('[data-testid=recommended]');
-  await mine.locator('[data-testid="account-found:duolingo"]').waitFor();
-  assert.equal(await mine.locator('[data-testid^="account-found:"]').count(), 10, 'discovered apps are selected');
-  assert.ok((await ids('accounts')).includes('spotify'), 'discovery also selects a built-in account');
-  assert.ok((await snap(run.page)).discovery?.accounts?.spotify?.some((f) => f.apps.length));
-  assert.ok(!(await ids('accounts')).includes('facebook'), 'common accounts are not assumed');
-  assert.ok((await ids('recommended')).includes('slack'));
-  assert.match(await rec.locator('[data-testid=account-google_photos_drive]').innerText(), /Can be hundreds of GB/);
-  assert.equal(await mine.locator('[data-testid="account-found:duolingo"] [data-logo=duolingo]').count(), 1);
-  await shot(run.page, 'assistant-10-accounts-discovered');
-  await mine.locator('[data-testid="account-found:duolingo"] button[data-action=remove-account]').click();
-  await rec.locator('[data-testid="account-found:duolingo"]').waitFor();
-  // A background refresh must not restore a removed suggestion.
-  await run.page.evaluate(() => (window as any).api.action('*', 'recheck'));
-  await run.page.waitForTimeout(400);
-  assert.ok(!(await ids('accounts')).includes('found:duolingo'));
-  await rec.locator('[data-testid="account-found:duolingo"] button[data-action=add-account]').click();
-  await mine.locator('[data-testid="account-found:duolingo"]').waitFor();
-  await run.page.waitForTimeout(400);
-  // Down to just Discord and Reddit, one move at a time (clicks during a move's animation don't land).
-  const removes = run.page.locator('[data-testid=accounts] button[data-action=remove-account]');
-  for (let n = await removes.count(); n > 0; n--) {
-    await removes.first().click();
-    await run.page.waitForFunction((k) => document.querySelectorAll('[data-testid=accounts] [data-action=remove-account]').length < k, n);
-    await run.page.waitForTimeout(400);
-  }
-  assert.match(await run.page.locator('[data-testid=accounts]').innerText(), /None yet/);
-  for (const id of ['discord', 'reddit', 'other_mail']) {
-    await rec.locator(`[data-testid=account-${id}] button[data-action=add-account]`).click();
-    await run.page.locator(`[data-testid=accounts] [data-testid=account-${id}]`).waitFor();
-    await run.page.waitForTimeout(400);
-  }
-  assert.deepEqual(await ids('accounts'), ['other_mail', 'reddit', 'discord'], 'the common ones keep their most-used-first order');
-  assert.match(await run.page.locator('button[data-action=assistant-continue]').innerText(), /Continue with 3/);
-  await cont();
-  // Notifications: macOS asks once, when the first one comes, so it's sent here; then whether it was shown.
-  assert.equal(await step(), 'notifications');
-  const box = run.page.locator('[data-testid=notifications-status]');
-  assert.match(await box.innerText(), /Not allowed yet/);
-  await shot(run.page, 'assistant-10a-notifications');
-  await box.locator('button[data-action=allow-notifications]').click();
-  await until(run.page, 'checked', (x) => !!x.notifyCheck, 20_000);
-  assert.match(fs.readFileSync(path.join(env.UMP_USER_DATA, 'opened.txt'), 'utf8'), /notify: Homecoming notifications are on/);
-  await box.locator('button[data-action=allow-notifications]', { hasText: 'Check Again' }).waitFor();
-  await cont();
-  // A list of the chosen ones first: start anywhere, and come back to it from any of them. (AI was decided in
-  // setting up: off, so they're yours to ask for.)
-  assert.equal(await step(), 'exports');
-  const rows = await run.page.locator('[data-testid=exports-list] [data-testid^=exports-]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')));
-  assert.deepEqual(rows, ['exports-discord', 'exports-reddit', 'exports-other_mail'], 'longest wait first; Outlook, set up by hand, last');
-  assert.match(await run.page.locator('button[data-action=assistant-continue]').innerText(), /Start with Discord/);
-  await shot(run.page, 'assistant-11-exports-list');
-  await go('[data-testid=exports-reddit]');
-  assert.equal(await step(), 'export:reddit');
-  assert.match(await run.page.locator('[data-testid=sb-Exports]').innerText(), /Exports 2\/3/);
-  await go('button[data-action=all-exports]');
-  assert.equal(await step(), 'exports');
-  await go('[data-testid=exports-discord]');
-  assert.equal(await step(), 'export:discord');
-  const s = await snap(run.page);
-  assert.equal(find(s, 'spotify').status, 'Skipped: I don\'t use it');
-  assert.equal(find(s, 'discord').section, 'todo');
-  assert.match(await run.page.locator('[data-testid=sb-Exports]').innerText(), /Exports 1\/3/);
-});
-
-test('an export page opens the site in your browser, and the download is picked up when it lands', async () => {
-  await shot(run.page, 'assistant-11-export');
-  const open = run.page.locator('[data-testid=export-status] button[data-action=open]');
-  assert.match(await open.innerText(), /^Open Discord in /, 'named after the default browser');
-  await open.click();
-  const log = path.join(env.UMP_USER_DATA, 'opened.txt');
-  await until(run.page, 'opened in the browser', () => fs.existsSync(log) && fs.readFileSync(log, 'utf8').includes('https://discord.example/export'));
-  fs.copyFileSync(sb.exports.discord, path.join(sb.downloads, 'package.zip'));
-  await until(run.page, 'discord imported', (x) => find(x, 'discord').section === 'done' && !x.jobs.length, 90_000);
-  await shot(run.page, 'assistant-12-export-done');
-  assert.match(await run.page.locator('button[data-action=assistant-continue]').innerText(), /^Continue$/);
-  await cont();
-  // On to the one not asked for yet, Reddit; skipping it, on past the exports.
-  assert.equal(await step(), 'export:reddit');
-  await go('button[data-action=skip-export]');
-  assert.equal(find(await snap(run.page), 'reddit').status, 'Set aside for now', 'for now: kept in To Do, not put away');
-});
-
-test('Outlook and other email: an account with its own page, set up through Mail; no Extras section after', async () => {
-  assert.equal(await step(), 'export:other_mail');
-  const status = run.page.locator('[data-testid=export-status]');
-  assert.match(await run.page.locator('.hero h1').innerText(), /Outlook and other email/);
-  assert.doesNotMatch(await run.page.locator('[data-testid=assistant] .page').innerText(), /privacy law/, 'no request form to fill in: nothing about which law');
-  assert.equal(await status.locator('button[data-action=open-internet-accounts]').count(), 1, 'its own way in: Mail');
-  assert.equal(await status.locator('button[data-action=add-file]').count(), 1);
-  assert.equal(await status.locator('button[data-action=open]').count(), 0, 'nothing to open in a browser');
-  await run.page.locator('[data-testid=account-form]').waitFor();
-  assert.match(await run.page.locator('.drop').innerText(), /\.mbox/);
-  await shot(run.page, 'assistant-13-other-mail');
-  assert.equal(await run.page.locator('[data-testid=sb-Extras]').count(), 0, 'no Extras section');
-  await go('.footer-bar button[data-action=skip-export]');
-  assert.equal(find(await snap(run.page), 'other_mail').status, 'Skipped: No other mail accounts');
-  assert.equal(await step(), 'keep', 'keeping history going comes last');
-});
-
-test('the keep-history page explains what each setting protects, and fixes it', async () => {
-  assert.equal(await step(), 'keep');
-  assert.match(await run.page.locator('.hero p').innerText(), /From now on/);
-  const row = run.page.locator('[data-testid=check-retention_claude]');
-  assert.match(await row.innerText(), /Transcripts are deleted after 7 days/, 'what this Mac\'s Claude Code is set to (cleanupPeriodDays 7)');
-  assert.match(await run.page.locator('[data-testid=check-retention_messages]').innerText(), /Already keeps everything/);
-  // grouped by where the setting lives; the iPhone's own Messages setting is there
-  assert.match(await run.page.locator('[data-testid=check-retention_iphone_messages]').innerText(), /its own Keep Messages setting/);
-  assert.equal(await run.page.locator('[data-testid=check-retention_google]').count(), 0, 'Google was turned off on the accounts page');
-  assert.equal(await run.page.locator('[data-testid=check-retention_maps]').count(), 0, 'and so was Maps Timeline: an account like the rest');
-  await run.page.locator('[data-testid=keep-backup]').waitFor();
-  await shot(run.page, 'assistant-14-keep');
-  await row.locator('button[data-action=fix-claude-retention]').click();
-  // It changes a file of Claude Code's: it says exactly what, and asks first.
-  const confirm = run.page.locator('[data-testid=confirm]');
-  assert.match(await confirm.innerText(), /cleanupPeriodDays in ~\/\.claude\/settings\.json/);
-  await confirm.locator('button', { hasText: 'Continue' }).click();
-  await until(run.page, 'claude retention', (x) => find(x, 'retention_claude').section === 'done');
-  await row.locator('.checkmark').waitFor();
-  assert.equal(readJson(path.join(sb.home, '.claude/settings.json')).cleanupPeriodDays, 100000);
-  // the daily read is a switch on the same page
-  await run.page.locator('[data-testid=toggle-daily]').click();
-  await until(run.page, 'daily off', (x) => x.settings.autoRefresh === false);
-  await run.page.locator('[data-testid=toggle-daily][aria-checked=false]').waitFor();
-  await run.page.locator('[data-testid=toggle-daily]').click();
-  await until(run.page, 'daily on', (x) => x.settings.autoRefresh === true);
-  await cont();
-});
-
-test('the summary', async () => {
-  assert.equal(await step(), 'added');
-  await run.page.locator('[data-testid=timeline]').waitFor();
-  assert.equal(await run.page.locator('[data-testid=phase-mac]').getAttribute('data-status'), 'done');
-  assert.equal(await run.page.locator('[data-testid=phase-iphone]').getAttribute('data-status'), 'done');
-  assert.equal(await run.page.locator('button[data-action=assistant-later]').count(), 0, 'nothing to leave for later on the last page');
-  await shot(run.page, 'assistant-15-added');
-});
-
-test('Back slides back and keeps what was entered', async () => {
-  await run.page.locator('button[data-action=assistant-continue]').click(); // Open Home
-  await run.page.locator('[data-testid=app][data-mode=main]').waitFor();
-  await run.page.locator('[data-testid=home]').waitFor();
-  const o = (await snap(run.page)).onboarding;
-  assert.ok(o.done && o.moreDone, 'both parts gone through');
-  // So Home has the iPhone ticked off, not to add again.
-  await run.page.locator('[data-testid=try-iphone][data-done=yes]').waitFor({ timeout: 5_000 });
-  await shot(run.page, 'assistant-16-home');
-  await run.page.locator('button[aria-label="Setup Assistant"]').click();
-  await run.page.locator('[data-testid=app][data-mode=assistant]').waitFor();
-  assert.equal(await step(), 'welcome', 'once it was all done, it starts again from the beginning');
   await run.page.locator('button[data-action=assistant-continue]').click();
-  await run.page.waitForFunction(() => document.querySelector('[data-testid=assistant]')?.getAttribute('data-step') === 'access');
+  await run.page.locator('[data-testid=nav-home][aria-current=page]').waitFor();
+  assert.equal((await snap(run.page)).onboarding.done, true);
+  // The tutorial's first, and everything else on Home waits for it (tutorial.test.ts goes through it).
+  await run.page.locator('[data-testid=tutorial-card]').waitFor();
+  assert.equal(await run.page.locator('[data-testid^=suggest-], [data-testid=home-explore]').count(), 0);
+  await shot(run.page, 'assistant-08-home-locked');
+  await run.page.locator('button[data-action=tutorial-skip]').click();
+  await run.page.locator('[data-testid=skip-tutorial]', { hasText: 'highly recommend' }).waitFor();
+  await run.page.locator('button[data-action=skip-anyway]').click();
+  await run.page.locator('[data-testid=tutorial-card]').waitFor({ state: 'detached' });
+});
+
+test('the iPhone and accounts are added in Sources: Home\'s iPhone opens its page there, and an account goes into the queue', async () => {
+  const p = run.page;
+  await p.locator('[data-testid=nav-home]').click();
+  await shot(p, 'assistant-09-home');
+  await p.locator('[data-testid=suggest-iphone_backup], [data-testid=try-iphone][data-done=no]').first().click();
+  await p.locator('[data-testid=detail][data-source=iphone_backup]').waitFor();
+  assert.equal(await p.locator('[data-testid=app]').getAttribute('data-mode'), 'main');
+  await openSources(p, 'more');
+  await until(p, 'apps found', (x) => (x.discovery?.found.length ?? 0) >= 10, 30_000);
+  await p.locator('[data-testid=add-more] [data-testid=row-spotify] button[data-action=add]').click();
+  await until(p, 'queued', (x) => !!find(x, 'spotify').queued && !find(x, 'spotify').later);
+  await openSources(p, 'progress');
+  await p.locator('[data-testid=in-progress] [data-testid=row-spotify]').waitFor();
+  assert.equal(await p.locator('[data-testid=in-progress] [data-testid=row-discord]').count(), 0, 'only what you added');
+});
+
+test('opened again, it\'s setting up from the first page, from the toolbar and the menu alike, and can be closed', async () => {
+  const p = run.page;
+  const labels = () => p.locator('[data-testid=steps-bar] .sb-label').allInnerTexts();
+  await p.locator('button[data-testid=open-assistant]').click();
+  await p.locator('[data-testid=app][data-mode=assistant]').waitFor();
+  assert.equal(await step(), 'welcome');
+  assert.deepEqual(await labels(), ['Welcome', 'Access', 'iPhone', 'You', 'AI', 'Ready']);
+  await p.locator('button[data-action=assistant-exit]', { hasText: 'Close' }).click();
+  await p.locator('[data-testid=app][data-mode=main]').waitFor();
+  await run.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('show-assistant'));
+  await p.locator('[data-testid=app][data-mode=assistant]').waitFor();
+  assert.equal(await step(), 'welcome');
+  assert.deepEqual(await labels(), ['Welcome', 'Access', 'iPhone', 'You', 'AI', 'Ready']);
+  await pastWelcome(p);
+  await p.waitForFunction(() => document.querySelector('[data-testid=assistant]')?.getAttribute('data-step') === 'access');
   assert.deepEqual(run.errors, []);
 });
 
@@ -401,5 +326,5 @@ test('once it\'s left, after a restart the main window comes first', async () =>
   const s = await until(run.page, 'probe', (x) => !!x.probeTime);
   assert.equal(s.onboarding.done, true);
   assert.ok(!s.onboarding.open, 'left: not opened again');
-  assert.equal(find(s, 'discord').section, 'done');
+  assert.ok(find(s, 'spotify').queued, 'what was added stays added');
 });

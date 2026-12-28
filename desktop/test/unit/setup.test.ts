@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { e164, keyOf, setPhoneRegion } from '../../src/shared/identity.ts';
 import { providerLabel } from '../../src/shared/ask.ts';
-import { agentBrowser, agentProvider, agentReady, type BrowserFound, claudeInboxes, inboxesOn, macDefault, notYetTitle, pageBrowser, setupEnv } from '../../src/shared/setup.ts';
+import { agentBrowser, agentProvider, agentReady, type BrowserFound, claudeInboxes, inboxesOn, macDefault, notYetTitle, pageBrowser, sameInboxes, setupEnv } from '../../src/shared/setup.ts';
 
 const REPO = path.resolve(import.meta.dirname, '../../..');
 
@@ -77,6 +77,14 @@ test('Claude is told only the inboxes that are on: with all of them on too, and 
     'the address the service said it writes to, though it isn\'t one this Mac knows');
   assert.deepEqual(claudeInboxes(mine, ['ada@work.example'], 'Ada@Work.example'), { inboxes: ['ada@gmail.com'], to: undefined }, 'turned off: not even then');
   assert.deepEqual(claudeInboxes([], [], 'ada@gmail.com'), { to: 'ada@gmail.com' }, 'none known: no list (AI Settings says it may look in any)');
+});
+
+test('a session of Claude\'s is carried on only by the inboxes it was told are off', () => {
+  assert.ok(sameInboxes([], []) && sameInboxes([], undefined) && sameInboxes(['a@x.example', 'b@x.example'], ['b@x.example', 'a@x.example']));
+  assert.ok(!sameInboxes([], ['a@x.example']), 'one turned off since');
+  assert.ok(!sameInboxes(['a@x.example'], []), 'one turned on: it was told not to look there');
+  assert.ok(!sameInboxes(['a@x.example'], ['b@x.example']));
+  assert.ok(sameInboxes(undefined, ['a@x.example']), 'it isn\'t to look in your email');
 });
 
 test('what the connectors are told, and the inboxes Claude may look in', () => {

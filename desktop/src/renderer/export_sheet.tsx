@@ -9,7 +9,7 @@ import { Glyph } from './icons.tsx';
 import { Button, GroupRow, ProgressBar, Sheet, Spinner, Toggle } from './ui.tsx';
 
 const PARTS: { id: ExportPart; title: string; subtitle: string }[] = [
-  { id: 'records', title: 'Your records', subtitle: 'Every message, email, post and visit: one database any SQLite app opens, and a file per source.' },
+  { id: 'records', title: 'Your records', subtitle: 'Every message, email, post and visit.' },
   { id: 'media', title: 'Photos and attachments', subtitle: 'The pictures and files that came with your downloads.' },
   { id: 'originals', title: 'Your downloads, as they came', subtitle: 'Each service\'s export, and what was read from this Mac, before Homecoming read them.' },
 ];
@@ -61,7 +61,7 @@ export function ExportSheet({ snap, onClose }: { snap: Snapshot; onClose: () => 
                 <span>
                   About {bytes(est)} as a .zip.{' '}
                   {sizes.free < est + 256e6 ? <b>That's more than this Mac has free ({bytes(sizes.free)}): save it to an external drive.</b> : `This Mac has ${bytes(sizes.free)} free.`}
-                  {sizes.phoneBackup && ' The decrypted copy of your iPhone backup isn\'t in it; what was read from it is in your records.'}
+                  {sizes.phoneBackup && ' Your iPhone backup itself isn\'t in it.'}
                 </span>
               </>
             ) : !err && <><Spinner size={12} /><span>Measuring your library…</span></>}

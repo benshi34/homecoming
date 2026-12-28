@@ -235,12 +235,14 @@ export function StoryWave({ months, up, down, upLabel, downLabel, photos, marks,
   const path = (vals: number[], dir: 1 | -1) => {
     if (!width || !ms.length) return '';
     const pts = vals.map((v, i) => [x(i), base - dir * (v / max) * half] as const);
-    let d = `M${pts[0][0]},${base} L${pts[0][0]},${pts[0][1]}`;
+    const side = pts.length < 2 ? 14 : 0; // one month alone is a bar
+    let d = `M${pts[0][0] - side},${base} L${pts[0][0] - side},${pts[0][1]}`;
     for (let i = 1; i < pts.length; i++) {
       const [x0, y0] = pts[i - 1], [x1, y1] = pts[i], cx = (x0 + x1) / 2;
       d += ` C${cx},${y0} ${cx},${y1} ${x1},${y1}`;
     }
-    return `${d} L${pts[pts.length - 1][0]},${base} Z`;
+    const [end, y] = pts[pts.length - 1];
+    return `${d} L${end + side},${y} L${end + side},${base} Z`;
   };
   const ups = ms.map((m) => up[m] ?? 0), downs = down ? ms.map((m) => down[m] ?? 0) : [];
   const ticks = yearTicks(ms);
@@ -316,7 +318,7 @@ export function Seesaw({ title, left, right, leftName, rightName, rightWho, verb
         <span><b>{lp}%</b> {leftName === 'You' ? 'you' : leftName}</span>
         <span><b>{100 - lp}%</b> {firstName(rightName)}</span>
       </div>
-      <div className="seesaw-note">{left === right ? `You ${verb} as often as each other` : left > right ? `You ${verb} more often` : `${firstName(rightName)} ${verb.replace(/^(\w+)/, '$1s')} more often`}</div>
+      <div className="seesaw-note">{lp === 50 ? `You ${verb} ${left === right ? '' : 'about '}as often as each other` : left > right ? `You ${verb} more often` : `${firstName(rightName)} ${verb.replace(/^(\w+)/, '$1s')} more often`}</div>
     </div>
   );
 }

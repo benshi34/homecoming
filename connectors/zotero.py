@@ -30,7 +30,11 @@ KEPT_FIELDS = {"key", "itemType", "dateAdded", "creators", "tags", "collections"
 def data_dir():
     """The Zotero app's data folder: where its prefs.js says, else ~/Zotero."""
     for prefs in (LIB / "Application Support/Zotero/Profiles").glob("*/prefs.js"):
-        m = re.search(r'user_pref\("extensions\.zotero\.dataDir",\s*"([^"]+)"\)', prefs.read_text(errors="replace"))
+        try:
+            text = prefs.read_text(errors="replace")
+        except OSError:
+            continue
+        m = re.search(r'user_pref\("extensions\.zotero\.dataDir",\s*"([^"]+)"\)', text)
         if m:
             return os.path.expanduser(m.group(1))
     return str(HOME / "Zotero")

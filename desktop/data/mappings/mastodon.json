@@ -1,0 +1,15 @@
+{
+  "service": "Mastodon",
+  "version": 1,
+  "items": [
+    {"describe": "Posts you wrote", "file": "outbox*.json", "path": "orderedItems", "where": {"type": ["Create"]}, "kind": "post",
+     "time": ["published", "object.published"], "title": "object.summary", "text": ["object.summary", "object.content"], "html": ["object.content"],
+     "url": ["object.url", "object.id"], "id": "id", "overlap": true, "author": "me"},
+    {"describe": "Posts you boosted", "file": "outbox*.json", "path": "orderedItems", "where": {"type": ["Announce"]}, "kind": "post",
+     "time": "published", "text": ["object"], "url": "object", "id": ["id", "object"], "overlap": true, "author": "me"},
+    {"describe": "Posts you favorited", "file": "likes*.json", "path": "orderedItems", "kind": "like", "text": ["value"], "url": "value",
+     "id": "value", "author": "me"},
+    {"describe": "Posts you bookmarked", "file": "bookmarks*.json", "path": "orderedItems", "kind": "saved", "text": ["value"], "url": "value",
+     "id": "value", "author": "me"}
+  ]
+}

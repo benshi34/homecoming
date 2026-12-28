@@ -3,7 +3,7 @@
 Codex's shell would) and prints Codex's JSON events. The plan is JSON {"steps": [...], "answer"} from the file
 $FAKE_CODEX_PLAN (or $FAKE_CODEX_SCRIPT and $FAKE_CODEX_ANSWER). A step is {"tool", "input"}, {"shell": command},
 {"think": text} (a summary of its reasoning, as a whole item) or {"sleep": seconds}. {"fail": message, "reconnects": n} fails as Codex does when its sign-in has expired (reconnecting
-first, then a failed turn). Its own permission profile isn't applied here. $FAKE_CODEX_LOG gets the arguments, the prompt, the
+first, then a failed turn). {"reconnects": n, "says": message} reconnects, saying that, and goes on. Its own permission profile isn't applied here. $FAKE_CODEX_LOG gets the arguments, the prompt, the
 working folder and which sign-in variables it was given (never their values). "when": [{"has": text, "answer": text}]
 answers by what it was given: the first whose text is in its instructions (model_instructions_file) or its prompt, else
 "answer". "by": a Python file whose codex(step, instructions, prompt) gives the answer. $FAKE_CALLS gets a line for every
@@ -65,6 +65,8 @@ if plan.get("fail"):
     out({"type": "turn.failed", "error": {"message": plan["fail"]}})
     print(f"ERROR codex_exec: Turn failed: {plan['fail']}", file=sys.stderr)
     sys.exit(1)
+for i in range(1, plan.get("reconnects", 0) + 1):  # it gets there after all
+    out({"type": "error", "message": f"Reconnecting... {i}/5 ({plan['says']})"})
 out({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "Looking."}})
 lines = []
 for n, step in enumerate(plan.get("steps", [])):

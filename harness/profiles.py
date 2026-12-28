@@ -16,7 +16,7 @@ give a moment the latest profile cut on or before its day. sql_agent.py --profil
 just before the last line of its system prompt; --profile-of other gives each chat another chat's profile with the names
 exchanged, the control for "any more text about him helps".
 """
-import argparse, json, re, sqlite3, sys
+import argparse, bisect, json, os, re, sqlite3, sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -72,21 +72,45 @@ def other(profiles, key):
     return text
 
 
+BLANK = 'char(9, 10, 11, 12, 13, 32, 160, 8232, 8233)'  # what str.strip() takes off, for SQLite's trim()
+_chats = {}  # eligible()'s answers, for as long as the library file is the same
+
+
+def eligible(con, source, thread):
+    """A chat's messages with something in them, oldest first: when each was, its row, and the first name the chat goes by, as
+    (which message it's on, the name). Kept: a run asks for the same long chat thousands of times, and only its rows' numbers
+    stay in memory, never its text."""
+    file = next(f for _, name, f in con.execute('pragma database_list') if name == 'main')
+    view = con.execute("select sql from sqlite_temp_master where name = 'records'").fetchone()  # train.py's: the same table without some of its rows
+    st = os.stat(file) if file else None
+    key = (file, st.st_mtime_ns, st.st_size, view, source, thread) if st else None
+    if key in _chats: return _chats[key]
+    when, rows, titled, wrote = [], [], None, None
+    for row, ts, author, is_me, title in con.execute("select rowid, ts, author, is_me, thread_name from records where kind='message' and source=? and thread=? and ts is not null "
+                                                     f"and trim(text, {BLANK}) != '' order by ts, rowid", (source, thread)):
+        if titled is None and title: titled = len(rows), title
+        if wrote is None and author and str(is_me) not in ('1', 'True'): wrote = len(rows), author
+        when.append(ts); rows.append(row)
+    out = when, rows, [x for x in (titled, wrote) if x]
+    if key: _chats[key] = out
+    return out
+
+
 def lines(con, zones, source, thread, cutoff, recent, older, name):
     """The chat's messages before the cutoff as "[local time] who: text": the last `recent`, and `older` spread evenly over
     what came before them. Returns (how many there are, the lines shown, the chat's name)."""
     import build_sft, index
-    rows = con.execute("select ts, author, is_me, text, thread_name from records where kind='message' and source=? and thread=? and ts < ? order by ts", (source, thread, cutoff)).fetchall()
-    rows = [r for r in rows if (r[3] or '').strip()]
-    old, new = rows[:-recent] if len(rows) > recent else [], rows[-recent:]
-    if len(old) > older: old = [old[round(i * (len(old) - 1) / (older - 1))] for i in range(older)]
+    when, rows, names = eligible(con, source, thread)
+    n = bisect.bisect_left(when, cutoff); before = max(0, n - recent)
+    old = [round(i * (before - 1) / (older - 1)) for i in range(older)] if before > older else range(before)
+    picked = [rows[i] for i in [*old, *range(before, n)]]
+    said_in = {r[0]: r[1:] for r in con.execute(f"select rowid, ts, author, is_me, text, meta from records where rowid in ({','.join(map(str, picked))})")}
     out = []
-    for ts, author, is_me, text, _ in old + new:
+    for ts, author, is_me, text, meta in (said_in[i] for i in picked):
         t = datetime.fromisoformat(index.canon(ts)).replace(tzinfo=timezone.utc); t = t.astimezone(zones.zone(t))
-        said = build_sft.mask(build_sft.clean_text(text))[0].replace('\n', ' / ')
-        out.append(f"[{t:%Y-%m-%d %H:%M}] {name if str(is_me) in ('1', 'True') else (author or 'Someone')}: {said[:400]}")
-    names = [r[4] for r in rows if r[4]] + [r[1] for r in rows if r[1] and str(r[2]) not in ('1', 'True')]
-    return len(rows), out, (names[0] if names else 'this person')
+        said = build_sft.mask(build_sft.clean_text(index.as_of(text, meta, index.canon(cutoff))))[0].replace('\n', ' / ')
+        if said: out.append(f"[{t:%Y-%m-%d %H:%M}] {name if str(is_me) in ('1', 'True') else (author or 'Someone')}: {said[:400]}")
+    return n, out, next((x for i, x in names if i < n), 'this person')
 
 
 def main():

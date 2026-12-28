@@ -199,7 +199,7 @@ test('Spotify\'s request is confirmed in its email; Google\'s two exports each d
   assert.match(spotify, /mail\.google\.com/, 'its webmail is a site it may use, for that one email');
   assert.match(agentPrompt(BY_ID.spotify, 'request', undefined, undefined, { mine: ['ada@gmail.com'], inboxes: [] }),
     /they've turned off looking in their email, so stop with needs_you: "Confirm the request in Spotify's email\."/);
-  assert.match(agentPrompt(BY_ID.google_takeout, 'download'), /theirs is the one with Mail, Calendar, Chrome and the rest \(not one with only Google Photos and Drive\)\. Leave any other alone/);
+  assert.match(agentPrompt(BY_ID.google_takeout, 'download'), /theirs is the one with Mail, Calendar, Chrome and the rest \(not one with only Google Photos and Drive\), the newest if there are several like it \(it makes one every month\)\. Leave any other alone/);
   const photos = agentPrompt(BY_ID.google_photos_drive, 'download');
   assert.match(photos, /[Dd]ownload its first part only, even if there are more/);
   assert.doesNotMatch(photos, /every part/);

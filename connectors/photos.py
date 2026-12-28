@@ -30,7 +30,8 @@ AVENUE = ("Local SQLite, read in place (Photos.sqlite is multi-GB, so no snapsho
           "on-device labels (groups.category codes: 1-14 place hierarchy, 1500s scenes, 1700 businesses, "
           "1203 OCR text, 1600/1800 events and concerts, 2300 camera model; ga maps group -> asset; asset "
           "uuid_0/uuid_1 are the UUID's two little-endian int64 halves). Needs Full Disk Access. "
-          "Hidden and trashed items are skipped, and counted (notes hidden_left_out, in_trash_left_out). ZGENERICASSET on "
+          "Hidden and trashed items are skipped, and counted (notes hidden_left_out, in_trash_left_out); one hidden since an "
+          "earlier read is taken out. ZGENERICASSET on "
           "macOS 10.15, ZDETECTEDFACE.ZASSET/ZPERSON before macOS 14 (ZASSETFORFACE/ZPERSONFORFACE since). An edited photo "
           "(ZHASADJUSTMENTS) links its edited version, resources/renders/<X>/<UUID>_1_201_a.*. ZASSET.ZBUNDLESCOPE says "
           "where an asset came from (0 your library, 1 an iCloud link, 2 a shared album, with ZCLOUDISMYASSET for the ones you posted, 3 Shared with You); in an iCloud "
@@ -322,6 +323,10 @@ def read_library():
             if n:
                 w.notes[key] = n
                 w.left_out("hidden_photo" if key == "hidden_left_out" else "in_the_trash", asset, rows=n)
+        # One hidden since it was read isn't carried over from an earlier read. (One deleted since is.)
+        for (hid,) in con.execute(f"select ZUUID from {asset} where coalesce(ZHIDDEN, 0) != 0"):
+            w.skip(hid)
+            ws.skip(hid)
         for (why, what, detail), n in LABELS_LEFT.items():
             w.left_out(why, what, detail=detail, **({"rows": n} if n else {}), cut=True)
         for r in con.execute(f"""select Z_PK, ZUUID, ZDATECREATED, ZLATITUDE, ZLONGITUDE, ZFILENAME, ZKIND, ZFAVORITE,

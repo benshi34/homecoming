@@ -1,8 +1,10 @@
 """iMessage / SMS / RCS from the Messages app database: the Mac's chat.db, plus the iPhone's sms.db when
 connectors/iphone_backup.py has extracted it from a local backup (same schema). The phone usually holds far
-more history than the Mac ever downloaded from iCloud; a message present in both is kept once (by guid). A database
+more history than the Mac ever downloaded from iCloud; a message present in both is kept once (by guid), saying what the
+copy edited or unsent last says (a backup has it as it was the day it was made). A database
 without who is in each chat, or without chats at all, is read all the same (the joins are LEFT, as iLEAPP's sms
-module makes them); one that can't be read is noted (notes.unreadable), and the other copy is read.
+module makes them); one that can't be read is noted (notes.unreadable), and the other copy is read. The Mac's copy of
+each message both have is set aside (Writer.set_aside), for when the iPhone turns out not to be yours.
 
 A message the database has lost the chat of (no chat_message_join row: 3,016 of 452k on the phone read in 2026-10, most of
 them real conversation) is given the one chat it can have been in (adopt_orphans; meta.chat_recovered says how), or the
@@ -12,9 +14,11 @@ import plistlib
 import re
 import sqlite3
 from collections import Counter
+from contextlib import closing
 from pathlib import Path
 
-from common import CORPUS, LIB, Writer, columns, connect, from_apple, left_out, phone, select, snapshot_sqlite, tables
+from common import (CORPUS, LIB, RAW, Writer, columns, connect, from_apple, has_phones, left_out, mac_copies, phone,
+                    select, snapshot_sqlite, tables)
 from contacts import Resolver
 
 AVENUE = ("Local SQLite: ~/Library/Messages/chat.db (synced from iPhone via iCloud Messages), plus "
@@ -368,12 +372,60 @@ def adopt_orphans(con, chats, msg_chat, handles):
     return placed
 
 
+def mac_records():
+    """The Mac's own messages, from its copy as it was last read (raw/)."""
+    db = RAW / "imessage/chat.db"
+    if not db.exists():
+        return
+    con = connect(db)
+    try:
+        if "message" in tables(con):
+            yield from messages(con, Resolver(), "mac")
+    except sqlite3.DatabaseError as e:
+        print(f"[imessage] the Mac's last copy can't be read ({e})")
+    finally:
+        con.close()
+
+
+def changed_in(db):
+    """The guids of the messages a Messages database has as edited or unsent; none in one that can't be read."""
+    if not db.exists():
+        return set()
+    try:
+        with closing(connect(db)) as con:
+            when = [c for c in ("date_edited", "date_retracted") if c in columns(con, "message")]
+            return {r[0] for r in con.execute(f"select guid from message where {' or '.join(f'{c} > 0' for c in when)}")} if when else set()
+    except sqlite3.DatabaseError:
+        return set()
+
+
+def say_as(rec, other):
+    """Give a message's record the words of the other copy of it, when that one was edited since or unsent."""
+    changed = lambda r: (bool(r["meta"].get("unsent")), r["meta"].get("edited") or "")  # noqa: E731
+    if changed(other) <= changed(rec):
+        return
+    rec["text"] = other["text"]
+    for k in ("edited", "edits", "unsent", "unsent_parts"):
+        rec["meta"].pop(k, None)
+        if k in other["meta"]:
+            rec["meta"][k] = other["meta"][k]
+    if other["meta"].get("unsent"):  # what was attached is gone with it
+        rec["meta"].pop("attachments", None)
+        rec["meta"].pop("files", None)
+
+
 def main():
     names = Resolver()
-    sources = [("iphone", phone("HomeDomain", "Library/SMS/sms.db")), ("mac", snapshot_sqlite(LIB / "Messages/chat.db", "imessage/chat.db"))]
     with Writer("imessage", AVENUE) as w:
+        # Read with the iPhone's before the Mac's were set aside: the Mac's last copy has them, until it's copied again.
+        if has_phones(w.path) and not mac_copies("imessage").exists():
+            for rec in mac_records():
+                w.set_aside(**rec)
+        sources = [("iphone", phone("HomeDomain", "Library/SMS/sms.db")), ("mac", snapshot_sqlite(LIB / "Messages/chat.db", "imessage/chat.db"))]
+        changed = changed_in(sources[1][1])
         # The phone's messages that had lost their chat (given one by adopt_orphans or not), written last: the Mac's
-        # copy of one may know its chat, and a copy that knows beats one that worked it out.
+        # copy of one may know its chat, and a copy that knows beats one that worked it out. And the ones the Mac has as
+        # edited or unsent, maybe since the backup.
         held = {}
         chats = Counter()  # how the chat of a message that had lost it was found, and how many never were
 
@@ -400,18 +452,25 @@ def main():
                 for rec in messages(con, names, copy):
                     lost = not rec.get("thread") or rec["meta"].get("chat_recovered")
                     if rec["id"] in held:
-                        if rec.get("thread") and not lost:  # the Mac's copy knows the chat the phone's has lost
+                        old = held[rec["id"]]
+                        if not lost and (not old.get("thread") or old["meta"].get("chat_recovered")):  # the Mac's copy knows the chat the phone's has lost
                             held.pop(rec["id"])
+                            say_as(rec, old)
                             put(rec, "mac")
                             w.left_out("same_as_another", "message, iphone copy", tally=True, detail="the Mac's copy knows its chat: that one is kept")
                         else:
+                            if copy == "mac":
+                                w.set_aside(**rec)
+                            say_as(old, rec)
                             w.left_out("same_as_another", f"message, {copy} copy", tally=True, detail="the iPhone's copy is kept")
                         continue
                     if w.has(rec["id"]):
+                        if copy == "mac":
+                            w.set_aside(**rec)
                         w.left_out("same_as_another", f"message, {copy} copy", tally=True,
                                    detail="the iPhone's copy is kept" if copy == "mac" else "same id twice")
                         continue
-                    if copy == "iphone" and lost:
+                    if copy == "iphone" and (lost or rec["id"] in changed):
                         held[rec["id"]] = rec
                         continue
                     put(rec)

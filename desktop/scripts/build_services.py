@@ -57,6 +57,11 @@ EXPORTS = {
                          "within 24 hours and click Confirm request. The report comes by email, within the time the law "
                          "allows (up to 30 or 45 days).",
                 "difficulty": "medium", "email": "privacyrequests@booking.com"},
+    "chess-com": {"url": "https://www.chess.com/games/archive",
+                  "notes": "Your games: on this page (Game History), tick the box beside Date to pick them all, then the "
+                           "download button. You get a .pgn of that page's games: do the next page the same way, and add them "
+                           "all here.",
+                  "difficulty": "easy"},
     "coinbase": {"url": "https://help.coinbase.com/en/pro/privacy-and-security/data-privacy/gdpr-how-to-access-information.html",
                  "notes": "For your transactions: on coinbase.com, Statements → Transaction history → Generate report, as CSV. "
                           "For everything else on your account, request your data in the Privacy section (the guide above).",
@@ -111,6 +116,9 @@ EXPORTS = {
                    "notes": "Settings → Data → Export your data, then Export data. A zip, letterboxd-<username>-<date>-utc.zip, "
                             "downloads straight away: your diary, reviews, ratings, watchlist, likes and lists.",
                    "difficulty": "easy"},
+    "lichess": {"notes": "On lichess.org, open your profile, then Export games (the icon at the top right), then Download. You "
+                         "get one .pgn of all your games.",
+                "difficulty": "easy"},
     "lyft": {"url": "https://account.lyft.com/privacy/data",
              "notes": "Sign in with the code Lyft texts you, then click Start under Download Data. Lyft emails when it's "
                       "ready, usually in a few days. US and Canada only.",
@@ -122,6 +130,9 @@ EXPORTS = {
                                    "everything else Microsoft holds, ask at account.microsoft.com/privacy/privacy-request "
                                    "(Export my data).",
                           "difficulty": "medium"},
+    "mint": {"notes": "Mint closed in March 2024. If you saved your transactions before then (transactions.csv, from Export All "
+                      "Transactions), add that file here.",
+             "difficulty": "easy"},
     "myanimelist": {"url": "https://myanimelist.net/panel.php?go=export",
                     "notes": "Choose Anime List, then Export My List, and download the file it offers "
                              "(animelist_<numbers>.xml.gz). Do it again with Manga List for your manga.",
@@ -129,8 +140,13 @@ EXPORTS = {
     "netflix": {"url": "https://www.netflix.com/account/getmyinfo",
                 "notes": "Sign in (Netflix may send a code first), then Submit Request and confirm it from the email Netflix "
                          "sends. Netflix emails when it's ready, within 30 days. Only the account owner can ask: with just a "
-                         "profile on someone else's account, email privacy@netflix.com.",
+                         "profile on someone else's account, email privacy@netflix.com. For just what a profile watched, by "
+                         "the day, straight away: open netflix.com/viewingactivity, then Download all at the bottom.",
                 "difficulty": "medium"},
+    "overcast-fm": {"url": "https://overcast.fm/account",
+                    "notes": "Sign in, then under Export Your Data choose All data: an .opml file with your podcasts and the "
+                             "episodes you've played. (OPML alone has only the podcasts.)",
+                    "difficulty": "easy"},
     "patreon": {"url": "https://privacy.patreon.com/?action=ACCESS&modal=take-control",
                 "notes": "Take Control → Download all my data, then sign in to Patreon to show it's you. It's usually ready "
                          "within minutes (Patreon allows up to 30 days). The link comes by email and the report stays "
@@ -144,6 +160,8 @@ EXPORTS = {
     "pocket": {"notes": "Pocket closed in July 2025, and its exports ended that November. A Pocket export you downloaded "
                         "before then (a zip with part_000000.csv in it) can still be read: add it here.",
                "difficulty": "impossible"},
+    "pocket-casts": {"notes": "In the app: Profile → Settings → Import & Export OPML → Save file. You get an .opml file with the podcasts you follow.",
+                     "difficulty": "easy"},
     "raindrop-io": {"notes": "In the Raindrop.io app, Settings → Backups → Create new. Raindrop emails you when it's ready; "
                              "download it from the same page. Of the files, the CSV has your notes, tags and highlights.",
                     "difficulty": "easy"},
@@ -164,6 +182,11 @@ EXPORTS = {
                        "logins, playtime and more), each on a page of its own. Open the ones you want and save each with "
                        "File → Save Page As. For anything else, Contact Steam Support with an account data question.",
               "difficulty": "medium"},
+    "strava": {"url": "https://www.strava.com/account",
+               "notes": "Settings → My Account → Download or Delete Your Account → Get Started, then request your archive (not "
+                        "the button that deletes your account). Strava emails a link, usually within a few hours. The download "
+                        "is called export_<number>.zip, so drop it on this page when it comes.",
+               "difficulty": "easy"},
     "telegram": {"notes": "Only Telegram Desktop can export (not the phone app): Settings → Advanced → Export Telegram data. "
                           "Choose what to include, set the format to Machine-readable JSON, then Export. If Telegram asks, "
                           "confirm in the phone app, then export again. It makes a folder, DataExport_<date>, with result.json.",
@@ -215,6 +238,10 @@ EXPORTS = {
                            "account (sign-up date, groups, edit count and settings) as JSON. Save it with File → Save Page "
                            "As. Your edits are listed at Special:Contributions.",
                   "difficulty": "easy"},
+    "ynab-you-need-a-budget": {"url": "https://app.ynab.com/",
+                               "notes": "In YNAB on the web (not the phone app), click your plan's name at the top left, then "
+                                        "Export Plan. You get a zip with your transactions and your plan.",
+                               "difficulty": "easy"},
 }
 # Typos in JustDeleteMe's domains, found by --check-links (the misspelled ones don't exist).
 DOMAIN_FIXES = {"ardwarewebwinkel.nl": "hardwarewebwinkel.nl", "serviciosenlinea.sinac.go.cra": "serviciosenlinea.sinac.go.cr"}

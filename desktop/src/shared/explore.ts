@@ -1,23 +1,39 @@
 // What py/explore.py returns for each artifact. Every item that came from a record carries its rowid, so the
 // page can open it (the same record sheet Ask's citations open).
 
-export type ExploreError = { error: string };
+import { wall } from './format.ts';
 
-// While an artifact is built: its steps once, then the step it's at and how far through it; or, waiting its turn,
-// the artifact it's behind. Keyed "op:args" (main explore.ts).
+export type ExploreError = { error: string };
+export const NOTHING_YET = 'Nothing is in your library yet.'; // as py/explore.py says it (NothingYet)
+
+// Where an artifact is on its way: waiting its turn (its place in line), or being built and how far. Keyed "op:args"
+// (main explore.ts).
 export interface ExploreProgress {
   key: string;
-  steps?: string[];
-  at?: number;
-  detail?: string;
-  done?: number;
-  total?: number | null;
-  waiting?: string; // in line: the artifact being built now (its op)
   place?: number; // in line: 1 is next
-  started?: boolean; // being built, before its first step is said
+  started?: boolean; // being built
+  part?: number; // how far, 0 to 1, once it says
   changed?: boolean; // key "*": the library changed, so what was built before is out of date
 }
 export const isError = (x: unknown): x is ExploreError => !!x && typeof x === 'object' && 'error' in x;
+
+// The sources that bring what each of Explore's pages shows (explore.tsx NEEDS says it in words): any one of them opens it.
+export const EXPLORE_FROM = {
+  people: ['imessage', 'iphone_backup', 'instagram', 'facebook', 'discord'],
+  groups: ['imessage', 'iphone_backup', 'facebook'],
+  places: ['photos', 'google_photos_drive'],
+  journeys: ['photos', 'google_photos_drive'],
+  rhythms: ['imessage', 'browser_history', 'photos'],
+  made: ['git_commits', 'apple_notes', 'documents', 'ai_coding'],
+  year: ['imessage', 'photos', 'browser_history', 'iphone_backup'],
+  firsts: ['imessage', 'photos'],
+  listening: ['spotify', 'google_takeout', 'app_usage'],
+  movement: ['iphone_backup', 'apple_health'],
+  curiosity: ['google_takeout', 'browser_history'],
+  watching: ['google_takeout', 'browser_history', 'iphone_backup'],
+  'they-know': ['instagram', 'facebook', 'x', 'linkedin'],
+  core: ['photos', 'imessage', 'iphone_backup'],
+} satisfies Record<string, string[]>;
 
 // A photo or video beyond its picture (explore.py media): whether it's a video and how long; the video's file on this
 // Mac, when it's here to play (with "Optimize Mac Storage", Photos keeps only its preview here); its id in Photos, to
@@ -63,6 +79,21 @@ export interface OnThisDayYear {
   made_count: number;
   events: { title: string; rowid: number }[];
   steps: number | null;
+}
+
+// What was made and planned that day, a kind at a time (in the order each comes, what's in Calendar last): the first few
+// of each, no two with the same title (a project on this Mac twice has its commits twice), and the rest a click away.
+// One more is just shown.
+export interface MadeGroup { kind: MadeKind | 'event'; first: { title: string; rowid: number }[]; rest: { title: string; rowid: number }[] }
+export function madeGroups(y: Pick<OnThisDayYear, 'made' | 'events'>, n = 3): MadeGroup[] {
+  const by = new Map<MadeGroup['kind'], { title: string; rowid: number }[]>();
+  for (const { kind, title, rowid } of [...y.made, ...y.events.map((e) => ({ ...e, kind: 'event' as const }))]) by.set(kind, [...(by.get(kind) ?? []), { title, rowid }]);
+  return [...by].map(([kind, items]) => {
+    if (items.length <= n + 1) return { kind, first: items, rest: [] };
+    const first: typeof items = [];
+    for (const x of items) if (first.length < n && !first.some((f) => f.title === x.title)) first.push(x);
+    return { kind, first, rest: items.filter((x) => !first.includes(x)) };
+  });
 }
 
 export interface Person {
@@ -156,7 +187,7 @@ export interface Rhythm {
 export interface Rhythms {
   kinds: Record<string, Rhythm>;
   steps: { weekday: number[]; months: Record<string, number>; days: number; goal?: number } | null;
-  timezone: string;
+  timezone: string | null; // null: more than one
 }
 
 export type FirstKind = 'person' | 'place' | 'country' | 'project' | 'app' | 'milestone';
@@ -206,21 +237,23 @@ export interface Listening {
 }
 
 // Moving and sleep (explore.py movement): Health's days and nights.
-// A night: the evening it began, bedtime (hours after midnight; 25 = 1 am), waking (hours), minutes asleep, its record.
-export type SleepNight = [began: string, bed: number, wake: number, minutes: number, rowid: number];
-export interface StepDay { date: string; steps: number; km: number; rowid: number }
+// A night: the day it began, bedtime (hours after midnight; 25 = 1 am), waking (hours), minutes asleep, its record, and
+// whether those are only minutes in bed (an iPhone alone knows no more).
+export type SleepNight = [began: string, bed: number, wake: number, minutes: number, rowid: number, inBed?: boolean];
+// km: null when no distance was measured.
+export interface StepDay { date: string; steps: number; km: number | null; rowid: number }
 export interface Movement {
-  days: number; first: string | null; last: string | null; steps: number; km: number; avg: number;
+  days: number; first: string | null; last: string | null; steps: number; km: number | null; avg: number;
   best: StepDay | null; goal: number; goal_days: number; streak: { days: number; start: string | null; end: string | null };
-  years: Record<string, { days: number; avg: number; steps: number; km: number; flights: number; best: StepDay; goal_days?: number;
+  years: Record<string, { days: number; avg: number; steps: number; km: number | null; flights: number; best: StepDay; goal_days?: number;
     streak?: { days: number; start: string | null; end: string | null }; weekday?: number[]; top_days?: (StepDay & { place: string | null; trip: boolean })[] }>;
   months: Record<string, number>; weekday: number[];
-  daily?: Record<string, [steps: number, km: number, rowid: number]>; // every day
+  daily?: Record<string, [steps: number, km: number | null, rowid: number]>; // every day
   top_days: (StepDay & { place: string | null; trip: boolean })[];
   trips: { avg: number; days: number; home_avg: number } | null;
   sleep: {
-    nights: number; avg_min: number;
-    years: Record<string, { nights: number; avg_min: number; bedtime: number; wake: number; weekday?: number[]; longest?: { date: string; minutes: number; rowid: number } }>; // hours after midnight; 25 = 1 am
+    nights: number; avg_min: number; in_bed?: boolean; // the minutes are only in bed: no night says how many asleep
+    years: Record<string, { nights: number; avg_min: number; in_bed?: boolean; bedtime: number; wake: number; weekday?: number[]; longest?: { date: string; minutes: number; rowid: number } }>; // hours after midnight; 25 = 1 am
     bedtime_months: Record<string, number>; weekday: number[];
     longest: { date: string; minutes: number; rowid: number }; shortest: { date: string; minutes: number; rowid: number };
     each?: SleepNight[]; // every night, in order
@@ -283,6 +316,14 @@ export interface GroupChat {
   superlatives: { title: string; glyph: string; name: string; value: string }[];
 }
 export interface GroupChats { groups: GroupChat[]; messages: number; apps: string[] }
+
+// Longitudes as one map has them: places either side of the date line (Fiji and Samoa) are beside each other, the
+// western ones past 180, not a world apart.
+export function overDateLine(lons: number[]): (lon: number) => number {
+  const past = (lon: number) => (lon < 0 ? lon + 360 : lon);
+  const across = (xs: number[]) => Math.max(...xs) - Math.min(...xs);
+  return lons.length && across(lons.map(past)) < across(lons) / 2 ? past : (lon) => lon;
+}
 
 // Journeys (explore.py journeys): moves of more than 150 km between places you were, worked out from where things
 // with a location (photos, mostly) were made.
@@ -380,7 +421,7 @@ const KIND_NAME: Record<string, string> = {
   location: 'Where you were', contact: 'Contact', app_usage: 'App you used', app_usage_day: 'A day of apps you used', advertiser: 'An advertiser that has you',
   inference: 'Something a service decided about you', off_platform: 'What a company told a service you did', ad: 'An ad you saw', follow: 'Follow',
   profile: 'Profile', trip: 'Trip', flight: 'Flight', invitation: 'Invitation', interaction: 'Something you did', record: 'Record',
-  read: 'Book you read',
+  read: 'Book you read', game: 'Game you played', workout: 'Workout', measurement: 'A measurement',
 };
 export function kindName(kind: string, source?: string): string {
   if (kind === 'media') return source === 'spotify' || source === 'app_usage' ? 'Song you played' : 'Something you watched';
@@ -426,20 +467,19 @@ export function recordTitle(r: { kind: string; source: string; title?: string | 
 // An event from a calendar (Calendar, Google Calendar, the iPhone's, an .ics file), not one a chat app writes itself.
 export const isCalendarEvent = (r: { kind: string; source: string }) => r.kind === 'event' && /calendar/.test(r.source);
 
-// When a calendar event is, as dates here: an all-day one by its date alone, ending on its last day (a calendar
-// keeps the start of the day after). oneDay: it starts and ends on one day. Null when it has no time that can be right.
-export function eventSpan(r: { ts?: string | null; ts_end?: string | null; meta?: Record<string, unknown> }): { start: Date; end: Date | null; allDay: boolean; oneDay: boolean } | null {
+// When a calendar event is, as times for format.ts byClock: an all-day one by its date alone, ending on its last day (a
+// calendar keeps the start of the day after). oneDay: it starts and ends on one day. Null when it has no time that can
+// be right.
+export function eventSpan(r: { ts?: string | null; ts_end?: string | null; meta?: Record<string, unknown> }): { start: string; end: string | null; allDay: boolean; oneDay: boolean } | null {
   const allDay = r.meta?.all_day === true;
-  const at = (ts?: string | null) => {
-    const d = !ts ? null : allDay ? new Date(`${ts.slice(0, 10)}T12:00:00`) : new Date(ts);
-    return d && !Number.isNaN(d.getTime()) ? d : null;
-  };
+  const at = (ts?: string | null) => (!ts || Number.isNaN(Date.parse(ts)) ? null : allDay ? ts.slice(0, 10) : ts);
+  const date = (ts: string) => wall(ts)?.toISOString().slice(0, 10);
   const start = at(r.ts);
   if (!start) return null;
   let end = at(r.ts_end);
-  if (end && allDay) end = new Date(Math.max(start.getTime(), end.getTime() - 86_400_000));
-  if (end && end < start) end = null;
-  return { start, end, allDay, oneDay: !end || end.toDateString() === start.toDateString() };
+  if (end && allDay) end = new Date(Math.max(Date.parse(start), Date.parse(end) - 86_400_000)).toISOString().slice(0, 10);
+  if (end && Date.parse(end) < Date.parse(start)) end = null;
+  return { start, end, allDay, oneDay: !end || date(end) === date(start) };
 }
 
 // A calendar event's notes: its text without the lines that say what's laid out already (its title, place,
@@ -495,9 +535,7 @@ export interface Stream {
   month: string; // YYYY-MM
   label: string; // "September 2026"
   months: { month: string; records: number }[]; // newest first
-  records: number;
-  left_out: number;
-  file: string | null; // corpus/stream/YYYY-MM.jsonl, once written
+  anything: boolean; // the library has something in it, if only with no date or a later one (months is empty then)
   events: StreamEvent[];
 }
 
@@ -539,7 +577,16 @@ export function clockOf(iso: string): string {
   return `${h % 12 || 12}:${m[2]} ${h < 12 ? 'AM' : 'PM'}`;
 }
 
-// The events of one day, all-day ones first, then by time; days in order.
+// When an event ends, beside when it starts: "11:20 PM", with its day when that's another one ("May 2, 11:20 PM"). In
+// its row (short), a night until morning goes without. Null: no end, or the minute it started.
+export function endOf(e: Pick<StreamEvent, 'start' | 'end' | 'all_day'>, short = false): string | null {
+  if (!e.end || e.all_day || e.end.slice(0, 16) === e.start.slice(0, 16)) return null;
+  const one = e.end.slice(0, 10) === e.start.slice(0, 10) || (short && Date.parse(e.end) - Date.parse(e.start) < 86_400_000);
+  return one ? clockOf(e.end) : `${new Date(`${e.end.slice(0, 10)}T12:00:00`).toLocaleDateString(undefined, { month: 'long', day: 'numeric' })}, ${clockOf(e.end)}`;
+}
+
+// The events of one day, all-day ones first, then as they come, which is the order they happened in (their clock times
+// can go back: the hour that comes twice in the fall, a photo from another time zone); days in order.
 export function streamDays(events: StreamEvent[]): { date: string; events: StreamEvent[] }[] {
   const days = new Map<string, StreamEvent[]>();
   for (const e of events) {
@@ -547,15 +594,15 @@ export function streamDays(events: StreamEvent[]): { date: string; events: Strea
     days.set(d, [...(days.get(d) ?? []), e]);
   }
   return [...days.entries()].sort(([a], [b]) => a.localeCompare(b))
-    .map(([date, es]) => ({ date, events: es.sort((a, b) => Number(!!b.all_day) - Number(!!a.all_day) || a.start.localeCompare(b.start)) }));
+    .map(([date, es]) => ({ date, events: es.sort((a, b) => Number(!!b.all_day) - Number(!!a.all_day)) }));
 }
 
-// Whether an event mentions what's typed in the page's search box: its title, preview, people or app.
-export function streamMatches(e: StreamEvent, q: string): boolean {
-  if (!q.trim()) return true;
+// Whether an event mentions what's typed in the page's search box: in its title, preview, people or app, or in one of
+// its records (said: each word's, explore.py stream-find).
+export function streamMatches(e: StreamEvent, q: string, said: ReadonlyMap<string, Set<number>> = new Map()): boolean {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const hay = [e.title, e.app, e.device ?? '', ...e.people, ...e.lines].join('\n').toLowerCase();
-  return words.every((w) => hay.includes(w));
+  return words.every((w) => hay.includes(w) || e.rowids.some((r) => said.get(w)?.has(r)));
 }
 
 // What They Know (explore.py they-know): what advertisers and the services keep about you, from your exports. How an
@@ -588,16 +635,16 @@ export type Feeling = typeof FEELINGS[number];
 export const isFeeling = (x: unknown): x is Feeling => typeof x === 'string' && (FEELINGS as readonly string[]).includes(x);
 export type CoreKind = 'trip' | 'day' | 'news' | 'birthday' | 'first' | 'talk';
 // A conversation, one on one, on one day: what made it stand out (sub), that day's talk from its first text to its last
-// (from, to: times there, "YYYY-MM-DDTHH:MM"), its texts against their usual day's, and up to 20 of them: one unbroken
-// stretch of one chat, none left out, the one that says most. more: that day's texts not shown. rowid: the text to open
-// the conversation at.
+// (from, to: times there, "YYYY-MM-DDTHH:MM"), how many texts, and up to 20 of them: one unbroken stretch of one
+// chat, none left out, the one that says most. more: that day's texts not shown. rowid: the text to open the
+// conversation at.
 export type TalkSub = 'words' | 'serious' | 'night' | 'love';
 export interface CoreTalk {
-  sub: TalkSub; with: string; key: string | null; from: string; to: string; texts: number; more: number; usual: number; rowid: number;
+  sub: TalkSub; with: string; key: string | null; from: string; to: string; texts: number; more: number; rowid: number;
   lines: { from: string; me: boolean; text: string; rowid: number; at: string }[];
 }
 export interface CoreMoment {
-  id: string; kind: CoreKind; start: string; end: string; days: number; title: string; line: string; feeling: Feeling; feeling_why: string;
+  id: string; kind: CoreKind; start: string; end: string; days: number; title: string; line: string; feeling: Feeling;
   score: number; glow: number; cover: number | null; sample: number[]; photos: number; favorites: number; messages: number;
   place: string | null; country: string | null; people: { name: string; key: string | null; photos: number; messages: number }[];
   why: string[]; texts: CoreText[]; scenes: string[]; photos_title: string | null; trip: string | null; wished?: number;
@@ -606,7 +653,7 @@ export interface CoreMoment {
 export interface CoreMemories {
   moments: CoreMoment[]; // newest first
   brightest: string[]; // the ids of the few that stand out most
-  counts: Partial<Record<Feeling, number>>; years: string[]; looked: { days: number; photos: number; messages: number };
+  counts: Partial<Record<Feeling, number>>; years: string[];
   first: string | null; last: string | null;
 }
 // What the assistant read in each moment when asked (its feeling and a caption), and the ones you recolored yourself,

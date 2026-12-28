@@ -380,7 +380,7 @@ const storyLegs = LEGS.filter((l) => l.arrived.startsWith(STORY_YEAR));
 // Where the story's year was spent, month by month: San Francisco, the spring trips, the move to Chicago, New York at Christmas.
 const MONTH_IN = ['San Francisco', 'San Francisco', 'Tokyo', 'Kyoto', 'Lisbon', 'San Francisco', 'San Francisco', 'Chicago', 'Chicago', 'Chicago', 'Chicago', 'New York'];
 const YEAR: YearStory = {
-  year: STORY_YEAR, years: YEARS.slice(-3, -1), so_far: false, through: null,
+  year: STORY_YEAR, years: [STORY_YEAR], so_far: false, through: null, // the one year there's a story of here
   counts: { messages: 58_087, 'songs played': 9_412, 'searches': 6_208 },
   messages: { sent: 24_310, received: 33_777, apps: [{ app: 'Messages', messages: 41_020 }, { app: 'WhatsApp', messages: 9_840 }, { app: 'Instagram', messages: 7_227 }] },
   people: { count: 214, top: top(STORY_YEAR, 5), new: 61,
@@ -484,8 +484,8 @@ const STREAM_EVENTS: StreamEvent[] = (() => {
 })();
 const STREAM: Stream = {
   month: STREAM_MONTH, label: new Date(`${STREAM_MONTH}-15T12:00:00`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
-  months: [{ month: STREAM_MONTH, records: STREAM_EVENTS.reduce((a, e) => a + e.count, 0) }],
-  records: STREAM_EVENTS.reduce((a, e) => a + e.count, 0), left_out: int(800, 2000), file: null, events: STREAM_EVENTS,
+  months: [{ month: STREAM_MONTH, records: STREAM_EVENTS.reduce((a, e) => a + e.count, 0) }], anything: true,
+  events: STREAM_EVENTS,
 };
 
 // ---------------------------------------------------------------- core memories
@@ -504,7 +504,7 @@ const said_ = (texts: CoreLine[], day: string): CoreText[] => {
   });
 };
 const who_ = (names: string[]) => names.map((name, i) => ({ name, key: keyOf(name), photos: Math.max(0, 40 - i * 12), messages: int(6, 40) }));
-function coreMoment(m: Partial<CoreMoment> & Pick<CoreMoment, 'kind' | 'start' | 'title' | 'line' | 'feeling' | 'feeling_why' | 'glow'>, where: string[], n: number,
+function coreMoment(m: Partial<CoreMoment> & Pick<CoreMoment, 'kind' | 'start' | 'title' | 'line' | 'feeling' | 'glow'>, where: string[], n: number,
   people: string[], texts: CoreLine[]): CoreMoment {
   const sample = n ? taken(where, photos(Math.min(12, n))) : [];
   return {
@@ -512,12 +512,12 @@ function coreMoment(m: Partial<CoreMoment> & Pick<CoreMoment, 'kind' | 'start' |
     place: null, country: null, people: who_(people), why: [], texts: said_(texts, m.start), scenes: [], photos_title: null, trip: null, ...m,
   };
 }
-const coreTrip = (t: Trip, title: string, feeling: Feeling, why: string, glow: number, texts: CoreLine[], scenes: string[]): CoreMoment => coreMoment({
-  kind: 'trip', start: t.start, end: t.end, days: t.days, title, line: `${t.days} days in ${andWords(t.places)}`, feeling, feeling_why: why, glow, trip: t.id,
+const coreTrip = (t: Trip, title: string, feeling: Feeling, glow: number, texts: CoreLine[], scenes: string[]): CoreMoment => coreMoment({
+  kind: 'trip', start: t.start, end: t.end, days: t.days, title, line: `${t.days} days in ${andWords(t.places)}`, feeling, glow, trip: t.id,
   place: t.places[0], country: t.countries[0], scenes, photos: t.photos, why: [`${t.days} days away, ${count(t.farthest_km)} km from home`, `${count(t.photos)} photos, ${Math.round(t.photos / 20)} of them favorites`],
 }, t.places, t.photos, t.people.map((p) => p.name), texts);
 // A conversation: [yours, text, minutes after the first].
-function coreTalk(start: string, title: string, feeling: Feeling, why: string, glow: number, sub: CoreTalk['sub'], name: string, at: string,
+function coreTalk(start: string, title: string, feeling: Feeling, glow: number, sub: CoreTalk['sub'], name: string, at: string,
   lines: [boolean, string, number][], reasons: string[]): CoreMoment {
   const first = name.split(' ')[0];
   const t0 = new Date(`${start}T${at}`).getTime();
@@ -527,52 +527,52 @@ function coreTalk(start: string, title: string, feeling: Feeling, why: string, g
   };
   const texts = int(60, 300);
   return {
-    id: `${start}~${keyOf(name).slice(0, 6)}`, kind: 'talk', start, end: start, days: 1, title, line: `${texts} texts with ${first}`, feeling, feeling_why: why,
+    id: `${start}~${keyOf(name).slice(0, 6)}`, kind: 'talk', start, end: start, days: 1, title, line: `${texts} texts with ${first}`, feeling,
     score: 10 + glow * 20, glow, cover: null, sample: [], photos: 0, favorites: 0, messages: texts, place: null, country: null,
     people: [{ name, key: keyOf(name), photos: 0, messages: texts }], why: reasons, texts: [], scenes: [], photos_title: null, trip: null,
-    talk: { sub, with: name, key: keyOf(name), from: when(lines[0][2]), to: when(lines[lines.length - 1][2]), texts, more: texts - lines.length, usual: 40, rowid: row(),
+    talk: { sub, with: name, key: keyOf(name), from: when(lines[0][2]), to: when(lines[lines.length - 1][2]), texts, more: texts - lines.length, rowid: row(),
       lines: lines.map(([me, text, min]) => ({ from: me ? 'You' : first, me, text, rowid: row(), at: when(min) })) },
   };
 }
 const andWords = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 const trip_ = (id: string) => TRIPS.find((t) => t.id === id)!;
 const CORE_LIST: CoreMoment[] = [
-  coreTrip(trip_('new-york'), 'New York', 'love', 'Photos sees family dinners', 0.55, [['Mom', 'so happy you’re both here for the holidays'], ['You', 'missed you guys so much']], ['Christmas Tree', 'Dining', 'City']),
-  coreMoment({ kind: 'day', start: y(1, '07-26'), title: 'Goodbye', line: '5 people said goodbye', feeling: 'sadness', feeling_why: '5 people said goodbye', glow: 0.5,
+  coreTrip(trip_('new-york'), 'New York', 'love', 0.55, [['Mom', 'so happy you’re both here for the holidays'], ['You', 'missed you guys so much']], ['Christmas Tree', 'Dining', 'City']),
+  coreMoment({ kind: 'day', start: y(1, '07-26'), title: 'Goodbye', line: '5 people said goodbye', feeling: 'sadness', glow: 0.5,
     why: ['5 people said goodbye', '64 photos, 3 of them favorites'] }, ['home'], 64, ['Jordan Reyes', 'Grace Kim', 'Noah Bennett'],
   [['Jordan Reyes', 'can’t believe you’re actually leaving'], ['Grace Kim', 'going to miss you so much'], ['You', 'this city will always be home']]),
-  coreMoment({ kind: 'news', start: y(1, '06-20'), title: 'Good news', line: '7 people sent congratulations', feeling: 'joy', feeling_why: '7 people sent congratulations', glow: 0.8,
-    why: ['7 people sent congratulations', 'You wrote about it: “I got the job!!”'] }, ['everyday'], 9, ['Maya Chen', 'Mom', 'Priya Patel'],
+  coreMoment({ kind: 'news', start: y(1, '06-20'), title: 'Good news', line: '7 people sent congratulations', feeling: 'joy', glow: 0.8,
+    why: ['9 photos', '7 people sent congratulations'] }, ['everyday'], 9, ['Maya Chen', 'Mom', 'Priya Patel'],
   [['You', 'I got the job!!'], ['Maya Chen', 'CONGRATS!! so proud of you'], ['Mom', 'Congratulations sweetheart'], ['Priya Patel', 'congrats!! drinks on me']]),
-  coreMoment({ kind: 'day', start: y(1, '06-12'), title: 'A big day', line: '4 people wished you luck', feeling: 'nerves', feeling_why: '4 people wished you luck', glow: 0.35,
+  coreMoment({ kind: 'day', start: y(1, '06-12'), title: 'A big day', line: '4 people wished you luck', feeling: 'nerves', glow: 0.35,
     why: ['4 people wished you luck'] }, ['everyday'], 3, ['Maya Chen', 'Jordan Reyes'],
   [['Maya Chen', 'good luck today!! you’ve got this'], ['You', 'so nervous I can’t eat'], ['Jordan Reyes', 'break a leg']]),
-  coreTrip(trip_('lisbon'), 'Lisbon and Porto, Portugal', 'joy', '10 days away', 1, [['Maya Chen', 'best pastel de nata of my life'], ['You', 'the view from this hill!!']], ['Coast', 'Tram', 'Sunset']),
-  coreTrip(trip_('tokyo'), 'Tokyo and Kyoto, Japan', 'joy', '11 days away', 0.95, [['Kenji Watanabe', 'welcome to Tokyo!!'], ['You', 'the shrine at dawn was unreal']], ['Shrine', 'City', 'Night Sky']),
-  coreMoment({ kind: 'first', start: y(2, '05-14'), title: 'First text with Maya Chen', line: 'Your first text with Maya Chen', feeling: 'love', feeling_why: 'Your first text with Maya Chen', glow: 0.4,
+  coreTrip(trip_('lisbon'), 'Lisbon and Porto, Portugal', 'joy', 1, [['Maya Chen', 'best pastel de nata of my life'], ['You', 'the view from this hill!!']], ['Coast', 'Tram', 'Sunset']),
+  coreTrip(trip_('tokyo'), 'Tokyo and Kyoto, Japan', 'joy', 0.95, [['Kenji Watanabe', 'welcome to Tokyo!!'], ['You', 'the shrine at dawn was unreal']], ['Shrine', 'City', 'Night Sky']),
+  coreMoment({ kind: 'first', start: y(2, '05-14'), title: 'First text with Maya Chen', line: 'Your first text with Maya Chen', feeling: 'love', glow: 0.4,
     why: ['Your first text with Maya Chen', 'Since then, 9,622 messages'] }, ['everyday'], 0, ['Maya Chen'], [['Maya Chen', 'hey! it’s Maya from the climbing gym'], ['You', 'hi!! so glad you texted']]),
-  coreTrip(trip_('mexico'), 'Mexico City and Oaxaca, Mexico', 'joy', '11 days away', 0.75, [['Lucia Romero', 'you have to try the mole here'], ['You', 'this market is incredible']], ['Market', 'Food', 'Architecture']),
-  coreMoment({ kind: 'day', start: y(3, '09-21'), title: 'Point Reyes', line: 'A quiet day outdoors', feeling: 'calm', feeling_why: 'Photos sees the coast and the trees', glow: 0.3,
+  coreTrip(trip_('mexico'), 'Mexico City and Oaxaca, Mexico', 'joy', 0.75, [['Lucia Romero', 'you have to try the mole here'], ['You', 'this market is incredible']], ['Market', 'Food', 'Architecture']),
+  coreMoment({ kind: 'day', start: y(3, '09-21'), title: 'Point Reyes', line: 'A quiet day outdoors', feeling: 'calm', glow: 0.3,
     why: ['48 photos, 4 of them favorites'] }, ['everyday'], 48, ['Sam Okafor'], [['You', 'just sat by the water for an hour']]),
-  coreTrip(trip_('london'), 'London and Paris', 'joy', '13 days away', 0.7, [['Priya Patel', 'look at the river tonight'], ['You', 'never want to leave this café']], ['River', 'Bridge', 'Café']),
-  coreMoment({ kind: 'birthday', start: y(5, '03-02'), title: 'Your birthday', line: '11 people wished you a happy birthday', feeling: 'joy', feeling_why: '11 people wished you a happy birthday', glow: 0.45,
+  coreTrip(trip_('london'), 'London and Paris', 'joy', 0.7, [['Priya Patel', 'look at the river tonight'], ['You', 'never want to leave this café']], ['River', 'Bridge', 'Café']),
+  coreMoment({ kind: 'birthday', start: y(5, '03-02'), title: 'Your birthday', line: '11 people wished you a happy birthday', feeling: 'joy', glow: 0.45,
     why: ['11 people wished you a happy birthday'] }, ['everyday'], 22, ['Sam Okafor', 'Priya Patel', 'Mom'], [['Mom', 'Happy birthday!!'], ['Sam Okafor', 'happy birthday!! dinner tonight?']]),
-  coreTrip(trip_('seattle'), 'Seattle', 'calm', 'Photos sees mountains and water', 0.35, [['Sam Okafor', 'the ferry ride was so peaceful']], ['Mountain', 'Water', 'Forest']),
-  coreTalk(y(1, '05-30'), 'Talking it out with Maya', 'anger', '4 heated lines in 18 minutes, then 3 apologies', 0.45, 'words', 'Maya Chen', '20:05', [
+  coreTrip(trip_('seattle'), 'Seattle', 'calm', 0.35, [['Sam Okafor', 'the ferry ride was so peaceful']], ['Mountain', 'Water', 'Forest']),
+  coreTalk(y(1, '05-30'), 'Talking it out with Maya', 'anger', 0.45, 'words', 'Maya Chen', '20:05', [
     [false, 'why would you tell your mom about Chicago before me?', 0], [true, 'I didn’t think it was a big deal', 3], [false, 'you always do this, you never ask me first', 7],
     [true, 'that’s not fair, I asked you last week', 11], [false, 'I’m upset and I need a minute', 18], [true, 'I’m sorry. you’re right, I should have asked you first', 64],
     [false, 'thank you. I’m sorry I snapped', 67], [true, 'we’re good?', 70], [false, 'we’re good ❤️ dumplings tomorrow?', 72],
-  ], ['212 texts, 5× your usual with Maya', '“why would you”, “you always”, “that’s not fair”']),
-  coreTalk(y(2, '09-18'), 'The first “I love you”', 'love', 'Maya said it first', 0.6, 'love', 'Maya Chen', '22:40', [
+  ], []),
+  coreTalk(y(2, '09-18'), 'The first “I love you”', 'love', 0.6, 'love', 'Maya Chen', '22:40', [
     [false, 'tonight was perfect', 0], [true, 'it really was', 2], [false, 'can I tell you something', 5], [true, 'always', 6],
     [false, 'I love you', 8], [true, 'I love you too. I’ve wanted to say it for weeks', 9],
-  ], ['After 1,240 texts']),
+  ], ['Maya said it first', 'After 1,240 texts']),
 ];
 CORE_LIST.sort((a, b) => b.start.localeCompare(a.start));
 const CORE: CoreMemories = {
   moments: CORE_LIST, brightest: ['lisbon', 'tokyo', 'new-york', 'mexico'].map((id) => trip_(id).start).concat(CORE_LIST.find((m) => m.kind === 'news')!.id),
   counts: CORE_LIST.reduce<Partial<Record<Feeling, number>>>((a, m) => ({ ...a, [m.feeling]: (a[m.feeling] ?? 0) + 1 }), {}),
-  years: [...new Set(CORE_LIST.map((m) => m.start.slice(0, 4)))], looked: { days: 2190, photos: 8412, messages: 98_000 }, first: y(6, '01-04'), last: iso(TODAY),
+  years: [...new Set(CORE_LIST.map((m) => m.start.slice(0, 4)))], first: y(6, '01-04'), last: iso(TODAY),
 };
 
 // ---------------------------------------------------------------- listening, moving and sleep, curiosity, watching
@@ -793,7 +793,7 @@ const EMBEDS: Record<string, EmbedData> = {
       { rowid, ts: `${STORY_YEAR}-${md}:00`, place: 'Lakefront Trail, Chicago', thumb: src })),
   },
 };
-export const exampleEmbed = async (key: string): Promise<EmbedData | { error: string }> => EMBEDS[key] ?? { error: 'no example of this' };
+export const exampleEmbed = async (key: string): Promise<EmbedData | { error: string }> => EMBEDS[key] ?? { error: 'There’s no example of this.' };
 
 export const EXAMPLES: ExampleSet = {
   data: { 'on-this-day': OTD, people: PEOPLE, person: PERSON, places: PLACES, rhythms: RHYTHMS, firsts: FIRSTS, made: MADE, groups: GROUPS, journeys: JOURNEYS, year: YEAR,

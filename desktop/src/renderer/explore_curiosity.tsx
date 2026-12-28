@@ -4,7 +4,7 @@
 // shelf of paper, and every year as stacked bars. Everything opens the record it rests on.
 
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react';
-import { count } from '../shared/format.ts';
+import { byClock, count } from '../shared/format.ts';
 import { hourLabel, type Made, type MadeKind, type MadeProject, type MadeWriting, type RabbitHole, type SearchRef, type SearchTopic, WEEKDAYS } from '../shared/explore.ts';
 import { Glyph } from './icons.tsx';
 import { Button, reducedMotion } from './ui.tsx';
@@ -12,7 +12,7 @@ import { binner, counted, dayLabel, fillMonths, iso, monthLabel, monthYear, type
 
 const css = (o: Record<string, string | number>) => o as CSSProperties;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const timeOf = (ts: string) => new Date(ts).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+const timeOf = (ts: string) => byClock(ts, { hour: 'numeric', minute: '2-digit' });
 const wordsIn = (s: string) => s.toLocaleLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
 
 // ---------------------------------------------------------------- curiosity
@@ -99,8 +99,7 @@ export function TopicBubbles({ topics, year, onRecord }: { topics: SearchTopic[]
         {width > 0 && (
           <svg width={width} height={H} role="img" aria-label={`What ${year} was about`}>
             {layout.map((b, i) => {
-              const lines = bubbleLines(b.t.word, b.r);
-              const fs = Math.max(10.5, Math.min(19, b.r / (lines.length > 1 ? 3.1 : 2.7)));
+              const { lines, fs } = bubbleText(b.t.word, b.r);
               const on = b.t.word === t.word;
               return (
                 <g key={b.t.word} transform={`translate(${b.x.toFixed(1)},${b.y.toFixed(1)})`}><g className="cu-bob" style={{ animationDelay: `${(i % 5) * -1.3}s` }}>
@@ -142,11 +141,49 @@ export function TopicBubbles({ topics, year, onRecord }: { topics: SearchTopic[]
   );
 }
 
-function bubbleLines(word: string, r: number): string[] {
+// A bubble's words, as large as fit inside it: on one line, two or three, whichever lets them be larger. Words too long
+// for a small bubble even at the smallest size end in "…" (its name says them whole).
+const FACE = '650 100px -apple-system, "SF Pro Text", system-ui, sans-serif';
+let ruler: CanvasRenderingContext2D | null = null;
+function wide(s: string): number { // at a size of 1
+  ruler ??= document.createElement('canvas').getContext('2d');
+  if (!ruler) return s.length * 0.56;
+  ruler.font = FACE;
+  return ruler.measureText(s).width / 100;
+}
+const MIN_FS = 9.5;
+function bubbleText(word: string, r: number): { lines: string[]; fs: number } {
   const parts = word.split(' ');
-  if (parts.length < 2 || word.length * r * 0.02 < 1 || word.length * 7 < r * 1.6) return [word];
+  let best = { lines: [word], fs: 0 };
+  for (let n = 1; n <= Math.min(3, parts.length); n++) {
+    // n lines, as even as they come.
+    const lines: string[] = [];
+    for (let i = 0, left = parts; i < n; i++) {
+      const goal = wide(left.join(' ')) / (n - i);
+      let k = 1;
+      while (k < left.length - (n - i - 1) && wide(left.slice(0, k + 1).join(' ')) <= goal * 1.15) k++;
+      if (i === n - 1) k = left.length;
+      lines.push(left.slice(0, k).join(' '));
+      left = left.slice(k);
+    }
+    // Each line fits the circle's width at its height (its count is one more, below).
+    const fits = (fs: number) => lines.every((ln, j) => {
+      const y = Math.abs((j - (n - 1) / 2) * fs * 1.05 - fs * 0.45) + fs * 0.4;
+      return y < r && wide(ln) * fs <= 2 * Math.sqrt(r * r - y * y) - 12;
+    });
+    let fs = Math.min(19, r / (n > 1 ? 3.1 : 2.7));
+    while (fs > MIN_FS && !fits(fs)) fs -= 0.5;
+    if (fits(fs) && fs > best.fs + 0.01) best = { lines, fs };
+  }
+  if (best.fs) return best;
+  const room = (2 * r - 10) / MIN_FS;
+  const cut = (s: string) => {
+    let t = s;
+    while (t.length > 1 && wide(`${t}…`) > room) t = t.slice(0, -1).trimEnd();
+    return t === s ? s : `${t}…`;
+  };
   const mid = Math.ceil(parts.length / 2);
-  return [parts.slice(0, mid).join(' '), parts.slice(mid).join(' ')];
+  return { lines: (parts.length > 1 ? [parts.slice(0, mid).join(' '), parts.slice(mid).join(' ')] : [word]).map((s) => (wide(s) <= room ? s : cut(s))), fs: MIN_FS };
 }
 
 // Questions by how they start; the ones that want a yes or no together.
@@ -446,7 +483,8 @@ export function MadeCalendar({ year, days, kind, kinds, streak, onDay }: { year:
   const top = (d: string) => shown.reduce<MadeKind | null>((a, k) => ((days[d]?.[k] ?? 0) > (a ? days[d]?.[a] ?? 0 : 0) ? k : a), null);
   const left = 28, head = 16;
   const cell = Math.max(8, Math.min(18, Math.floor((width - left) / Math.max(1, cols))));
-  const inStreak = (d: string) => !!streak.start && streak.days > 1 && d >= streak.start && d <= (streak.end ?? '');
+  // (it's of making anything at all: drawn over one kind, it would ring days with none of that)
+  const inStreak = (d: string) => kind === 'all' && !!streak.start && streak.days > 1 && d >= streak.start && d <= (streak.end ?? '');
   const first = cells.find((x) => inStreak(x.d));
   return (
     <div ref={ref} className="viz made-cal" style={{ minHeight: width ? undefined : head + 18 * 7 + (first ? 16 : 0) }} onPointerLeave={() => setTip(null)} data-testid="calendar">
@@ -461,7 +499,7 @@ export function MadeCalendar({ year, days, kind, kinds, streak, onDay }: { year:
                 className={`heat heat-${bin(vals[i])} pop ${vals[i] ? 'day-link' : ''} ${inStreak(x.d) ? 'streak' : ''}`} data-day={x.d} style={k ? css({ ...kindStyle(k), animationDelay: `${x.col * 9}ms` }) : { animationDelay: `${x.col * 9}ms` }}
                 onClick={vals[i] ? () => onDay(x.d) : undefined}
                 onPointerMove={(e) => setTip(tipAt(e, ref, dayLabel(x.d), shown.filter((kk) => days[x.d]?.[kk]).map((kk) => [count(days[x.d]![kk]!), MADE_ONE[kk][days[x.d]![kk] === 1 ? 0 : 1]] as [string, string])
-                  .concat(vals[i] ? [] : [['Nothing', 'made']])))} />
+                  .concat(vals[i] ? [] : [kind === 'all' ? ['Nothing', 'made'] : ['No', MADE_ONE[kind][1]]])))} />
             );
           })}
           {first && <text x={left + first.col * cell} y={head + cell * 7 + 12} className="made-streak-label">{`↑ ${counted(streak.days, 'day')} in a row, your longest`}</text>}

@@ -44,7 +44,7 @@ test('a setting changed under a running read: it stops, and what it had left sta
   const { q, started, finished } = harness();
   q.add({ kind: 'connectors', label: 'daily', sourceIds: ['contacts', 'documents', 'apple_notes'], connectors: ['contacts', 'documents', 'apple_notes'], background: true });
   started[0].emit({ type: 'done', connector: 'contacts', seconds: 1 } as BridgeEvent);
-  const again = q.restartFor('documents');
+  const again = q.restartFor(['documents']);
   assert.ok(again);
   assert.equal(started[0].killed, true, 'the read under the old setting is stopped');
   await tick();
@@ -58,14 +58,29 @@ test('a setting changed under a running read: it stops, and what it had left sta
 test('a setting changed after the running read did that source: a run of its own, not folded into it', async () => {
   const { q, started } = harness();
   const spec = { kind: 'connectors' as const, label: 'Reading Documents', sourceIds: ['documents'], connectors: ['documents'] };
-  assert.equal(q.restartFor('documents'), null, 'nothing running, nothing asked: nothing to do');
+  assert.equal(q.restartFor(['documents']), null, 'nothing running, nothing asked: nothing to do');
   q.add({ kind: 'connectors', label: 'daily', sourceIds: ['documents', 'apple_notes'], connectors: ['documents', 'apple_notes'] });
   started[0].emit({ type: 'done', connector: 'documents', seconds: 1 } as BridgeEvent);
   assert.equal(q.add(spec), started[0].job, 'add() leaves it to the running read');
-  const job = q.restartFor('documents', spec);
+  const job = q.restartFor(['documents'], spec);
   assert.notEqual(job, started[0].job);
   assert.equal(started[0].killed, false, 'documents is done there: the read carries on');
   assert.deepEqual(q.list().map((j) => [j.state, j.connectors.join()]), [['running', 'documents,apple_notes'], ['queued', 'documents']]);
+});
+
+test('two settings changed before the running read has stopped: one run after it, with what either changed', async () => {
+  const { q, started } = harness();
+  const read = (...c: string[]) => ({ kind: 'connectors' as const, label: 'x', sourceIds: c, connectors: c });
+  q.add(read('imessage', 'calls', 'browser_history', 'apple_notes'));
+  started[0].emit({ type: 'done', connector: 'imessage', seconds: 1 } as BridgeEvent);
+  q.restartFor(['imessage', 'calls'], read('imessage', 'calls')); // imessage is done, calls isn't: both again
+  q.restartFor(['browser_history'], read('browser_history'));
+  assert.equal(started[0].killed, true);
+  await tick();
+  assert.equal(started.length, 2);
+  assert.deepEqual([...started[1].job.connectors].sort(), ['apple_notes', 'browser_history', 'calls', 'imessage']);
+  assert.deepEqual([...started[1].job.sourceIds].sort(), ['apple_notes', 'browser_history', 'calls', 'imessage']);
+  assert.equal(q.list().length, 1, 'nothing after it');
 });
 
 test("held: what's queued waits, the running job carries on, and they start once it's let go", async () => {
@@ -103,6 +118,22 @@ test('queued connector jobs merge; a duplicate of the running job is dropped', a
   started[0].finish();
   await tick();
   assert.deepEqual(started[1].job.sourceIds, ['photos', 'apple_notes']);
+});
+
+test('a read the person asks for while the app\'s own is waiting or running counts as asked for', async () => {
+  const { q, started } = harness();
+  const spec = (id: string, asked?: boolean) => ({ kind: 'connectors' as const, label: 'x', sourceIds: [id], connectors: [id], background: true, ...(asked ? { asked } : {}) });
+  const run = q.add(spec('imessage'));
+  assert.ok(!run.asked);
+  assert.equal(q.add(spec('imessage', true)), run);
+  assert.equal(run.asked, true);
+  const queued = q.add(spec('photos'));
+  assert.ok(!queued.asked);
+  q.add(spec('photos', true));
+  assert.equal(queued.asked, true);
+  started[0].finish();
+  await tick();
+  started[1].finish();
 });
 
 test('import jobs merge too, iPhone jobs never do', () => {
@@ -201,7 +232,7 @@ test('errors land on the right sources', () => {
   assert.deepEqual(errorsBySource(job, { code: 1, signal: null, failed: ['build_index'], errors: { build_index: 'disk full' } }, map),
     { imessage: 'disk full', photos: 'disk full' });
   assert.deepEqual(errorsBySource(job, { code: 2, signal: null, failed: [], errors: {} }, map),
-    { imessage: 'It stopped before it finished. The last thing it said: b c d', photos: 'It stopped before it finished. The last thing it said: b c d' });
+    { imessage: 'It stopped before it finished.', photos: 'It stopped before it finished.' });
   assert.deepEqual(errorsBySource(job, { code: 0, signal: null, failed: [], errors: {} }, map), {});
   const imp = { ...job, kind: 'import', sourceIds: ['discord', 'linkedin'] } as Job;
   assert.deepEqual(errorsBySource(imp, { code: 1, signal: null, failed: ['imports'], errors: { imports: 'BadZipFile' } }, map),
@@ -213,13 +244,12 @@ test('import parser errors find the export that caused them', () => {
   const job = { id: 'j', kind: 'import', label: '', sourceIds: ['discord'], connectors: ['imports'], state: 'running', log: [] } as unknown as Job;
   const res = (errors: Record<string, string>) => ({ code: 1, signal: null, failed: Object.keys(errors), errors });
   // an old X export breaks while importing Discord: the error is X's, Discord is fine
-  const why = (_m: string) => 'Couldn\'t read this export: the site may have changed its format. What went wrong is in the Progress log below.';
-  assert.deepEqual(errorsBySource(job, res({ 'imports:x_archive': 'KeyError' }), {}, parsers), { x: why('KeyError') });
+  assert.deepEqual(errorsBySource(job, res({ 'imports:x_archive': 'KeyError' }), {}, parsers), { x: 'KeyError' });
   // Meta's parser fails: blame the Meta export that has a file waiting
-  assert.deepEqual(errorsBySource(job, res({ 'imports:meta': 'boom' }), {}, parsers, (id) => id === 'facebook'), { facebook: why('boom') });
+  assert.deepEqual(errorsBySource(job, res({ 'imports:meta': 'boom' }), {}, parsers, (id) => id === 'facebook'), { facebook: 'boom' });
   // ...or the one this job was importing
   const both = { ...job, sourceIds: ['linkedin', 'discord'] } as Job;
-  assert.deepEqual(errorsBySource(both, res({ 'imports:csv_exports': 'bad csv' }), {}, parsers), { linkedin: why('bad csv') });
+  assert.deepEqual(errorsBySource(both, res({ 'imports:csv_exports': 'bad csv' }), {}, parsers), { linkedin: 'bad csv' });
   // an unknown parser falls back to the job's sources
   assert.deepEqual(errorsBySource(job, res({ 'imports:new_thing': 'x' }), {}, parsers), { discord: 'x' });
 });
@@ -231,4 +261,37 @@ test('labels', () => {
   assert.equal(labelFor({ kind: 'connectors', connectors: ['a', 'b', 'c'] }), 'Reading 3 sources on this Mac');
   assert.equal(labelFor({ kind: 'iphone', connectors: [] }), 'Reading the iPhone backup');
   assert.equal(labelFor({ kind: 'import', connectors: [] }), 'Importing downloaded exports');
+  assert.equal(labelFor({ kind: 'index', connectors: [] }), 'Updating your library');
+});
+
+test('Mail the first time: a run of its own after everything else, which nothing joins', async () => {
+  const { q, started } = harness();
+  q.add({ kind: 'connectors', label: 'a', sourceIds: ['imessage'], connectors: ['imessage'], first: true });
+  q.add({ kind: 'connectors', label: 'mail', sourceIds: ['apple_mail'], connectors: ['mail_app'], last: true });
+  q.after({ kind: 'connectors', label: 'git', sourceIds: ['git_commits'], connectors: ['git_commits'] });
+  q.add({ kind: 'connectors', label: 'notes', sourceIds: ['apple_notes'], connectors: ['apple_notes'] });
+  assert.deepEqual(q.list().map((j) => j.connectors), [['imessage'], ['git_commits', 'apple_notes'], ['mail_app']]);
+  assert.deepEqual(q.list().map((j) => !!j.first), [true, false, false]);
+  started[0].finish();
+  await tick();
+  started[1].finish();
+  await tick();
+  // Under way when who you are changes: it starts over, still apart.
+  assert.deepEqual(started[2].job.connectors, ['mail_app']);
+  q.restartFor(['mail_app'], { kind: 'connectors', label: 'mail', sourceIds: ['apple_mail'], connectors: ['mail_app'] });
+  assert.equal(started[2].killed, true);
+  await tick();
+  assert.deepEqual([started.length, started[3].job.connectors], [4, ['mail_app']]);
+});
+
+test('how far a run has come, as the readers say it', () => {
+  const { q, started } = harness();
+  q.add({ kind: 'connectors', label: 'a', sourceIds: ['contacts', 'apple_mail'], connectors: ['contacts', 'mail_app'] });
+  const say = (...es: object[]) => es.forEach((e) => started[0].emit(e as BridgeEvent));
+  say({ type: 'plan', seconds: { contacts: 1, mail_app: 9, build_index: 2 } }, { type: 'start', connector: 'contacts' });
+  assert.deepEqual([q.list()[0].plan, q.list()[0].currentAt], [{ contacts: 1, mail_app: 9, build_index: 2 }, '2026-10-08T12:00:00.000Z']);
+  say({ type: 'error', connector: 'contacts', error: 'no' }, { type: 'start', connector: 'mail_app' }, { type: 'progress', connector: 'mail_app', done: 500, total: 1000 });
+  assert.deepEqual([q.list()[0].took, q.list()[0].finished, q.list()[0].through], [{ contacts: 0 }, [], { done: 500, total: 1000 }], 'one that failed is over, not read');
+  say({ type: 'done', connector: 'mail_app', seconds: 8, records: 990 }, { type: 'start', connector: 'build_index' });
+  assert.deepEqual([q.list()[0].took, q.list()[0].brought, q.list()[0].through], [{ contacts: 0, mail_app: 8 }, { mail_app: 990 }, undefined]);
 });

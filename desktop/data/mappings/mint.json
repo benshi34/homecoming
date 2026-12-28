@@ -1,0 +1,9 @@
+{
+  "service": "Mint",
+  "version": 1,
+  "items": [
+    {"describe": "Your transactions", "file": "*.csv", "needs": ["Date", "Original Description", "Transaction Type"], "kind": "transaction", "time": "Date",
+     "formats": ["%m/%d/%Y"], "title": ["Description", "Original Description"],
+     "text": ["Description", "Amount", "Transaction Type", "Category", "Labels", "Notes"], "thread": "Account Name", "thread_name": "Account Name", "author": "me"}
+  ]
+}

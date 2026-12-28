@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { agentProfile, codexPermissions } from '../../src/main/ask.ts';
 import { resolvePaths } from '../../src/main/paths.ts';
-import { addEvent, agentNeed, type AgentState, answerOf, type AskTurn, DEFAULT_ASK, describeTool, explainError, followupPrompt, isLocalAddress, modelLabel,
-  needText, PROVIDERS, RECHECK_DAYS, recommendedProvider, RETENTION, retentionOk, thoughtsOf, titleOf } from '../../src/shared/ask.ts';
+import { addEvent, agentNeed, type AgentState, answerOf, type AskEvent, type AskTurn, DEFAULT_ASK, explainError, followupPrompt, isLocalAddress, maybeNotYours, modelLabel,
+  needText, NO_LIBRARY, PROVIDERS, RECHECK_DAYS, recommendedProvider, RETENTION, retentionDetail, retentionOk, titleOf } from '../../src/shared/ask.ts';
 import { blocks, type Embed, embedKey, embedOf, embedWords, partialEmbed } from '../../src/shared/markdown.ts';
 
 const turn = (question: string, answer: string): AskTurn => ({ question, answer, provider: 'anthropic', model: 'm', startedAt: '', events: [] });
@@ -29,7 +29,7 @@ test('setup suggests an existing sign-in, preserves configured alternatives, and
 });
 
 test('every provider runs Claude Code or Codex; every cloud one says what it keeps and links to the setting', () => {
-  assert.deepEqual(PROVIDERS.map((p) => `${p.id}:${p.harness}`), ['claude-code:claude-code', 'anthropic:claude-code', 'codex:codex', 'openai:codex', 'local:codex']);
+  assert.deepEqual(PROVIDERS.map((p) => `${p.id}:${p.harness}`), ['codex:codex', 'openai:codex', 'claude-code:claude-code', 'anthropic:claude-code', 'local:codex']);
   for (const p of PROVIDERS) {
     if (!p.cloud) {
       assert.equal(RETENTION[p.id], undefined);
@@ -89,7 +89,7 @@ test('what the chosen agent still needs: the agent, its key, a local server that
   assert.equal(agentNeed(v({ local: { url, up: true, at: '' } }, { provider: 'local' })), null);
   const down = agentNeed(v({ local: { url, up: false, at: '' } }, { provider: 'local' }))!;
   assert.deepEqual(down, { kind: 'local', url, server: 'ollama' });
-  assert.equal(needText(down), 'Nothing is answering at localhost:11434. Open Ollama, then try again.');
+  assert.equal(needText(down), 'Ollama isn\'t running. Open it, then try again.');
   assert.equal(agentNeed(v({ local: { url: 'http://localhost:1234/v1', up: false, at: '' } }, { provider: 'local' })), null, 'a check of another address');
   assert.equal(agentNeed(v({}, { provider: 'local', localUrl: 'http://192.168.1.5:11434/v1' }))?.kind, 'local-address');
   assert.equal(needText({ kind: 'key', key: 'openai' }), 'Codex needs your OpenAI API key to answer.');
@@ -104,24 +104,41 @@ test('agents\' errors in plain words, with the way forward', () => {
   // A model on this Mac: no tools, a server too old for Codex, a conversation that doesn't fit; and the app's own words.
   const onMac = { localServer: 'ollama' as const, model: 'llama3.2' };
   assert.deepEqual(explainError('local', 'registry.ollama.ai/library/llama3.2 does not support tools', onMac),
-    { text: '“llama3.2” can\'t use tools, so it can\'t look anything up. Pick one that can, like gpt-oss, under AI Settings.', fix: 'model' });
-  assert.deepEqual(explainError('local', 'Ollama 0.3.1 is too old. Codex requires Ollama 0.6 or newer', onMac), { text: 'Ollama is too old for Codex. Update it, then try again.', fix: 'local' });
+    { text: 'That model can\'t read your library. Pick another, like gpt-oss, in AI Settings.', fix: 'model' });
+  assert.deepEqual(explainError('local', 'Ollama 0.3.1 is too old. Codex requires Ollama 0.6 or newer', onMac), { text: 'Update Ollama, then try again.', fix: 'local' });
   assert.equal(explainError('local', 'unexpected status 404 Not Found: POST /v1/responses', onMac).fix, 'local');
-  assert.match(explainError('local', 'the input exceeds the context length (4096)', onMac).text, /^The question and Codex's instructions don't fit in what Ollama keeps/);
+  assert.equal(explainError('local', 'the input exceeds the context length (4096)', onMac).text, 'Set Ollama\'s context length to 64k or more in its settings, then try again.');
   assert.deepEqual(explainError('local', 'Pick one of the models your local server has first, in AI Settings.'), { text: 'Pick one of the models your local server has first, in AI Settings.', fix: 'model' });
-  assert.match(explainError('claude-code', 'The app\'s lookup tools didn\'t start for Claude Code (failed), so it stopped rather than answer without your data.').text, /^The app's lookup tools didn't start/);
+  assert.deepEqual(explainError('claude-code', `${NO_LIBRARY}\nClaude Code stopped (exit 1)`), { text: NO_LIBRARY }, 'its own words, and nothing under them');
   const codex = explainError('codex', 'unexpected status 401 Unauthorized: Your authentication token has expired. Please try signing in again.');
   assert.deepEqual(codex, { text: 'Codex\'s sign-in has expired. Sign In opens ChatGPT\'s sign-in in your browser, to sign in again.', fix: 'sign-in' });
   assert.equal(explainError('openai', '401 Unauthorized: Incorrect API key provided').text, 'OpenAI didn\'t accept the key. Check it under AI Settings.');
   const local = explainError('local', 'error sending request for url (http://localhost:1234/v1/responses): Connection refused (os error 61)',
     { localUrl: 'http://localhost:1234/v1', localServer: 'lmstudio' });
-  assert.deepEqual(local, { text: 'Nothing is answering at localhost:1234. Open LM Studio, then try again.', fix: 'local' });
+  assert.deepEqual(local, { text: 'LM Studio isn\'t running. Open it, then try again.', fix: 'local' });
   assert.deepEqual(explainError('anthropic', 'API Error: 404 {"type":"error","error":{"type":"not_found_error","message":"model: claude-sonet-5"}}', { model: 'claude-sonet-5' }),
     { text: 'Anthropic doesn\'t have a model called “claude-sonet-5”. Pick another under AI Settings.', fix: 'model' });
   assert.deepEqual(explainError('anthropic', 'Add your Anthropic API key first.'), { text: 'Add your Anthropic API key first.', fix: 'key' });
   assert.equal(explainError('claude-code', 'Traceback (most recent call last):\n  File "x.py"\njson.decoder.JSONDecodeError: Expecting value').text,
     'Claude Code stopped before it answered.', 'a crash: the traceback only under Details');
   assert.equal(explainError('codex', 'stream error: 429 Too Many Requests').text, 'OpenAI is busy right now. Try again in a minute.');
+  // Too many at once passes in a minute; a plan's limit doesn't, nor an account's with a key, which has its own way on.
+  assert.equal(explainError('openai', 'Rate limit reached for gpt-6.2-sol on tokens per min (TPM)').text, 'OpenAI is busy right now. Try again in a minute.');
+  assert.match(explainError('claude-code', 'Claude usage limit reached. Your limit will reset at 5pm').text, /^You've reached your claude\.ai usage limit for now\./);
+  assert.match(explainError('codex', 'You\'ve hit your usage limit. Upgrade to Pro (429)').text, /^You've reached your ChatGPT usage limit for now\./);
+  assert.match(explainError('openai', '429 You have reached your usage limit').text, /^Your OpenAI account has reached its usage limit\. Raise it in its console/);
+});
+
+test('what a company is sent, said for what it\'s for: Ask, your model, or its training', () => {
+  for (const r of Object.values(RETENTION)) {
+    if (!r) continue;
+    assert.deepEqual(retentionDetail(r), r.detail);
+    const [you, training] = [retentionDetail(r, 'you'), retentionDetail(r, 'training')];
+    assert.match(you[0], /^What you text a past you/);
+    assert.match(training[0], /^The conversations your examples are written from/);
+    for (const d of [...you, ...training]) assert.doesNotMatch(d, /^Questions|Do It for Me/);
+    assert.deepEqual(you.slice(1), r.detail.slice(1).map((d) => d.replace(/, as do the pages Claude works on in your browser for Do It for Me/, '')));
+  }
 });
 
 test('streamed text (Claude Code) joins up; whole messages (Codex) stay apart; the answer is what follows the last lookup', () => {
@@ -141,6 +158,33 @@ test('streamed text (Claude Code) joins up; whole messages (Codex) stay apart; t
   assert.equal(answerOf(c.events), 'One.\n\nTwo.');
 });
 
+// Whether each turn's answer is said to maybe not be from your data, the question and answer given, and whether it looked.
+const doubts = (...turns: [q: string, a: string, looked?: boolean | AskEvent[]][]) => {
+  const all = turns.map(([q, a, looked]): AskTurn => ({ ...turn(q, a), events: Array.isArray(looked) ? looked
+    : looked ? [{ t: 'tool', id: '1', name: 'sql', input: {} }, { t: 'tool_result', id: '1', text: 'x', error: false }] : [] }));
+  return all.map((_, i) => maybeNotYours(all, i));
+};
+test('an answer nothing was looked up for may not be from your data; what needs no lookup isn\'t doubted', () => {
+  assert.deepEqual(doubts(['Who did I text most?', 'You texted Grace the most.']), [true]);
+  assert.deepEqual(doubts(['Who did I text most?', 'Grace.']), [true]);
+  assert.deepEqual(doubts(['Best month for running?', 'You ran most in May.']), [true], 'about you, though the question doesn\'t say so');
+  assert.deepEqual(doubts(['Who did I text most?', 'Grace, 412 times.', true]), [false], 'it looked');
+  // Follow-ups rest on what was looked up before them; ones before that don't.
+  assert.deepEqual(doubts(['Who did I text most?', 'Grace.', true], ['Say it shorter', 'You texted Grace.'], ['And my second?', 'Alan.']), [false, false, false]);
+  assert.deepEqual(doubts(['Who did I text most?', 'Grace.'], ['And my second?', 'Alan.', true]), [true, false]);
+  // A lookup that failed, or that never came back, is none; nor is Codex's own shell.
+  assert.deepEqual(doubts(['Who did I text most?', 'Grace.', [{ t: 'tool', id: '1', name: 'sql', input: {} }, { t: 'tool_result', id: '1', text: 'no such table', error: true }]]), [true]);
+  assert.deepEqual(doubts(['Who did I text most?', 'Grace.', [{ t: 'tool', id: '1', name: 'sql', input: {} }]]), [true]);
+  assert.deepEqual(doubts(['Who did I text most?', 'Grace.', [{ t: 'tool', id: '1', name: 'shell', input: {} }, { t: 'tool_result', id: '1', text: 'x', error: false }]]), [true]);
+  // Small talk, about the assistant itself, a question back, an offer, and what has nothing to do with you.
+  for (const [q, a] of [['hi', 'Hi! What would you like to know about your library?'], ['Thank you so much!', 'You\'re welcome.'], ['What can you do?', 'I look things up in your library.'],
+    ['Who are you?', 'I\'m your assistant.'], ['What did we do that day?', 'Which day do you mean?'], ['Can you help me?', 'Happy to help. Let me know what you\'re looking for.'],
+    ['Tell me a joke', 'A horse walks into a bar.'], ['What is the capital of France?', 'Paris.']]) assert.deepEqual(doubts([q, a]), [false], q);
+  // Nothing to doubt: it failed, was stopped, or has no answer yet.
+  const t = turn('Who did I text most?', 'Grace.');
+  assert.deepEqual([maybeNotYours([{ ...t, error: 'x' }], 0), maybeNotYours([{ ...t, stopped: true }], 0), maybeNotYours([{ ...t, answer: '' }], 0), maybeNotYours([], 0)], [false, false, false, false]);
+});
+
 test('thinking joins up as it streams, keeps its time, and is never the answer nor sent back', () => {
   const t: AskTurn = { ...turn('How many events?', ''), events: [] };
   addEvent(t, { t: 'thinking', text: '', seconds: 0.5 }); // its start, before any words
@@ -155,22 +199,17 @@ test('thinking joins up as it streams, keeps its time, and is never the answer n
   assert.deepEqual(t.events.map((e) => e.t), ['thinking', 'tool', 'tool_result', 'tool', 'tool_result', 'thinking', 'text']);
   assert.deepEqual(t.events[0], { t: 'thinking', text: 'Counting the events.', seconds: 2.5 });
   assert.equal(answerOf(t.events), 'Two events.');
-  assert.deepEqual(thoughtsOf(t.events), { seconds: 3.5, parts: [
-    { kind: 'thought', text: 'Counting the events.' }, { kind: 'looked', n: 2 }, { kind: 'thought', text: 'Two of them.' }] });
   t.answer = 'Two events.';
   assert.doesNotMatch(followupPrompt('And next week?', [t]), /Counting|Two of them/);
 
-  // Codex's come whole, and stay apart; with nothing looked up between them, they read as one.
+  // Codex's come whole, and stay apart.
   const c: Pick<AskTurn, 'provider' | 'events'> = { provider: 'codex', events: [] };
   addEvent(c, { t: 'thinking', text: '**Planning**\n\nLooking at texts.' });
   addEvent(c, { t: 'thinking', text: '**Counting**' });
   assert.equal(c.events.length, 2);
-  assert.deepEqual(thoughtsOf(c.events).parts, [{ kind: 'thought', text: '**Planning**\n\nLooking at texts.\n\n**Counting**' }]);
-  // Left out (Claude's thinking, unless asked for): nothing to show.
-  assert.deepEqual(thoughtsOf([{ t: 'thinking', text: '' }, { t: 'tool', id: '1', name: 'sql', input: {} }, { t: 'thinking', text: '\n\n' }]).parts, []);
 });
 
-test('names and one-line descriptions', () => {
+test('models\' names, and a conversation\'s title', () => {
   assert.equal(modelLabel('claude-sonnet-5-5'), 'Sonnet 5.5');
   assert.equal(modelLabel('claude-opus-5'), 'Opus 5');
   assert.equal(modelLabel('claude-haiku-4-5-20251001'), 'Haiku 4.5');
@@ -182,12 +221,6 @@ test('names and one-line descriptions', () => {
   assert.equal(modelLabel('gpt-6.2-sol'), 'GPT-6.2 Sol');
   assert.equal(modelLabel('gpt-oss:20b'), 'gpt-oss:20b', 'a local one: as its server calls it');
   assert.equal(modelLabel('default'), 'Default model');
-  assert.equal(describeTool('sql', { query: 'select\n  count(*)\nfrom records' }), 'select count(*) from records');
-  assert.equal(describeTool('search', { query: 'dinner', source: 'imessage', limit: 5 }), '"dinner" · source imessage');
-  assert.equal(describeTool('search', { source: 'imessage' }), 'by time · source imessage', 'no words: not ""');
-  assert.equal(describeTool('python', { code: '# count\nimport json\nprint(1)' }), 'import json');
-  assert.equal(describeTool('view_image', { rowid: 12, file: 1 }), 'record #12, file 1');
-  assert.equal(describeTool('shell', { command: 'ls' }), 'ls');
   assert.equal(titleOf('  short  question '), 'short question');
   assert.ok(titleOf('word '.repeat(30)).length <= 60);
 });

@@ -149,7 +149,7 @@ class HobbyExportTests(unittest.TestCase):
     def test_imdb(self):
         recs = self.read('imdb')
         im = recs['imdb']
-        rated = self.by(im, 'Titles you rated')
+        rated = sorted(self.by(im, 'Titles you rated'), key=lambda r: r['ts'])
         self.assertEqual([(r['title'], r['ts'], r['meta']['fields']['Your Rating']) for r in rated], [
             ('Amélie of the Docks', '2019-08-09T00:00:00', '7'),  # 2018-2023: Windows-1252, no Original Title, CRLF
             ('The Long Quiet', '2024-06-10T00:00:00', '9'),
@@ -231,7 +231,7 @@ class HobbyExportTests(unittest.TestCase):
         [reading] = self.by(mal, 'Manga you read or are reading')  # unpacked by the browser: .xml
         self.assertEqual((reading['title'], reading['kind'], reading['ts']), ('The Long Quiet', 'read', '2024-05-01T00:00:00'))
         self.assertEqual([r['kind'] for r in self.by(mal, 'Manga you plan to read')], ['saved'])
-        totals = self.by(mal, "Your list's totals")
+        totals = sorted(self.by(mal, "Your list's totals"), key=lambda r: 'anime' not in r['text'])
         self.assertEqual(len(totals), 2)
         self.assertIn('user_total_anime: 3', totals[0]['text'])
         self.assertNotIn('myanimelist_other', recs)
@@ -262,9 +262,22 @@ class HobbyExportTests(unittest.TestCase):
             self.assertLess(time.monotonic() - t, 5, name)
             self.assertEqual({e.path for _, e, _ in recs}, {'chase/good.qbo'}, name)
         deep = {'file': '*', 'path': '', 'kind': 'record'}
-        for path, bad in (('a.xml', '<r>' + '<a>' * 100_000 + '</a>' * 100_000 + '</r>'), ('a.json', '[' * 100_000 + ']' * 100_000),
-                          ('a.csv', 'a,b\n"' + 'x' * 200_000 + '",1\n')):
+        for path, bad in (('a.xml', '<r>' + '<a>' * 100_000 + '</a>' * 100_000 + '</r>'), ('a.json', '[' * 100_000 + ']' * 100_000)):
             self.assertEqual(list(mx.records(mx.validate({'items': [deep]}), [Entry(path, bad)])), [], path)
+        long = [Entry('a.csv', 'name,note\nJo,"' + 'x' * 200_000 + '"\n')]  # a long note is a cell like any other
+        self.assertEqual([len(r['meta']['fields']['note']) for _, _, r in mx.records(mx.validate({'items': [deep]}), long)], [200_000])
+
+    def test_json_nesting_limit_keeps_the_next_file_and_brackets_in_text(self):
+        at_limit = '{"child":' * (mx.MAX_JSON_DEPTH - 1) + '{"title":"At the limit"}' + '}' * (mx.MAX_JSON_DEPTH - 1)
+        self.assertIsInstance(mx.parse(Entry('limit.json', at_limit)), dict)
+        with self.assertRaisesRegex(ValueError, 'nested too deeply'):
+            mx.parse(Entry('too-deep.json', '{"child":' + at_limit + '}'))
+        m = mx.validate({'items': [{'file': '*', 'path': '', 'kind': 'record', 'text': ['text']}]})
+        for path, deep in [('deep.json', '[' * (mx.MAX_JSON_DEPTH + 1) + ']' * (mx.MAX_JSON_DEPTH + 1)),
+                           ('deep.js', 'window.items = ' + '[' * (mx.MAX_JSON_DEPTH + 1) + ']' * (mx.MAX_JSON_DEPTH + 1))]:
+            text = 'Brackets are text: ' + '[{"quoted": "\\"}]' * 200
+            rows = list(mx.records(m, [Entry(path, deep), Entry('good.json', json.dumps([{'text': text}]))]))
+            self.assertEqual([(e.path, r['text']) for _, e, r in rows], [('good.json', text)])
 
     def test_trakt(self):
         recs = self.read('trakt', 'trakt-export.zip')
@@ -291,12 +304,12 @@ class HobbyExportTests(unittest.TestCase):
 
     def test_paypal(self):
         recs = self.read('paypal')
-        pp = recs['paypal']
+        pp = sorted(recs['paypal'], key=lambda r: (r['ts'], r['id'].rsplit('#', 1)[1]))
         self.assertEqual([(r['title'], r['ts'], r['id'].rsplit('#', 1)[1]) for r in pp], [
-            ('Example Shop', '2025-03-14T00:00:00', '1AB23456CD789012E'),  # Download.CSV: a BOM, every field quoted, CRLF
-            ('Lighthouse poster', '2025-03-14T00:00:00', '9ZY87654XW321098V'),  # the bank deposit paying for it: no name
-            ('Sam Ortiz', '2025-04-02T00:00:00', '3CD45678EF901234G'),
-            ('Pat Example', '2025-07-02T00:00:00', '5XY12345AB678901C')])  # 2025's personal layout: Amount, Fees, Total
+            ('Example Shop', '2025-03-14T16:05:11Z', '1AB23456CD789012E'),  # Download.CSV: a BOM, every field quoted, CRLF
+            ('Lighthouse poster', '2025-03-14T16:05:11Z', '9ZY87654XW321098V'),  # the bank deposit paying for it: no name
+            ('Sam Ortiz', '2025-04-03T01:20:44Z', '3CD45678EF901234G'),
+            ('Pat Example', '2025-07-03T01:20:44Z', '5XY12345AB678901C')])  # 2025's personal layout: Amount, Fees, Total
         self.assertEqual(pp[2]['text'], 'Sam Ortiz\nGeneral Payment\nThanks for dinner\n10.00\nUSD\nCompleted')
         self.assertEqual((pp[2]['meta']['fields']['Time'], pp[2]['meta']['fields']['Fee']), ('18:20:44', '-0.59'))
         self.assertIn('-40.00', pp[3]['text'])
@@ -305,7 +318,7 @@ class HobbyExportTests(unittest.TestCase):
 
     def test_venmo(self):
         recs = self.read('venmo')
-        vm = recs['venmo']
+        vm = sorted(recs['venmo'], key=lambda r: r['ts'])
         self.assertEqual([(r['meta']['fields'].get('Datetime'), r['title']) for r in vm], [
             ('2017-06-01T20:00:00', 'Pizza'),  # 2017: quoted, " ID", no lines before the header
             ('2025-03-08T19:42:10', 'Tacos 🌮\nand churros'),  # a note over two lines
@@ -319,9 +332,9 @@ class HobbyExportTests(unittest.TestCase):
         recs = self.read('square-cash')
         ca = recs['square_cash']
         self.assertEqual(sorted((r['title'], r['ts'], r['meta']['fields']['Transaction ID']) for r in ca), [
-            ('Jordan Example', '2026-02-03T00:00:00', '#D-AB12CD3EF'),  # 2025 on: Date first, quoted
-            ('Sam Ortiz', '2024-11-03T00:00:00', 'abc123'),  # before: Transaction ID first
-            ('Withdrawal', '2026-02-04T00:00:00', '#D-XY98ZW7VU')])
+            ('Jordan Example', '2026-02-03T19:05:09Z', '#D-AB12CD3EF'),  # 2025 on: Date first, quoted
+            ('Sam Ortiz', '2024-11-03T19:05:09Z', 'abc123'),  # before: Transaction ID first
+            ('Withdrawal', '2026-02-04T14:00:00Z', '#D-XY98ZW7VU')])
         self.assertEqual(next(r for r in ca if r['title'] == 'Sam Ortiz')['text'], 'Lunch\nSent P2P\nSam Ortiz\n-$12.00')
         self.assertNotIn('square_cash_other', recs)
 
@@ -367,6 +380,97 @@ class HobbyExportTests(unittest.TestCase):
         other = recs['telegram_other']
         self.assertFalse(any('Hi there' in r['text'] for r in other), "a chat's messages aren't kept twice")
         self.assertTrue(any('frequent_contacts' in r['title'] for r in other))
+
+    def put(self, service, name, files):
+        """An export of a service, zipped, beside any others of it, with the shipped mapping."""
+        (self.imports / service).mkdir(exist_ok=True)
+        with zipfile.ZipFile(self.imports / service / name, 'w') as z:
+            for path, data in files.items():
+                z.writestr(path, data if isinstance(data, str) else json.dumps(data))
+        shutil.copy(SHIPPED / f'{service}.json', self.maps / f'{service}.json')
+
+    def test_telegram_chats_from_more_than_one_export(self):
+        # Two chats exported on their own have the same message numbers; everything exported again has what it had before.
+        said = lambda n, who, text: {'id': n, 'type': 'message', 'date_unixtime': str(1736100000 + n), 'from': who, 'text': text}  # noqa: E731
+        alone = lambda n, name, *msgs: {'result.json': {'id': n, 'name': name, 'type': 'personal_chat', 'messages': list(msgs)}}  # noqa: E731
+        self.put('telegram', 'ChatExport_2025-01-05.zip', alone(2, 'Jordan', said(1, 'Jordan', 'Leeks?'), said(2, 'Riley Park', 'Yes')))
+        self.put('telegram', 'ChatExport_2025-01-06.zip', alone(3, 'Sam', said(1, 'Sam', 'Kites?')))
+        self.put('telegram', 'ChatExport_2025-02-05.zip', alone(2, 'Jordan', said(1, 'Jordan', 'Leeks?'), said(2, 'Riley Park', 'Yes'), said(3, 'Jordan', 'Good')))
+        self.write_loose('telegram/result (2).json', alone(4, 'Dee', said(1, 'Dee', 'Loose'))['result.json'])
+        tg = self.run_parsers([mx.mapped_exports, imports.other_data])['telegram']
+        self.assertEqual(sorted((r['thread_name'], r['text']) for r in tg),
+                         [('Dee', 'Loose'), ('Jordan', 'Good'), ('Jordan', 'Leeks?'), ('Jordan', 'Yes'), ('Sam', 'Kites?')])
+
+    def test_telegram_one_chat_and_everything(self):
+        said = lambda n, text: {'id': n, 'type': 'message', 'date_unixtime': str(1736100000 + n), 'from': 'Jordan', 'text': text}  # noqa: E731
+        chat = {'id': 2, 'name': 'Jordan', 'type': 'personal_chat', 'messages': [said(1, 'Leeks?'), said(2, 'Good')]}
+        self.put('telegram', 'ChatExport_2025-01-05.zip', {'result.json': chat})
+        self.put('telegram', 'DataExport_2025-02-05.zip', {'result.json': {'chats': {'list': [chat]}}})
+        tg = self.run_parsers([mx.mapped_exports, imports.other_data])['telegram']
+        self.assertEqual(sorted(r['text'] for r in tg), ['Good', 'Leeks?'], 'each once')
+
+    def test_a_later_library_moves_a_book(self):
+        head = 'Book Id,Title,Author,My Rating,Exclusive Shelf,My Review,Private Notes,Date Read,Date Added'
+        for day, name, shelf in (('01-05', 'goodreads_library_export.csv', 'to-read,,,,2024/01/02'), ('03-05', 'goodreads_library_export (1).csv', 'read,Loved it,,2024/02/20,2024/01/02')):
+            self.put('goodreads', f'books-2024-{day}.zip', {name: f'{head}\n7,Old Rivers,Ada Marlow,0,{shelf}\n{8 + (day == "03-05")},Night Ferry,Sam Ortiz,0,to-read,,,,2024/01/01\n'})
+        gr = self.run_parsers([mx.mapped_exports, imports.other_data])['goodreads']
+        self.assertEqual(sorted((r['title'], r['kind'], r['ts'][:10]) for r in gr), [('Night Ferry', 'saved', '2024-01-01'), ('Night Ferry', 'saved', '2024-01-01'),
+                                                                                    ('Old Rivers', 'read', '2024-02-20')], 'as it is now; one only the old one has is kept')
+
+    def test_statements_that_overlap(self):
+        head = 'Transaction Date,Post Date,Description,Category,Type,Amount,Memo'
+        buy = lambda day, what: f'{day},{day},{what},Food & Drink,Sale,-4.50,'  # noqa: E731
+        coffee = buy('03/05/2024', 'CAFE SAMPLE')
+        self.put('chase', 'a.zip', {'Chase1234_Activity_20240101_20240331.csv': '\n'.join([head, buy('01/09/2024', 'BOOKSHOP'), coffee, coffee]) + '\n',
+                                    'Chase5678_Activity_20240101_20240331.csv': '\n'.join([head, coffee]) + '\n'})
+        self.put('chase', 'b.zip', {'Chase1234_Activity_20240301_20240430.csv': '\n'.join([head, buy('04/02/2024', 'PHARMACY'), coffee, coffee]) + '\n'})
+        ch = self.run_parsers([mx.mapped_exports, imports.other_data])['chase']
+        self.assertEqual(sorted((r['title'], r['thread'][:9]) for r in ch), [('BOOKSHOP', 'Chase1234'), ('CAFE SAMPLE', 'Chase1234'), ('CAFE SAMPLE', 'Chase1234'),
+                                                                             ('CAFE SAMPLE', 'Chase5678'), ('PHARMACY', 'Chase1234')])
+
+    def write_loose(self, path, data):
+        p = self.imports / path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(data))
+
+    def test_tiktok_messages_and_an_older_download(self):
+        line = lambda who, text, at='2024-01-15 00:00:00': {'Date': at, 'From': who, 'Content': text}  # noqa: E731
+        for file, where in (('one.zip', ('Direct Messages', 'Chat History')), ('two.zip', ('Direct Message', 'Direct Messages'))):
+            self.put('tiktok', file, {'user_data_tiktok.json' if file == 'one.zip' else 'user_data.json': {
+                where[0]: {where[1]: {'ChatHistory': {f'Chat History with jin{file[0]}:': [line('riley_p', 'Kites'), line('jin', 'Blue')]}}},
+                'Activity': {'Video Browsing History': {'VideoList': [{'Date': '2024-01-15 00:00:00', 'Link': f'https://www.tiktokv.com/share/video/{file}/'}]},
+                             'Search History': {'SearchList': [{'Date': '2024-01-15 00:00:00', 'SearchTerm': f'kites {file}'}]}},
+                'Hashtag': {'HashtagList': [{'HashtagName': file}]}}})
+        with patch.dict(mx.MAPPED, clear=True):
+            recs = self.run_parsers([mx.mapped_exports, imports.other_data])
+        self.assertEqual(sorted(r['text'] for r in recs['tiktok_other']), [
+            'Hashtag / HashtagList: HashtagName: one.zip', 'Hashtag / HashtagList: HashtagName: two.zip'], 'the chats are kept once')
+        tk = recs['tiktok']
+        self.assertEqual(sorted((r['text'], r['author'], r['ts'], r['thread']) for r in tk if r['kind'] == 'message'), [
+            (text, who, '2024-01-15T00:00:00Z', f'Chat History with jin{x}:') for text, who in (('Blue', 'jin'), ('Kites', 'riley_p')) for x in 'ot'])
+        self.assertEqual(sorted((r['kind'], r['text']) for r in tk if r['kind'] != 'message'), [
+            ('search', 'kites one.zip'), ('search', 'kites two.zip'), ('watch', 'https://www.tiktokv.com/share/video/one.zip/'),
+            ('watch', 'https://www.tiktokv.com/share/video/two.zip/')])
+
+    def test_mastodon(self):
+        me, them = 'https://tide.example/users/riley', 'https://pier.example/@jordan/4'
+        post = lambda n, text, **extra: {'id': f'{me}/statuses/{n}/activity', 'type': 'Create', 'published': f'2024-01-0{n}T10:00:00Z',  # noqa: E731
+                                         'object': {'id': f'{me}/statuses/{n}', 'url': f'https://tide.example/@riley/{n}', 'type': 'Note', 'content': text, **extra}}
+        boost = {'id': f'{me}/statuses/3/activity', 'type': 'Announce', 'published': '2024-01-03T10:00:00Z', 'object': them}
+        archive = lambda *items: {'actor.json': {'id': me, 'type': 'Person', 'preferredUsername': 'riley'},  # noqa: E731
+                                  'outbox.json': {'type': 'OrderedCollection', 'totalItems': len(items), 'orderedItems': list(items)},
+                                  'likes.json': {'type': 'OrderedCollection', 'orderedItems': [them]},
+                                  'bookmarks.json': {'type': 'OrderedCollection', 'orderedItems': [them]}}
+        first = (post(1, '<p>Kites &amp; clouds</p>'), post(2, '<p>The ending</p>', summary='spoilers'), boost)
+        self.put('mastodon', 'archive-20240110.zip', archive(*first))
+        self.put('mastodon', 'archive-20240210.zip', archive(*first, post(4, '<p>One more</p>')))
+        md = self.run_parsers([mx.mapped_exports])['mastodon']
+        self.assertEqual(sorted((r['kind'], r.get('ts'), r['text'], r['url']) for r in md if r['kind'] == 'post'), [
+            ('post', '2024-01-01T10:00:00Z', 'Kites & clouds', 'https://tide.example/@riley/1'),
+            ('post', '2024-01-02T10:00:00Z', 'spoilers\nThe ending', 'https://tide.example/@riley/2'),
+            ('post', '2024-01-03T10:00:00Z', them, them), ('post', '2024-01-04T10:00:00Z', 'One more', 'https://tide.example/@riley/4')])
+        self.assertEqual(sorted((r['kind'], r['url']) for r in md if r['kind'] != 'post'), [('like', them), ('saved', them)])
+        self.assertTrue(all(r['is_me'] for r in md))
 
     def test_amazon(self):
         recs = self.read('amazon-audible', 'Your Orders.zip')
@@ -501,7 +605,7 @@ class HobbyExportTests(unittest.TestCase):
             ('Buy stamps @errands', None, 'Home [6Xmpl1Fq]'),  # a due date in words ("Jan 5") isn't a time
             ('Fix fence', '2024-03-31T00:00:00', 'Home [6Xmpl1Fq]')])  # a deadline is
         [note] = self.by(td, 'Comments on your tasks')
-        self.assertEqual((note['text'], note['author']), ('Post office closes at 5,\nnot 6', 'Riley Park (1000001)'))
+        self.assertEqual((note['text'], note['author']), ('Post office closes at 5,\nnot 6', 'Riley Park'))
         self.assertEqual([r['title'] for r in self.by(td, 'Sections of your projects')], ['Errands'])
 
     def test_lyft(self):
@@ -571,8 +675,8 @@ class HobbyExportTests(unittest.TestCase):
             ('2026-04-05T12:00:00Z', 'SAMPLE ATM FEE', bank, '1234')])  # no FITID
         cafe = next(r for r in chase if r['title'] == 'CAFÉ SAMPLE')
         self.assertEqual(cafe['text'], 'CAFÉ SAMPLE\nRiley’s lunch & tip\nDEBIT\n-9.80')
-        self.assertEqual((cafe['id'], cafe['meta']['file']), ('BANKMSGSRSV1#1234#202603120', 'chase/Chase1234_Activity_20260331.QFX'),
-                         'its id is its FITID in its account, not its file: the first download it was in keeps it')
+        self.assertEqual((cafe['id'], cafe['meta']['file']), ('BANKMSGSRSV1#1234#202603120', 'chase/Chase1234_Activity_20260415.QFX'),
+                         'its id is its FITID in its account, not its file: it\'s as the newest download has it')
         self.assertTrue(cafe['is_me'])
         by_title = {r['title']: r['id'] for r in chase}
         self.assertEqual((by_title['SAMPLE PARKING'], by_title['SAMPLE TOLL']), ('BANKMSGSRSV1#1234#202604030', 'BANKMSGSRSV1#1234#202604030#2'))
@@ -673,6 +777,10 @@ class HobbyExportTests(unittest.TestCase):
             ('2021-03-09T16:05:10', 'weather tomorrow', None)])
 
     def test_fitbit(self):
+        old = os.environ.get('TZ')  # a weight's time has no zone: this Mac's, here California's
+        os.environ['TZ'] = 'America/Los_Angeles'
+        time.tzset()
+        self.addCleanup(lambda: (os.environ.__setitem__('TZ', old) if old else os.environ.pop('TZ', None), time.tzset()))
         recs = self.read('fitbit', 'MyFitbitData.zip', 'MyFitbitData')
         fb = recs['fitbit']
         walks = self.by(fb, 'Your workouts and walks')
@@ -682,8 +790,8 @@ class HobbyExportTests(unittest.TestCase):
         [sleep] = self.by(fb, 'How you slept')
         self.assertIn('minutesAsleep: 412', sleep['text'])
         self.assertEqual(len(self.by(fb, 'Your sleep scores')), 1)
-        [weight] = self.by(fb, 'Your weight')
-        self.assertEqual((weight['ts'], weight['meta']['fields']['weight']), ('2024-03-01T00:00:00', 155.2))
+        self.assertEqual([(r['ts'], r['meta']['fields']['weight']) for r in self.by(fb, 'Your weight')],
+                         [('2024-03-01T00:00:00', 155.2), ('2024-03-03T15:14:08Z', 154.6)], 'typed in for a day (23:59:59), and off the scale at 7:14')
         [rhr] = self.by(fb, 'Your resting heart rate')
         self.assertEqual((rhr['ts'], rhr['text']), ('2024-03-01T00:00:00', '54.01'), 'not the empty day padded on after it')
         self.assertTrue(any(r['title'] == 'Profile' for r in recs['fitbit_other']), 'the rest is still kept')

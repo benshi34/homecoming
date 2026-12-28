@@ -2,19 +2,22 @@
 // texts the you on the slider, the two of them written by AI (desktop/py/selves.py). Their texts are on the right and yours
 // on the left.
 
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { agentNeed, aiName, modelLabel, modelNow, needText, PROVIDER, RETENTION, retentionOk, yourAgent, yourSettings, type AskProvider } from '../shared/ask.ts';
 import { count } from '../shared/format.ts';
+import { firstRead } from '../shared/home.ts';
+import { untilYours } from '../shared/training.ts';
 import type { Snapshot } from '../shared/types.ts';
 import { bubbles, cap, conversationId, DEFAULT_EXCHANGES, IDEAS_SHOWN, ideasPage, MODES, NOW, said, selfGap, selfPerson, selfSaid, selvesNote, initials, PREPARING, validExchangeCount, VERB_MS, verbs, versionLabel, versionNote, versionShort, type YConversation, type YFaceless, type YIdea, type YInput, type YMessage, type YPerson, type YPortrait, type YPortraits, type YStage, type YTurn, WAITS } from '../shared/yourself.ts';
 import { api } from './api.ts';
 import { markTried } from './tried.ts';
-import { AgentNeedNote, ConfirmSheet, PrivacyLine, RetentionSheet, SignInButton } from './ask.tsx';
+import { AgentNeedNote, ConfirmSheet, DOUBLE_CLICK_MS, PrivacyLine, RetentionSheet, SignInButton } from './ask.tsx';
 import { Glyph } from './icons.tsx';
 import { introSeen, IntroPage, markIntroSeen, YOURSELF_INTRO, YourselfDemo } from './intro.tsx';
-import { Segmented } from './explore.tsx';
+import { Segmented, useLibraryAt } from './explore.tsx';
 import { vt } from './parts.tsx';
 import { AiMark, animate, Banner, Button, Spinner } from './ui.tsx';
+import { Verbs } from './verbs.tsx';
 import { Portrait, YouSlider } from './yourself_slider.tsx';
 
 type Action = YInput | 'retry';
@@ -32,17 +35,25 @@ const otherYou = (versions: string[], v: string): YPerson | null => {
 let lastVersion = NOW; // kept while the window is open, so coming back to the page is coming back to the chat
 let lastPerson: YPerson | null = null;
 let lastAutomatic = false;
+let lastPlan: Plan | null = null; // what's set up on the start page, and whether it's what was open
+let lastOnStart = true;
+let lastCount = String(DEFAULT_EXCHANGES);
 // The page on its start page with this you picked (Home's card: Text 2019 You).
 export function yourselfAt(version: string) {
   lastVersion = version;
   lastPerson = null;
+  lastPlan = null;
 }
+const typed = new Map<string, { text: string; topic: string }>(); // typed and not sent, by chat, while the window is open
+const typedIn = (id: string) => typed.get(id) ?? { text: '', topic: '' };
 let lastPortraits: YPortraits = {}; // the photos of you for each you, and their pictures as they've come: there at once on coming back
 let lastThumbs: Record<number, string> = {};
 // A picture of each person there is one of (their card's photo, or the one they shared in Messages), by their id; and
 // who has been asked about, once each while the window is open.
 let lastFaces: Record<string, string> = {};
 const facesAsked = new Set<string>();
+let portraitsPicked = 0; // how many times you've said here which photos are you: Home's pictures of you are looked for again
+export const pickedPortraits = () => portraitsPicked;
 let portraitsKnown = false; // the photos for each you have been found (before that, every picture is still coming)
 let lastFaceless: YFaceless | null = null; // with no photo of you for any you: why, there at once on coming back
 // What the page showed, kept while the window is open: coming back to it shows the same at once and only looks again
@@ -62,7 +73,7 @@ const time = (iso: string) => new Date(iso).toLocaleTimeString('en-US', { hour: 
 
 // onPhotos: Homecoming's Photos page; onSetup: General (where your name is).
 // onAi: to AI Settings, where your model (what writes the replies) is.
-export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap: Snapshot; toolbar: ReactNode; onPhotos?: () => void; onSetup?: () => void; onAi?: () => void }) {
+export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi, onAdd }: { snap: Snapshot; toolbar: ReactNode; onPhotos?: () => void; onSetup?: () => void; onAi?: () => void; onAdd?: () => void }) {
   const [versions, setVersions] = useState<string[]>(lastVersions ?? [NOW]);
   const [version, setVersion] = useState(lastVersion);
   const [people, setPeople] = useState<YPerson[] | null>(lastPeople.get(lastVersion) ?? null);
@@ -70,26 +81,30 @@ export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap:
   const [all, setAll] = useState(false);
   const [person, setPerson] = useState<YPerson | null>(lastPerson);
   // The start page: shown with no one picked, and again with Change… (what's open stays open behind it).
-  const [onStart, setOnStart] = useState(!lastPerson);
+  const [onStart, setOnStart] = useState(!lastPerson || lastOnStart);
+  lastOnStart = onStart;
   // Before it, the first time: what the page is for, with a demo (intro.tsx). The back button brings it again, over
   // whatever is open.
   const [intro, setIntro] = useState(() => !introSeen(snap, 'yourself'));
   // To start with, querying a past you: you type, as another you, and the you on the slider replies. On your own trained
   // model it's someone you text, for you to pick: a chat between two yous isn't its to write.
   const atFirst = (vs: string[], v: string) => (snap.mine ? null : otherYou(vs, v));
-  const [plan, setPlan] = useState<Plan>({ mode: 'text', who: atFirst(lastVersions ?? [NOW], lastVersion), version: lastVersion });
-  const back = lastPerson ? lastChats.get(conversationId(lastPerson.id, lastVersion)) : undefined; // the chat that was open
+  const [plan, setPlan] = useState<Plan>(lastPlan ?? { mode: 'text', who: atFirst(lastVersions ?? [NOW], lastVersion), version: lastVersion });
+  lastPlan = plan;
+  const lastId = lastPerson ? conversationId(lastPerson.id, lastVersion) : null; // the chat that was open
+  const back = lastId ? lastChats.get(lastId) : undefined;
   const [messages, setMessages] = useState<YMessage[] | null>(back?.messages ?? null);
   const [conv, setConv] = useState<YConversation | null>(back?.conv ?? null);
   const [running, setRunning] = useState(false);
   const [stage, setStage] = useState<YStage>('writing');
-  const [draft, setDraft] = useState('');
+  const [draft, showDraft] = useState(lastId ? typedIn(lastId).text : '');
   // Whether AI writes their side: picked on the start page or beside the box, and kept through another year, someone else,
   // and leaving the page.
   const [automatic, setAutomatic] = useState(lastAutomatic);
   lastAutomatic = automatic;
-  const [topic, setTopic] = useState('');
-  const [countInput, setCountInput] = useState(String(DEFAULT_EXCHANGES));
+  const [topic, showTopic] = useState(lastId ? typedIn(lastId).topic : '');
+  const [countInput, setCountInput] = useState(lastCount);
+  lastCount = countInput;
   const exchanges = Number(countInput);
   const countValid = validExchangeCount(exchanges);
   const [submitting, setSubmitting] = useState(false);
@@ -104,7 +119,8 @@ export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap:
   const [coming, setComing] = useState<ReadonlySet<number>>(new Set()); // pictures asked for and not here yet
   const [found, setFound] = useState(portraitsKnown);
   const [faceless, setFaceless] = useState<YFaceless | null>(lastFaceless);
-  const [mine, setMine] = useState<string | null>(null); // the name you just said is you in Photos: to take back
+  const [justSaid, setJustSaid] = useState(false); // said in a chat, it's said there too
+  const [mine, setMine] = useState<string | null>(null); // the name you said is you in Photos: to take back
   const [ideas, setIdeas] = useState<YIdea[] | null>(lastPerson ? lastIdeas.get(conversationId(lastPerson.id, lastVersion)) ?? null : null);
   const [ideasPageNo, setIdeasPageNo] = useState(0);
   const [ideasOpen, setIdeasOpen] = useState<boolean | null>(null); // null: shown while the chat and the box are empty
@@ -122,11 +138,15 @@ export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap:
   const chosen = startShown ? plan.who : person;
   const own = chosen?.self === undefined ? snap.mine ?? null : null;
   const ai = s.provider;
+  // Between two yous the AI writes whether yours is trained or not.
+  const twoYous = chosen?.self !== undefined && (!!snap.mine || snap.training.own);
+  const until = snap.mine || twoYous ? null : untilYours(snap.training);
   const aiNeed = agentNeed(yourAgent(snap.ask));
   const need = !own || (startShown ? plan.mode === 'simulate' : automatic) ? aiNeed : null;
   const keyless = !!own && !own.key;
   const blocked = need ? needText(need) : keyless ? 'Your own model needs your Tinker key' : null;
 
+  const grown = useLibraryAt(!!people && !people.length); // the library's changes, while there's no one to text
   // Which you there is, and the lookup file made ready while you pick someone (the first reply would wait for it).
   useEffect(() => {
     void api.yourself({ op: 'versions' }).then((v) => {
@@ -138,6 +158,7 @@ export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap:
         const at = v.includes(was.version) ? was.version : NOW;
         return { ...was, version: at, who: was.who && !(was.who.self && (was.who.self === at || !v.includes(was.who.self))) ? was.who : atFirst(v, at) };
       });
+      void api.yourself({ op: 'photos-name' }).then((n) => !failed(n) && setMine(n));
       // A picture of each you: the photos first, then the first couple's pictures (the second in case the first has none).
       void api.yourself({ op: 'portraits', versions: v }).then((found) => {
         portraitsKnown = true;
@@ -157,9 +178,9 @@ export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap:
         if (failed(r)) setError(r.error);
       });
     });
-  }, []);
+  }, [grown]);
 
-  // Who there was to text, for this you.
+  // Who there was to text, for this you. With no one yet (this Mac still being read, say), looked for again as the library grows.
   useEffect(() => {
     let stale = false;
     setPeople(lastPeople.get(listVersion) ?? null);
@@ -175,7 +196,7 @@ export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap:
     return () => {
       stale = true;
     };
-  }, [listVersion]);
+  }, [listVersion, grown]);
 
   // The chat with them, for this you: the real thread as it stood, and what's been typed since.
   useEffect(() => {
@@ -186,6 +207,9 @@ export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap:
     setRunning(false);
     setError(null);
     if (!person) return;
+    const mine = typedIn(conversationId(person.id, version));
+    showDraft(mine.text);
+    showTopic(mine.topic);
     void api.yourself({ op: 'open', person, version }).then((o) => {
       if (stale) return;
       if (failed(o)) return setError(o.error);
@@ -195,7 +219,8 @@ export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap:
       const partner = o.conversation?.turns.at(-1)?.partner;
       if (o.running && partner) {
         setAutomatic(true);
-        setTopic(partner.topic);
+        showTopic(partner.topic);
+        if (o.exchanges) setCountInput(String(o.exchanges));
       }
       if (o.stage) setStage(o.stage);
     });
@@ -250,11 +275,28 @@ export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap:
     setConv(null);
     setRunning(false);
     setSubmitting(false);
-    setDraft('');
-    setTopic('');
+    showDraft('');
+    showTopic('');
+  };
+  // What's typed and not sent yet: each chat's own, there again on coming back to it.
+  const setDraft = (text: string) => {
+    if (id) typed.set(id, { ...typedIn(id), text });
+    showDraft(text);
+  };
+  const setTopic = (t: string) => {
+    if (id) typed.set(id, { ...typedIn(id), topic: t });
+    showTopic(t);
   };
   const pick = (v: string) => {
     if (v !== version) {
+      // What's typed goes along to another you of the same chat, to ask each the same thing (unless something's typed there).
+      if (person && id && person.self !== v) {
+        const to = conversationId(person.id, v), from = typedIn(id), there = typedIn(to);
+        if (from.text.trim() || from.topic.trim()) {
+          typed.set(to, { text: there.text.trim() ? there.text : from.text, topic: there.topic.trim() ? there.topic : from.topic });
+          typed.set(id, { text: there.text.trim() ? from.text : '', topic: there.topic.trim() ? from.topic : '' }); // what didn't go along stays here
+        }
+      }
       leave();
       // The you on the slider can't text itself: with that you open, the start page, another you picked instead.
       if (person?.self === v) {
@@ -286,7 +328,9 @@ export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap:
     void api.yourself({ op: 'in-photos', name, versions }).then((found) => {
       setNaming(false);
       if (failed(found)) return setError(found.error);
+      portraitsPicked++;
       setMine(name);
+      setJustSaid(!!name);
       showPortraits(found);
     });
   };
@@ -321,6 +365,7 @@ export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap:
   const pictureComing = (v: string) => !picture(v) && (!found || (portraits[v] ?? []).slice(0, 2).some((x) => coming.has(x.rowid)));
   // Another photo for this you: shown from now on, and remembered.
   const choosePhoto = (v: string, photo: YPortrait) => {
+    portraitsPicked++;
     lastPortraits = { ...lastPortraits, [v]: [photo, ...(lastPortraits[v] ?? []).filter((x) => x.id !== photo.id)] };
     setPortraits(lastPortraits);
     void api.yourself({ op: 'pick-portrait', version: v, photo: photo.id });
@@ -388,7 +433,9 @@ export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap:
     setIdeasOpen(null); // something's been sent: the ideas step back (the bulb brings them again)
     setPicked(null);
   };
+  const sentAt = useRef(-DOUBLE_CLICK_MS);
   const start = () => {
+    sentAt.current = performance.now();
     if (!automatic) void send({ text: draft });
     else if (countValid) void send({ topic: topic.trim(), exchanges });
   };
@@ -415,14 +462,16 @@ export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap:
     return versions.filter((v) => v !== listVersion).map(selfPerson).filter((p) => !q || p.name.toLowerCase().includes(q) || 'yourself another you'.includes(q));
   }, [versions, listVersion, query]);
   const last = conv?.turns.at(-1);
-  const stopButton = <button className="send stop" onClick={() => id && void api.yourself({ op: 'stop', id })} title="Stop" aria-label="Stop" data-testid="yourself-stop"><span className="stop-square" /></button>;
+  // Stop comes up where Send was, so the second click of a double click isn't it.
+  const stopButton = <button className="send stop" onClick={() => id && performance.now() - sentAt.current > DOUBLE_CLICK_MS && void api.yourself({ op: 'stop', id })} title="Stop" aria-label="Stop" data-testid="yourself-stop"><span className="stop-square" /></button>;
   // The field the ideas fill: the text when you type as them, the topic when AI writes their side.
   const field = automatic ? topic : draft;
+  const replaced = useRef(''); // what you had typed when an idea took its place: there again when the idea is taken back out
   const ideasShown = !!person && !!ideas?.length && messages !== null && !running && (ideasOpen ?? (!conv?.turns.length && (!field.trim() || field === picked)));
 
   // With no photo of you: why, and how to get one; or the name you said is you in Photos, to take back.
   const faceNote = faceless?.why ? <Faceless f={faceless} busy={naming} onPhotos={onPhotos} onSetup={onSetup} onMine={inPhotos} />
-    : mine ? (
+    : mine && (startShown || naming || justSaid) ? (
       <div className="y-faceless" data-testid="yourself-in-photos">
         <span>Your photos are the ones Photos names “{mine}”. <button className="link" onClick={() => inPhotos(null)} disabled={naming} data-action="yourself-not-me">Not you?</button></span>
       </div>
@@ -448,10 +497,10 @@ export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap:
           )}
           <div className="spacer" />
           {!startShown && !intro && <Button size="small" className="no-drag" onClick={change} testAction="yourself-change">Change…</Button>}
-          {!intro && <button className={`provider-btn no-drag ${blocked ? 'needs' : ''}`} onClick={onAi} data-testid="yourself-provider" title={blocked ?? 'Your model writes the replies: see it in AI Settings'}>
+          {!intro && <button className={`provider-btn no-drag ${blocked ? 'needs' : ''}`} onClick={onAi} data-testid="yourself-provider" title={blocked ?? 'AI Settings'}>
             <Glyph name="person" size={14} />
             Your model
-            <span className="sub">{own ? `Trained ${trained(own.trainedAt)}` : [ai === 'local' ? 'On this Mac' : PROVIDER[ai].name, modelLabel(modelNow(yourAgent(snap.ask)))].join(' · ')}</span>
+            <span className="sub">{own ? `Trained ${trained(own.trainedAt)}` : twoYous ? `${cap(aiName(ai))}, between two yous` : until ? `${cap(aiName(ai))}, ${until}` : [PROVIDER[ai].name, modelLabel(modelNow(yourAgent(snap.ask)))].join(' · ')}</span>
             {blocked && <span className="provider-warn"><Glyph name="warning" size={13} /></span>}
           </button>}
           {conv && !startShown && !intro && <button className="icon-btn no-drag" onClick={() => setResetting(true)} title="Start Over" aria-label="Start Over" data-testid="yourself-reset"><Glyph name="trash" size={16} /></button>}
@@ -461,13 +510,13 @@ export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap:
         {preparing && !intro && <div className="y-preparing" data-testid="yourself-preparing"><span><Spinner size={11} />{PREPARING}</span><div className="bar small indeterminate"><div /></div></div>}
         {intro ? <IntroPage {...YOURSELF_INTRO} demo={<YourselfDemo />} onContinue={pastIntro} /> : startShown ? (
           <Start plan={plan} onPlan={setPlan} slider={slider(plan.version, false, (v) => setPlan((was) => ({ ...was, version: v, who: was.who?.self === v ? otherYou(versions, v) : was.who })))}
-            people={people} shown={shown} selves={versions.filter((v) => v !== plan.version).map(selfPerson)} query={query} onQuery={setQuery} picture={picture} loading={pictureComing} faces={faces} writer={snap.mine ? aiName(ai) : null} onBegin={begin} onBack={person ? backToChat : undefined} />
+            people={people} shown={shown} selves={versions.filter((v) => v !== plan.version).map(selfPerson)} query={query} onQuery={setQuery} picture={picture} loading={pictureComing} faces={faces} onBegin={begin} onBack={person ? backToChat : undefined} onAdd={onAdd} reading={firstRead(snap.sources).length > 0} />
         ) : person && (
           <>
             {slider(version, running, pick, 'Replying')}
             <Thread key={`${person.id}-${version}`} person={person} version={version} face={picture(version)} theirFace={<Who person={person} picture={picture} face={faces[person.id]} />}
               messages={messages} conv={conv} running={running} stage={stage}
-              onRetry={last && !running ? () => void send('retry') : undefined} onSettings={onAi ?? (() => undefined)} />
+              onRetry={last && !running && !blocked && !(aiNeed && !last.texts.length) ? () => void send('retry') : undefined} onSettings={onAi ?? (() => undefined)} signingIn={snap.ask.signingIn} />
           </>
         )}
         {error && <div className="ask-error"><Banner kind="error">{error}</Banner></div>}
@@ -479,7 +528,8 @@ export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap:
                   // Picked: in the box (with AI writing their side, as the topic), and the row stays to pick another; the
                   // one in the box again takes it back out.
                   const undo = text === picked && field === picked;
-                  (automatic ? setTopic : setDraft)(undo ? '' : text);
+                  if (field !== picked) replaced.current = field;
+                  (automatic ? setTopic : setDraft)(undo ? replaced.current : text);
                   setPicked(undo ? null : text);
                   input.current?.focus();
                 }} />
@@ -513,14 +563,14 @@ export function YourselfPage({ snap, toolbar, onPhotos, onSetup, onAi }: { snap:
                 : <button className="send" onClick={start} disabled={submitting || !draft.trim() || !!blocked} title={blocked ?? 'Send'} aria-label="Send" data-testid="yourself-send"><Glyph name="arrowUp" size={14} strokeWidth={2.6} /></button>}
             </div>
             {own && <OwnLine keyless={keyless} ai={ai} theirs={automatic ? said(person) : null} onAi={onAi} />}
-            {snap.mine && person.self && <div className="privacy" data-testid="yourself-selves-ai"><Glyph name="person" size={13} /><span>{cap(aiName(ai))} writes chats between two yous. Your own model learned from chats with other people.</span></div>}
+            {twoYous && <div className="privacy" data-testid="yourself-selves-ai"><Glyph name="person" size={13} /><span>{cap(aiName(ai))} writes chats between two yous.</span></div>}
             {need ? <AgentNeedNote snap={snap} need={need} onChoose={onAi} />
               : (!own || automatic) && <PrivacyLine snap={snap} provider={ai} onOpen={() => setSheet({ retention: ai })} testId="yourself-privacy" />}
           </div>
         )}
       </div>
       {sheet && typeof sheet === 'object' && RETENTION[sheet.retention] && (
-        <RetentionSheet provider={sheet.retention} confirmed={retentionOk(s, sheet.retention)} onClose={() => setSheet(null)}
+        <RetentionSheet provider={sheet.retention} sent="you" confirmed={retentionOk(s, sheet.retention)} onClose={() => setSheet(null)}
           onConfirm={() => void api.ask({ op: 'confirm-retention', provider: sheet.retention }).then(() => {
             const then = sheet.then;
             setSheet(null);
@@ -546,7 +596,7 @@ function OwnLine({ keyless, ai, theirs, onAi }: { keyless: boolean; ai: AskProvi
       <span>Your own model answers with your Tinker key. {onAi && <button className="link" onClick={onAi} data-testid="yourself-own-key">Add it in AI Settings…</button>}</span></div>;
   }
   return <div className="privacy" data-testid="yourself-own"><Glyph name="person" size={13} />
-    <span>Your own model answers. This chat and what it looks up go to Tinker, at Thinking Machines.{theirs && ` ${cap(aiName(ai))} writes as ${theirs}.`}</span></div>;
+    <span>This chat and parts of your library go to Thinking Machines.{theirs && ` ${cap(aiName(ai))} writes as ${theirs}.`}</span></div>;
 }
 
 // Whoever you text as, small: another you's picture; someone's own (face: their card's photo, or the one they shared in
@@ -567,9 +617,9 @@ type Pictures = { picture: (v: string) => string | undefined; loading: (v: strin
 // The start page, kept short for someone new: what to do, then which you (on the slider the chat has, so Start only
 // moves it up), then who you'll be, from a few faces. The faces and the slider picked here move to where they are in the
 // chat (styles.css, y-who-face and y-slider). onBack: a chat is open behind it, to go back to as it was.
-function Start({ plan, onPlan, slider, people, shown, selves, query, onQuery, picture, loading, faces, writer, onBegin, onBack }: Pictures & {
-  writer: string | null; plan: Plan; onPlan: (p: Plan) => void; slider: ReactNode; people: YPerson[] | null; shown: YPerson[]; selves: YPerson[];
-  query: string; onQuery: (q: string) => void; onBegin: () => void; onBack?: () => void;
+function Start({ plan, onPlan, slider, people, shown, selves, query, onQuery, picture, loading, faces, onBegin, onBack, onAdd, reading }: Pictures & {
+  plan: Plan; onPlan: (p: Plan) => void; slider: ReactNode; people: YPerson[] | null; shown: YPerson[]; selves: YPerson[];
+  query: string; onQuery: (q: string) => void; onBegin: () => void; onBack?: () => void; onAdd?: () => void; reading?: boolean;
 }) {
   const text = plan.mode === 'text';
   const who = plan.who;
@@ -616,7 +666,7 @@ function Start({ plan, onPlan, slider, people, shown, selves, query, onQuery, pi
               the oldest at the left and now at the right. */}
           {selves.length > 0 && (
             <>
-              <div className="y-picks-head" data-testid="yourself-selves-head">Another you{writer && ` (written by ${writer})`}</div>
+              <div className="y-picks-head" data-testid="yourself-selves-head">Another you</div>
               <div className="y-picks y-self-picks">{[...selves.filter((p) => p.self !== NOW).reverse(), ...selves.filter((p) => p.self === NOW)].map(face)}</div>
               <div className="y-picks-head" data-testid="yourself-people-head">Or someone you text</div>
             </>
@@ -638,7 +688,8 @@ function Start({ plan, onPlan, slider, people, shown, selves, query, onQuery, pi
               {limit > PICKS && <Button size="small" onClick={() => setLimit(PICKS)} testAction="yourself-less">Show Less</Button>}
             </div>
           )}
-          {people !== null && !shown.length && <div className="empty">{searching ? 'Nobody by that name.' : 'No one-to-one chats in your library yet. Texts come from Messages, WhatsApp, Instagram, Messenger, Google Chat, WeChat and X.'}</div>}
+          {people !== null && !shown.length && <div className="empty">{searching ? 'Nobody by that name.' : reading ? 'This Mac is being read. The people you text show up here.' : <>No one-to-one chats in your library yet. Texts come from Messages, WhatsApp, Instagram, Messenger, Google Chat, WeChat and X.
+            {onAdd && <div className="empty-actions"><Button onClick={onAdd} testAction="yourself-add">Add Sources…</Button></div>}</>}</div>}
           </section>
         </div>
       </div>
@@ -663,6 +714,12 @@ function Start({ plan, onPlan, slider, people, shown, selves, query, onQuery, pi
   );
 }
 
+// "You on December 15, 2024"; in a narrow window the month is short, so two of them fit with their years.
+function YouName({ version }: { version: string }) {
+  const long = versionLabel(version), short = long.replace(/ ([A-Z][a-z]{2})[a-z]+ (?=\d)/, ' $1 ');
+  return long === short ? <>{long}</> : <><span className="y-long">{long}</span><span className="y-short" aria-hidden>{short}</span></>;
+}
+
 // At the top of a chat, who texts whom: the one you text as, whose name opens a menu of everyone to switch to, then the
 // you who replies (the slider under it switches that).
 function WhoMenu({ person, version, picture, loading, faces, selves, people, shown, rows, query, onQuery, onAll, onChoose }: Pictures & {
@@ -674,25 +731,44 @@ function WhoMenu({ person, version, picture, loading, faces, selves, people, sho
   useEffect(() => {
     if (!open) return;
     const away = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && close();
     document.addEventListener('pointerdown', away);
     document.addEventListener('keydown', key);
     return () => {
       document.removeEventListener('pointerdown', away);
       document.removeEventListener('keydown', key);
+      onQuery(''); // the start page lists the same people: not through what was searched here
     };
   }, [open]);
+  const close = () => {
+    setOpen(false);
+    box.current?.querySelector('button')?.focus();
+  };
   const toggle = () => {
     onQuery('');
     setOpen(!open);
   };
   const choose = (p: YPerson) => {
     setOpen(false);
-    onQuery('');
     onChoose(p);
   };
+  // The arrows go through the rows, from the search; Return picks one (from the search, the first it found).
+  const keys = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    const items = [...e.currentTarget.querySelectorAll<HTMLElement>('[role=menuitem]')];
+    const on = items.indexOf(document.activeElement as HTMLElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const to = on + (e.key === 'ArrowDown' ? 1 : -1);
+      if (to < 0) e.currentTarget.querySelector('input')?.focus();
+      else items[Math.min(to, items.length - 1)]?.focus();
+    } else if (e.key === 'Enter' && (on >= 0 || (query.trim() && document.activeElement instanceof HTMLInputElement))) {
+      e.preventDefault();
+      items[Math.max(on, 0)]?.click();
+    } else if (e.key === 'Tab') setOpen(false);
+  };
   const row = (p: YPerson) => (
-    <div key={p.id} role="menuitem" className={`lrow ${p.self ? 'y-self-row' : ''} ${person.id === p.id ? 'selected' : ''} ${p.self || p.count ? '' : 'y-none'}`} onClick={() => choose(p)}
+    <div key={p.id} role="menuitem" tabIndex={-1} className={`lrow ${p.self ? 'y-self-row' : ''} ${person.id === p.id ? 'selected' : ''} ${p.self || p.count ? '' : 'y-none'}`} onClick={() => choose(p)}
       data-testid={p.self ? 'yourself-self' : 'yourself-person'}>
       <span className="y-row-face" aria-hidden><Who person={p} picture={picture} loading={loading} face={faces[p.id]} /></span>
       <div className="main">
@@ -705,14 +781,14 @@ function WhoMenu({ person, version, picture, loading, faces, selves, people, sho
     <div className="y-who" ref={box} data-testid="yourself-pair" aria-label={`${person.name} texting ${said(selfPerson(version))}`}>
       <button className="y-who-btn no-drag" onClick={toggle} aria-haspopup="menu" aria-expanded={open} title="Text as someone else" data-testid="yourself-who">
         <span className="y-who-face" aria-hidden style={vt('y-who-face')}><Who person={person} picture={picture} loading={loading} face={faces[person.id]} /></span>
-        <h1 data-testid="yourself-name" title={person.self ? undefined : person.app} style={vt('y-who-name')}>{person.name}</h1>
+        <h1 data-testid="yourself-name" title={person.self ? undefined : person.app} style={vt('y-who-name')}>{person.self ? <YouName version={person.self} /> : person.name}</h1>
         <Glyph name="chevronDown" size={10} strokeWidth={2.4} className="y-who-chevron" />
       </button>
       <Glyph name="arrowRight" size={12} strokeWidth={2.2} className="y-who-arrow" />
       <span className="y-who-face" aria-hidden style={vt('y-who-you-face')}><Portrait version={version} src={picture(version)} loading={loading(version)} /></span>
-      <span className="y-who-you" data-testid="yourself-pair-you" style={vt('y-who-you')}>{versionLabel(version)}</span>
+      <span className="y-who-you" data-testid="yourself-pair-you" style={vt('y-who-you')}><YouName version={version} /></span>
       {open && (
-        <div className="y-menu no-drag" role="menu" aria-label="Text as" data-testid="yourself-menu">
+        <div className="y-menu no-drag" role="menu" aria-label="Text as" data-testid="yourself-menu" onKeyDown={keys}>
           <div className="y-search"><Glyph name="search" size={13} />
             <input type="search" autoFocus placeholder="Search" value={query} onChange={(e) => onQuery(e.target.value)} data-testid="yourself-search" /></div>
           <div className="y-menu-list list">
@@ -734,7 +810,7 @@ function WhoMenu({ person, version, picture, loading, faces, selves, people, sho
   );
 }
 
-// Not sure what to say: a line of a few texts they might send. Over one, a bubble with all of it and where it came from.
+// Not sure what to say: a line of a few texts they might send. Over one, a bubble with all of it, and what of yours it came from.
 // A pick goes in the box to change before sending, never sent as it is, and shows as chosen; its × takes it back out.
 // The shuffle shows the next few; the bulb in the box hides them.
 function Ideas({ person, ideas, page, topics, chosen, onPick, onMore }: {
@@ -756,7 +832,7 @@ function Ideas({ person, ideas, page, topics, chosen, onPick, onMore }: {
               </button>
               <span className="y-idea-peek" role="tooltip" id={`y-peek-${i}`} data-testid="yourself-idea-peek">
                 <span className="y-peek-text">{x.text}</span>
-                <span className="y-peek-why">{on ? 'In the box. Click it again to take it out' : x.why}</span>
+                {(on || x.why) && <span className="y-peek-why">{on ? 'In the box. Click it again to take it out' : x.why}</span>}
               </span>
             </span>
           );
@@ -772,8 +848,9 @@ function Ideas({ person, ideas, page, topics, chosen, onPick, onMore }: {
 }
 
 // theirFace: the picture of the one you text as (another you's, or someone's initials), beside their texts.
-function Thread({ person, version, face, theirFace, messages, conv, running, stage, onRetry, onSettings }: {
+function Thread({ person, version, face, theirFace, messages, conv, running, stage, onRetry, onSettings, signingIn }: {
   person: YPerson; version: string; face?: string; theirFace: ReactNode; messages: YMessage[] | null; conv: YConversation | null; running: boolean; stage: YStage; onRetry?: () => void; onSettings: () => void;
+  signingIn: Snapshot['ask']['signingIn'];
 }) {
   // Beside what this you writes: its picture, as on the slider. Theirs beside what's written as them.
   const you = <span className="y-avatar" aria-hidden><Portrait version={version} src={face} /></span>;
@@ -813,8 +890,9 @@ function Thread({ person, version, face, theirFace, messages, conv, running, sta
                   <span className="y-typing">{stage === 'partner' ? them : you}<i /><i /><i /></span>
                   {WAITS[stage] ? <span className="y-stage-text">{WAITS[stage]}</span> : <Verbs />}
                 </div>
-              : i === turns.length - 1 && t.reply && onRetry && <button className="link y-again" onClick={onRetry} data-testid="yourself-again">Write Another</button>}
-            {t.error && <Failed turn={t} onRetry={i === turns.length - 1 ? onRetry : undefined} onSettings={onSettings} />}
+              : i === turns.length - 1 && t.reply && !t.missed && onRetry && <button className="link y-again" onClick={onRetry} data-testid="yourself-again">Write Another</button>}
+            {t.error && <Failed turn={t} onRetry={i === turns.length - 1 ? onRetry : undefined} onSettings={onSettings} signingIn={signingIn} />}
+            {t.missed && !(i === turns.length - 1 && running) && <Failed turn={{ ...t, ...t.missed }} had onRetry={i === turns.length - 1 ? onRetry : undefined} onSettings={onSettings} signingIn={signingIn} />}
             {t.stopped && !t.error && <div className="y-stopped" data-testid="yourself-stopped">Stopped.{i === turns.length - 1 && onRetry && <> <button className="link" onClick={onRetry} data-testid="yourself-retry">Try Again</button></>}</div>}
           </div>
         ))}
@@ -822,17 +900,6 @@ function Thread({ person, version, face, theirFace, messages, conv, running, sta
       </div>
     </div>
   );
-}
-
-// While a text is written: a word that says nothing about it, then another. Read aloud, it's "Writing as…" (its line's label).
-function Verbs() {
-  const [deck] = useState(verbs);
-  const [n, setN] = useState(0);
-  useEffect(() => {
-    const t = setInterval(() => setN((x) => x + 1), VERB_MS);
-    return () => clearInterval(t);
-  }, []);
-  return <span className="y-stage-text" key={n} aria-hidden>{deck[n % deck.length]}…</span>;
 }
 
 // How many exchanges to run, each a text from them and your reply: a number and a stepper, as in a Mac form.
@@ -898,16 +965,16 @@ function Faceless({ f, busy, onPhotos, onSetup, onMine }: {
   );
 }
 
-function Failed({ turn, onRetry, onSettings }: { turn: YTurn; onRetry?: () => void; onSettings: () => void }) {
+function Failed({ turn, had, onRetry, onSettings, signingIn }: { turn: YTurn; had?: boolean; onRetry?: () => void; onSettings: () => void; signingIn: Snapshot['ask']['signingIn'] }) {
   const [open, setOpen] = useState(false);
   const harness = turn.provider === 'mine' ? 'codex' : PROVIDER[turn.provider]?.harness ?? 'claude-code'; // whose sign-in it is
   const raw = turn.errorDetail?.trim();
   return (
     <div className="turn-error" data-testid="yourself-error">
       <Banner kind="error">
-        <div data-testid="yourself-error-text">{turn.error}</div>
+        <div data-testid="yourself-error-text">{turn.error}{had && ' The reply above is the one you had.'}</div>
         <div className="turn-error-actions">
-          {turn.fix === 'sign-in' && <SignInButton harness={harness} />}
+          {turn.fix === 'sign-in' && <SignInButton harness={harness} signing={signingIn?.[harness]} />}
           {(turn.fix === 'key' || turn.fix === 'model' || turn.fix === 'local' || turn.fix === 'install') && <Button size="small" onClick={onSettings}>Your Model…</Button>}
           {onRetry && <Button size="small" onClick={onRetry} testAction="yourself-retry">Try Again</Button>}
           {raw && raw !== turn.error && (

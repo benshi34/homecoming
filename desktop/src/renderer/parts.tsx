@@ -2,11 +2,11 @@
 
 import { type CSSProperties, type ReactNode, type UIEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { buildIdentity, KINDS, keyOf, type Kind, pickerRows, type PickRow } from '../shared/identity.ts';
-import { ago, bytes, count } from '../shared/format.ts';
+import { ago, bytes, count, starts } from '../shared/format.ts';
 import type { Action, FoundService, Identity, MappingPreview, Snapshot, SourceView, UnknownSender } from '../shared/types.ts';
 import { BY_ID } from '../shared/catalog.ts';
 import { READ_ONLY_NOTE, READ_ONLY_OK } from '../shared/status.ts';
-import { agentNeed, PROVIDER, RETENTION, retentionOk } from '../shared/ask.ts';
+import { agentNeed, companyOf, PROVIDER, RETENTION, retentionOk } from '../shared/ask.ts';
 import { AiAgreement, decideAi } from './ai.tsx';
 import { api } from './api.ts';
 import { AgentNeedNote, RetentionSheet } from './ask.tsx';
@@ -41,7 +41,7 @@ export function useScrolledPast(px = 64): [boolean, (e: UIEvent<HTMLElement>) =>
 const SOURCE_NAMES: Record<string, string> = {
   google_activity: 'Search, YouTube and Maps activity', chrome_synced: 'Chrome (synced)', google_chat: 'Google Chat and Hangouts', gmail: 'Gmail',
   google_maps_places: 'Maps places', instagram_activity: 'Instagram activity', facebook_activity: 'Facebook activity', notion_export: 'Notion pages',
-  youtube: 'YouTube comments, uploads and playlists', google_tasks: 'Tasks', google_saved: 'Saved lists',
+  youtube: 'YouTube comments, uploads and playlists', google_tasks: 'Tasks', google_saved: 'Saved lists', google_fit: 'Google Fit', google_play: 'Google Play',
 };
 
 export function prettySource(name: string): string {
@@ -59,9 +59,6 @@ export function evidenceLine(f: FoundService | UnknownSender): string {
   return bits.join(' · ');
 }
 
-// The hub's suggestions: services you clearly use whose export steps are known.
-export const strongFind = (f: FoundService) => !!f.export?.url && (f.apps.length > 0 || f.visits >= 50);
-
 export function AddServiceSheet({ onClose, onAdded, initialName = '' }: { onClose: () => void; onAdded: (id: string, existed: boolean) => void; initialName?: string }) {
   const [name, setName] = useState(initialName);
   const [url, setUrl] = useState('');
@@ -76,7 +73,7 @@ export function AddServiceSheet({ onClose, onAdded, initialName = '' }: { onClos
         void api.action('*', 'add-service', { name, url }).then((r) => (r.ok && r.id ? (onAdded(r.id, !!(r.data as { existed?: boolean } | undefined)?.existed), onClose()) : setErr(r.error ?? 'Couldn\'t add it.')));
       }}>
         <h2>Add a Source</h2>
-        <p>Any site or app that holds your data, however small. Whatever it gives you is kept, file by file, whatever the format; the steps show how to ask for it.</p>
+        <p>Any site or app that holds your data, however small. The steps show how to ask for it.</p>
         <div className="form-grid" style={{ padding: '12px 0 0' }}>
           <label htmlFor="svc-name">Name</label>
           <input id="svc-name" autoFocus value={name} placeholder="Wattpad" onChange={(e) => { setName(e.target.value); setErr(''); }} />
@@ -99,24 +96,23 @@ export function AddServiceSheet({ onClose, onAdded, initialName = '' }: { onClos
 // The agent that makes sense of a download: the one Ask uses, by its first name.
 const mapper = (snap: Snapshot) => (PROVIDER[snap.ask.settings.provider]?.harness === 'codex' ? 'Codex' : 'Claude');
 
-// A service you added is first kept file by file. The agent picked in AI Settings can read the download's structure
-// and write a mapping that turns it into posts, comments, purchases..., which the person checks before it's used.
+// A service you added is first kept file by file. The AI picked in AI Settings can read the download's structure and
+// write a mapping that sorts it into posts, comments, purchases..., which the person checks before it's used.
 export function MakeSenseOfIt({ snap, view }: { snap: Snapshot; view: SourceView }) {
   const src = BY_ID[view.id];
   const [open, setOpen] = useState(false);
-  if (!src?.custom || !(view.records > 0)) return null;
-  const m = snap.mappings[src.importDir ?? ''];
+  const m = snap.mappings[src?.importDir ?? ''];
+  if (!src?.custom || !(view.records > 0) || !(m || view.sortable)) return null;
   return (
     <>
       <Group title="Make sense of it" testId="mapping"
-        footer={m ? 'Each item is read from the download with this mapping. The download itself stays as it came.'
-          : 'Each file is kept as it came: every row and item, with its time when one is found. A mapping says which are posts, comments or purchases, and who wrote them.'}>
+        footer={m ? undefined : 'Sort this download into posts, comments and purchases.'}>
         {m ? m.items.map((r, i) => <GroupRow key={i} title={r.describe} trailing={<span className="tag">{r.kind}</span>} />) : (
-          <GroupRow title="Kept as it came, file by file" subtitle={`${count(view.records)} ${view.records === 1 ? 'item' : 'items'} so far, not yet sorted into posts, comments and the like`} />
+          <GroupRow title={`${count(view.records)} ${view.records === 1 ? 'item' : 'items'}, not sorted yet`} />
         )}
         <div className="kv">
-          <Button kind="plain" ai onClick={() => setOpen(true)} testAction="open-mapping">{m ? 'Remake the Mapping…' : `Ask ${mapper(snap)} to Make Sense of It…`}</Button>
-          {m ? <Button kind="plain" onClick={() => void api.action(view.id, 'remove-mapping')} testAction="remove-mapping">Stop Using It</Button> : <span />}
+          <Button kind="plain" ai onClick={() => setOpen(true)} testAction="open-mapping">{m ? 'Sort Again…' : 'Sort It with AI…'}</Button>
+          {m ? <Button kind="plain" onClick={() => void api.action(view.id, 'remove-mapping')} testAction="remove-mapping">Undo Sorting</Button> : <span />}
         </div>
       </Group>
       {open && <MappingSheet snap={snap} view={view} onClose={() => setOpen(false)} />}
@@ -124,8 +120,8 @@ export function MakeSenseOfIt({ snap, view }: { snap: Snapshot; view: SourceView
   );
 }
 
-// One primary button: ask the agent (after the one-time AI agreement, if AI is off). What's sent, and pasting a reply
-// from a chat of your own, are there to open.
+// One primary button: ask the AI (after the one-time AI agreement, if AI is off). What's sent, and pasting a reply from a
+// chat of your own, are there to open.
 function MappingSheet({ snap, view, onClose }: { snap: Snapshot; view: SourceView; onClose: () => void }) {
   const a = snap.ask.settings;
   const who = mapper(snap);
@@ -136,42 +132,50 @@ function MappingSheet({ snap, view, onClose }: { snap: Snapshot; view: SourceVie
   const [prompt, setPrompt] = useState<string | null>(null);
   const [reply, setReply] = useState('');
   const [preview, setPreview] = useState<MappingPreview | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [err, setErr] = useState<{ text: string; detail?: string } | null>(null);
+  const [busy, setBusy] = useState<'ask' | 'check' | null>(null);
+  const [err, setErr] = useState<string | null>(null);
   const [showSent, setShowSent] = useState(false);
   const [showPaste, setShowPaste] = useState(false);
-  const [showDetail, setShowDetail] = useState(false);
   const [agreeing, setAgreeing] = useState(false); // AI is off: what turning it on means, before anything is sent
   const [retention, setRetention] = useState(false);
   const [copied, setCopied] = useState(false);
   useEffect(() => {
+    let current = true; // the box was ticked or unticked since: what comes back isn't what's asked for now
     setPrompt(null);
-    void api.action(view.id, 'describe-export', { examples }).then((r) => (r.ok ? setPrompt((r.data as { prompt: string }).prompt) : setErr({ text: r.error ?? 'Couldn\'t read the download.' })));
+    setErr(null);
+    setCopied(false); // what was copied isn't what's sent now
+    void api.action(view.id, 'describe-export', { examples }).then((r) => {
+      if (!current) return;
+      if (r.ok) setPrompt((r.data as { prompt: string }).prompt);
+      else setErr(r.error ?? 'Couldn\'t read the download. Try again.');
+    });
+    return () => {
+      current = false;
+    };
   }, [examples]);
   const check = (text: string) => {
-    setBusy('Checking it against the whole download…');
+    setBusy('check');
     setErr(null);
-    void api.action(view.id, 'try-mapping', { text }).then((r) => (r.ok ? setPreview(r.data as MappingPreview) : setErr({ text: r.error ?? 'That mapping didn\'t work.' }))).finally(() => setBusy(null));
+    void api.action(view.id, 'try-mapping', { text }).then((r) => (r.ok ? setPreview(r.data as MappingPreview) : setErr(r.error ?? 'That didn\'t work. Try again.'))).finally(() => setBusy(null));
   };
   // confirmed: the data settings were just confirmed (this render's settings don't know yet).
   const ask = (confirmed = false) => {
     if (!prompt) return;
     if (!confirmed && !retentionOk(a, a.provider)) return setRetention(true);
-    setBusy(`${who} is reading how the download is laid out…`);
+    setBusy('ask');
     setErr(null);
-    setShowDetail(false);
     void api.action(view.id, 'ask-claude', { prompt }).then((r) => {
       if (r.error === 'confirm-retention') return setRetention(true);
-      if (!r.ok) return setErr({ text: `${who} couldn't make sense of it: ${r.error}`, detail: (r.data as { detail?: string } | undefined)?.detail });
+      if (!r.ok) return setErr(r.error ?? 'That didn\'t work. Try again.');
       setReply(r.data as string);
       check(r.data as string);
-    }).finally(() => setBusy((b) => (b?.startsWith(who) ? null : b)));
+    }).finally(() => setBusy((b) => (b === 'ask' ? null : b)));
   };
   const turnOnAndAsk = () => void decideAi(snap, true).then(() => {
     setAgreeing(false);
     ask();
   });
-  const use = () => void api.action(view.id, 'save-mapping', { mapping: preview!.mapping }).then((r) => (r.ok ? onClose() : setErr({ text: r.error ?? 'Couldn\'t save it.' })));
+  const use = () => void api.action(view.id, 'save-mapping', { mapping: preview!.mapping }).then((r) => (r.ok ? onClose() : setErr(r.error ?? 'That didn\'t work. Try again.')));
   const copy = () => {
     if (!prompt) return;
     void navigator.clipboard.writeText(prompt).then(() => setCopied(true));
@@ -193,28 +197,23 @@ function MappingSheet({ snap, view, onClose }: { snap: Snapshot; view: SourceVie
           </>
         ) : !preview ? (
           <>
-            <h2>Make sense of your {view.name} download</h2>
-            <p>{who} reads how the download is laid out: its files, the names of their fields and the kinds of values in them, not what's in them
-              {examples ? ' (apart from one example value per field)' : ''}. It writes a mapping that says which items are posts, comments or purchases, and you see what
-              it finds before anything is used. {local ? 'It runs on this Mac: nothing leaves it.' : `${PROVIDER[a.provider].name} (${PROVIDER[a.provider].short}) answers, as in Ask.`}</p>
-            <label className="check"><input type="checkbox" checked={examples} onChange={(e) => setExamples(e.target.checked)} /> Include one example value per field (a better mapping; those values are sent too)</label>
+            <h2>Sort your {view.name} download</h2>
+            <p>{local ? `${who} sees the names of its files and fields${examples ? ' and a few examples from it' : ', not what\'s in them'}. Nothing leaves this Mac.`
+              : examples ? `The names of its files and fields, and a few examples from it, go to ${companyOf(a.provider)}.` : `The names of its files and fields go to ${companyOf(a.provider)}, not what's in them.`} You
+              see what it found before anything changes.</p>
+            <label className="check"><input type="checkbox" checked={examples} onChange={(e) => setExamples(e.target.checked)} /> Send a few examples of what's in it too (sorts it better)</label>
             <Disclosure open={showSent} onToggle={() => setShowSent(!showSent)} label="What's sent" testId="mapping-sent">
               <pre className="prompt" data-testid="mapping-prompt">{prompt ?? 'Reading the download…'}</pre>
               <div className="disclosure-actions"><Button size="small" onClick={copy} disabled={!prompt} testAction="copy-request">{copied ? 'Copied' : 'Copy'}</Button></div>
             </Disclosure>
             <Disclosure open={showPaste} onToggle={() => setShowPaste(!showPaste)} label="Paste a reply" testId="mapping-paste">
               <p>Ask any AI chat of your own with what's sent, then paste its reply here.</p>
-              <textarea className="reply" placeholder="The reply (the mapping)" value={reply} onChange={(e) => setReply(e.target.value)} data-testid="mapping-reply" />
+              <textarea className="reply" placeholder="The reply" value={reply} onChange={(e) => setReply(e.target.value)} data-testid="mapping-reply" />
               <div className="disclosure-actions"><Button size="small" onClick={() => check(reply)} disabled={!reply.trim() || !!busy} testAction="check-mapping">Check It</Button></div>
             </Disclosure>
             {aiOn && need && <div style={{ marginTop: 10 }}><AgentNeedNote snap={snap} need={need} /></div>}
-            {busy && <div className="note"><Spinner size={12} /><span>{busy}</span></div>}
-            {err && (
-              <div className="mapping-error" data-testid="mapping-error">{err.text}
-                {err.detail && <> <button className="link" onClick={() => setShowDetail(!showDetail)}>{showDetail ? 'Hide Details' : 'Details'}</button></>}
-                {showDetail && <pre className="error-detail selectable">{err.detail}</pre>}
-              </div>
-            )}
+            {busy && <div className="note"><Spinner size={12} /><span>Working on it…</span></div>}
+            {err && <div className="mapping-error" data-testid="mapping-error">{err}</div>}
             <div className="sheet-actions">
               <Button onClick={onClose}>Cancel</Button>
               {aiOn
@@ -224,18 +223,11 @@ function MappingSheet({ snap, view, onClose }: { snap: Snapshot; view: SourceVie
           </>
         ) : (
           <>
-            <h2>What the mapping finds</h2>
-            <p>Run over the whole download, nothing saved yet. {preview.mapped} of {preview.structured} data file{preview.structured === 1 ? '' : 's'} read.</p>
+            <h2>Here's what it found</h2>
             <div className="group-box" style={{ marginTop: 12 }} data-testid="mapping-preview">
-              {preview.rules.map((r, i) => (
-                <GroupRow key={i} title={<>{r.describe}<span className="tag">{r.kind}</span></>}
-                  subtitle={r.items ? `${count(r.items)} found${r.items ? `, ${Math.round((r.timed / r.items) * 100)}% with a time` : ''}${r.repeats ? `, but ${count(r.repeats)} more share an id with one of them and would be left out` : ''}${r.sample[0] ? ` · “${(r.sample[0].title ?? r.sample[0].text ?? '').slice(0, 80)}”` : ''}` : 'Nothing found: the mapping may name the wrong file or field'}
-                  trailing={count(r.items)} />
-              ))}
+              {preview.rules.map((r, i) => <GroupRow key={i} title={<>{r.describe}<span className="tag">{r.kind}</span></>} trailing={count(r.items)} />)}
             </div>
-            <p style={{ marginTop: 10 }}>The mapping is kept on this Mac, for your {view.name} downloads only.</p>
-            {preview.unmapped.length > 0 && <p style={{ marginTop: 10 }}>Still kept file by file: {preview.unmapped.slice(0, 6).join(', ')}{preview.unmapped.length > 6 ? ` and ${preview.unmapped.length - 6} more` : ''}.</p>}
-            {err && <div className="mapping-error">{err.text}</div>}
+            {err && <div className="mapping-error">{err}</div>}
             <div className="sheet-actions">
               <Button onClick={() => setPreview(null)}>Back</Button>
               <Button kind="primary" onClick={use} disabled={!preview.rules.some((r) => r.items)} testAction="use-mapping">Use It</Button>
@@ -297,13 +289,12 @@ export function PhoneParts({ view }: { view: SourceView }) {
   return (
     <>
       {merged.length > 0 && (
-        <Group title="Combined with this Mac's copy" testId="phone-merged" footer="Each message and call appears once, under the same name in your library.">
+        <Group title="Combined with this Mac's copy" testId="phone-merged">
           {merged.map((m) => <GroupRow key={m.id} title={m.name} trailing={count(m.fromPhone)} />)}
         </Group>
       )}
       {phoneGroups(view.parts ?? []).map((g) => (
-        <Group key={g.group} title={g.group} testId="phone-group"
-          footer={g.group === 'Phone details' ? 'Kept, and marked as phone details rather than things you did.' : undefined}>
+        <Group key={g.group} title={g.group} testId="phone-group">
           {g.rows.map((r) => <GroupRow key={r.name} testId={`phone-part-${r.name}`} title={r.title} trailing={count(r.records)} />)}
         </Group>
       ))}
@@ -355,7 +346,7 @@ export function PasswordForm({ onSubmit, busy, label = 'Read Backup' }: { onSubm
         <input id="pw" type="password" value={pw} autoFocus onChange={(e) => { setPw(e.target.value); setErr(''); }} />
       </div>
       {err && <div className="form-error error">{err}</div>}
-      <div className="form-hint">Sent only to the decryption step on this Mac. Never saved.</div>
+      <div className="form-hint">Used on this Mac only, and never saved.</div>
       <div className="actions" style={{ paddingLeft: 156 }}><Button kind="primary" type="submit" disabled={busy}>{label}</Button></div>
     </form>
   );
@@ -364,9 +355,31 @@ export function PasswordForm({ onSubmit, busy, label = 'Read Backup' }: { onSubm
 // Who you are, from evidence: every name, address, username and number found on this Mac and in your exports,
 // ticked when the evidence is strong. Untick what isn't you; add what's missing.
 // What's ticked and typed in a picker that's kept (keep): General's, while you look at another page and come back.
-interface PickerDraft { extra: PickRow[]; checked: Set<string>; drafts: Record<Kind, string>; touched: Set<string> }
+// of: who you were saved as when it was begun. Saved since, anywhere, it's out of date: going on with it would undo that.
+interface PickerDraft { of: string; extra: PickRow[]; checked: Set<string>; drafts: Record<Kind, string>; touched: Set<string> }
 const keptPickers = new Map<string, PickerDraft>();
-export const forgetPicker = (keep: string) => keptPickers.delete(keep);
+const PICKER = 'who-you-are:'; // and past quitting, in this window's own storage: a box unticked isn't ticked again unseen
+function keepPicker(keep: string, d: PickerDraft) {
+  keptPickers.set(keep, d);
+  if (!d.touched.size && !d.extra.length && !Object.values(d.drafts).some(Boolean)) return; // nothing of theirs yet
+  try {
+    localStorage.setItem(PICKER + keep, JSON.stringify({ ...d, checked: [...d.checked], touched: [...d.touched] }));
+  } catch { /* it's kept until the app quits */ }
+}
+function keptPicker(keep: string, of: string): PickerDraft | undefined {
+  try {
+    const d = keptPickers.get(keep) ?? JSON.parse(localStorage.getItem(PICKER + keep) ?? 'null');
+    return d?.of === of ? { ...d, checked: new Set(d.checked), touched: new Set(d.touched) } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+export function forgetPicker(keep: string) {
+  keptPickers.delete(keep);
+  try {
+    localStorage.removeItem(PICKER + keep);
+  } catch { /* nor was it kept */ }
+}
 
 // keep: a name to keep what's ticked and typed under until forgetPicker (saved, or closed with Done). Read-only mode:
 // shown as it is, every box and field disabled, with the note.
@@ -374,7 +387,8 @@ export function IdentityPicker({ snap, onSubmit, busy, submitLabel = 'Save', hid
   snap: Snapshot; onSubmit: (id: Identity, dismissed: string[]) => void; busy: boolean; submitLabel?: string; hideSubmit?: boolean; formId?: string; keep?: string;
 }) {
   const locked = useReadOnly();
-  const was = keep ? keptPickers.get(keep) : undefined;
+  const [of] = useState(() => JSON.stringify(snap.identity ?? null));
+  const [was] = useState(() => (keep ? keptPicker(keep, of) : undefined));
   const found = pickerRows(snap.identityCandidates ?? [], snap.identity, snap.identityDismissed ?? []);
   const [extra, setExtra] = useState<PickRow[]>(was?.extra ?? []);
   const rows = [...found, ...extra.filter((e) => !found.some((r) => r.key === e.key))];
@@ -390,9 +404,16 @@ export function IdentityPicker({ snap, onSubmit, busy, submitLabel = 'Save', hid
     });
   }, [sig]);
   const [drafts, setDrafts] = useState<Record<Kind, string>>(was?.drafts ?? { name: '', email: '', username: '', phone: '' });
-  const [err, setErr] = useState('');
+  // What's wrong, said under the field it's about, brought into sight.
+  const [err, setErr] = useState<{ at: Kind; say: string } | null>(null);
+  const wrong = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (keep) keptPickers.set(keep, { extra, checked, drafts, touched: touched.current });
+    wrong.current?.scrollIntoView({ block: 'nearest' }); // (it returns a promise: not an effect's cleanup)
+  }, [err]);
+  const bad = (kind: Kind, v: string): string | null => (kind === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) ? 'That doesn\'t look like an email address.'
+    : kind === 'phone' && (v.match(/\d/g)?.length ?? 0) < 4 ? 'That doesn\'t look like a phone number.' : null);
+  useEffect(() => {
+    if (keep) keepPicker(keep, { of, extra, checked, drafts, touched: touched.current });
   }, [keep, extra, checked, drafts]);
   const flip = (key: string) => {
     touched.current.add(key);
@@ -402,18 +423,19 @@ export function IdentityPicker({ snap, onSubmit, busy, submitLabel = 'Save', hid
       else n.add(key);
       return n;
     });
-    setErr('');
+    setErr(null);
   };
   const add = (kind: Kind) => {
     const v = drafts[kind].trim();
     if (!v) return;
-    if (kind === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return setErr('That doesn\'t look like an email address.');
+    const say = bad(kind, v);
+    if (say) return setErr({ at: kind, say });
     const key = keyOf(kind, v);
-    setExtra((e) => [...e, { key, kind, value: v, sources: [{ label: 'Added by you' }], checked: true, isNew: false, strong: true }]);
+    if (!rows.some((r) => r.key === key)) setExtra((e) => [...e, { key, kind, value: v, sources: [{ label: 'Added by you' }], checked: true, isNew: false, strong: true }]);
     touched.current.add(key);
     setChecked((c) => new Set(c).add(key));
     setDrafts((d) => ({ ...d, [kind]: '' }));
-    setErr('');
+    setErr(null);
   };
   return (
     <form id={formId} data-testid="identity-form" onSubmit={(e) => {
@@ -424,7 +446,8 @@ export function IdentityPicker({ snap, onSubmit, busy, submitLabel = 'Save', hid
       for (const k of KINDS) {
         const v = drafts[k.kind].trim();
         if (!v) continue;
-        if (k.kind === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return setErr('That doesn\'t look like an email address.');
+        const say = bad(k.kind, v);
+        if (say) return setErr({ at: k.kind, say });
         if (!rows.some((r) => r.key === keyOf(k.kind, v))) typed.push({ key: keyOf(k.kind, v), kind: k.kind, value: v, sources: [{ label: 'Added by you' }], checked: true, isNew: false, strong: true });
       }
       const all = [...rows, ...typed];
@@ -435,7 +458,7 @@ export function IdentityPicker({ snap, onSubmit, busy, submitLabel = 'Save', hid
         setDrafts({ name: '', email: '', username: '', phone: '' });
       }
       const id = buildIdentity(all, ticked);
-      if (!id.names.length || !id.emails.length) return setErr(`Add ${!id.names.length && !id.emails.length ? 'your name and an email address' : !id.names.length ? 'your name' : 'an email address'}: they're how your messages are told apart from everyone else's.`);
+      if (!id.names.length || !id.emails.length) return setErr({ at: id.names.length ? 'email' : 'name', say: `Add ${!id.names.length && !id.emails.length ? 'your name and an email address' : !id.names.length ? 'your name' : 'an email address'}: they're how your messages are told apart from everyone else's.` });
       const dismissed = all.filter((r) => !ticked.has(r.key) && r.sources.some((x) => x.label !== 'Added by you')).map((r) => r.key);
       onSubmit(id, dismissed);
     }}>
@@ -455,15 +478,15 @@ export function IdentityPicker({ snap, onSubmit, busy, submitLabel = 'Save', hid
               ))}
               <div className="cand-add">
                 <input id={`add-${k.kind}`} type="text" placeholder={`${k.add}…`} value={drafts[k.kind]} disabled={!!locked} title={locked ?? undefined}
-                  onChange={(e) => setDrafts({ ...drafts, [k.kind]: e.target.value })}
+                  onChange={(e) => { setDrafts({ ...drafts, [k.kind]: e.target.value }); setErr(null); }}
                   onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); add(k.kind); } }} />
                 <Button onClick={() => add(k.kind)} testAction={`add-${k.kind}`} disabled={!!locked} title={locked ?? undefined}>Add</Button>
               </div>
+              {err?.at === k.kind && <div ref={wrong} className="form-error error cand-error" role="alert">{err.say}</div>}
             </div>
           </Group>
         );
       })}
-      {err && <div className="form-error error" style={{ padding: '8px 2px 0' }}>{err}</div>}
       {locked && <div className="note" data-testid="identity-locked"><Glyph name="info" size={13} /><span>{locked}</span></div>}
       {!hideSubmit && <div style={{ marginTop: 14 }}><Button kind="primary" type="submit" disabled={busy || !!locked} title={locked ?? undefined}>{submitLabel}</Button></div>}
     </form>
@@ -610,7 +633,7 @@ export function InboxButton({ view, action }: { view: SourceView; action: Action
 // What starts Claude in your browser.
 const AGENT_ACTIONS = new Set(['agent-request', 'agent-download', 'agent-continue']);
 
-// A Do It for Me button anywhere (the Setup Assistant's export pages): asks the first time, like the detail page does.
+// A Do It for Me button in a list (In Progress): asks the first time, like the detail page does.
 export function AgentButton({ snap, id, action, size }: { snap: Snapshot; id: string; action: Action; size?: 'small' }) {
   const [optIn, setOptIn] = useState(false);
   const [gate, setGate] = useState<Gate>(null);
@@ -639,20 +662,7 @@ export function Detail({ snap, view, onActed, onExplore }: { snap: Snapshot; vie
   const [reply, setReply] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [log, setLog] = useState<string[]>([]);
   const [over, setOver] = useState(false);
-
-  useEffect(() => {
-    if (view.section !== 'working') return;
-    let live = true;
-    const tick = () => void api.jobLog(view.id).then((l) => live && setLog(l));
-    tick();
-    const t = setInterval(tick, 1000);
-    return () => {
-      live = false;
-      clearInterval(t);
-    };
-  }, [view.id, view.section]);
 
   // A source that needs a single input (password, identity) shows the form right away.
   useEffect(() => {
@@ -689,6 +699,7 @@ export function Detail({ snap, view, onActed, onExplore }: { snap: Snapshot; vie
   // A form that's open already is its own button: the same action above it would only open it again.
   const actions = view.actions.filter((a) => !(form && a.id === form.id && (a.input === 'password' || a.input === 'identity')));
   // Read-only mode: only what looks or opens a page works; the rest is disabled, and says why.
+  const start = starts(view.first, new Date());
   const locked = snap.readOnly && !snap.demo;
   const off = (id: string) => locked && !READ_ONLY_OK.has(id);
   const answer = view.actions.find((a) => a.input === 'reply');
@@ -745,7 +756,7 @@ export function Detail({ snap, view, onActed, onExplore }: { snap: Snapshot; vie
       {view.section === 'done' && view.records > 0 && (
         <Group title="Details">
           <div className="kv"><span>Records</span><span>{count(view.records)}</span></div>
-          <div className="kv"><span>Since</span><span>{view.first ? view.first.slice(0, 4) : '—'}</span></div>
+          <div className="kv"><span>{start.label}</span><span>{start.value || '—'}</span></div>
           <div className="kv"><span>Last read</span><span>{view.ranAt ? ago(view.ranAt, new Date()) : '—'}</span></div>
         </Group>
       )}
@@ -762,10 +773,6 @@ export function Detail({ snap, view, onActed, onExplore }: { snap: Snapshot; vie
         <Group title="Parts">
           {view.parts.map((p) => <div className="kv" key={p.name}><span>{prettySource(p.name)}</span><span>{count(p.records)}</span></div>)}
         </Group>
-      )}
-
-      {view.section === 'working' && log.length > 0 && (
-        <Group title="Progress"><div className="log" data-testid="log">{log.slice(-60).join('\n')}</div></Group>
       )}
 
       {view.notes && view.notes.length > 0 && (

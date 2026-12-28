@@ -156,6 +156,13 @@ class AskTools(unittest.TestCase):
         self.assertNotIn("hunter2", wifi)
         self.assertIn("[redacted password]", wifi)
 
+    def test_search_filters_are_as_written(self):
+        """A % or _ in a name is that character: "g_ace" isn't Grace, and "%" isn't everyone."""
+        for bad in ({"author": "g_ace"}, {"author": "%"}, {"thread": "Grace_Hopper"}, {"source": "i_essage"}, {"kind": "m_ssage"}):
+            self.assertIn("No matches", self.call("search", **bad)["text"], bad)
+        for good in ({"author": "grace"}, {"thread": "ace Hop"}, {"source": "imess"}, {"kind": "message"}):
+            self.assertIn("Tasca", self.call("search", **good)["text"], good)
+
     def test_python_reads_records_but_nothing_else(self):
         r = self.call("python", code="print(len(sql('select * from records')), sum(1 for _ in records('calendar')))")
         self.assertEqual(r["text"].strip(), "7 2", r["text"])
@@ -189,6 +196,48 @@ class AskTools(unittest.TestCase):
         self.assertIn("redacted", rest)
         self.assertTrue(self.call("read_file", rowid=self.rowid("calendar"))["error"])  # points to no file
         self.assertTrue(self.call("read_file", rowid=999999)["error"])
+
+    def test_a_long_file_paged_through_is_read_whole(self):
+        """Every page is as long as it can be, and the next one starts where it ended: nothing falls between two."""
+        with tempfile.TemporaryDirectory() as tmp:
+            corpus = Path(make_fixtures.ask_corpus(Path(tmp).resolve() / "corpus"))
+            words = "".join(f"[{i:05d}] and so on, " for i in range(3000))
+            (corpus / "files").mkdir(exist_ok=True)
+            (corpus / "files/long.txt").write_text(words)
+            with sqlite3.connect(corpus / "corpus.db") as con:
+                rowid = con.execute("select rowid from records where source = 'documents' limit 1").fetchone()[0]
+                con.execute("update records set meta = ? where rowid = ?", (json.dumps({"files": ["files/long.txt"]}), rowid))
+            read, offset = "", 0
+            while offset is not None:
+                p = subprocess.run([sys.executable, str(TOOLS), "call", "read_file"], input=json.dumps({"rowid": rowid, "offset": offset, "length": 20000}),
+                                   capture_output=True, text=True, env={**self.env, "CORPUS_DIR": str(corpus)}, timeout=60)
+                head, part = json.loads(p.stdout)["text"].split("\n\n", 1)
+                read += part
+                offset = int(head.rsplit("offset=", 1)[1].rstrip(")")) if "offset=" in head else None
+            self.assertEqual(read, words)
+
+    def test_a_path_in_an_exports_words_isnt_read(self):
+        """A record's path leads outside the library only when this Mac's own collectors wrote it: an export can say anything."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            corpus = Path(make_fixtures.ask_corpus(root / "corpus"))
+            home = root / "home"
+            home.mkdir()
+            (home / "notes.txt").write_text("somewhere else on this Mac")
+            env = {**self.env, "HOME": str(home), "CORPUS_DIR": str(corpus)}
+
+            def read(source, meta):
+                with sqlite3.connect(corpus / "corpus.db") as con:
+                    con.execute("delete from records where id = 'planted'")
+                    rowid = con.execute("insert into records (source, id, kind, meta) values (?, 'planted', 'message', ?)", (source, json.dumps(meta))).lastrowid
+                p = subprocess.run([sys.executable, str(TOOLS), "call", "read_file"], input=json.dumps({"rowid": rowid}), capture_output=True, text=True, env=env, timeout=60)
+                return json.loads(p.stdout)
+            for path in (str(home / "notes.txt"), "~/notes.txt"):
+                for source, meta in (("slack", {"files": [path]}), ("imported_documents", {"path": path}), ("notion_export", {"path": path}), ("a_service", {"files": [path]})):
+                    r = read(source, meta)
+                    self.assertTrue(r["error"], (source, path))
+                    self.assertNotIn("somewhere else", r["text"])
+                self.assertIn("somewhere else on this Mac", read("documents", {"path": path})["text"])  # a file of yours, where it is
 
     def test_iphone_files_through_the_library_link(self):
         """The decrypted mirror lives outside the corpus, linked at raw/iphone; its referenced attachments are readable,

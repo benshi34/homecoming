@@ -30,6 +30,7 @@ Record schema (keys with None values are dropped):
 """
 
 import datetime as dt
+import fcntl
 import io
 import json
 import os
@@ -41,8 +42,12 @@ import sys
 import tempfile
 import unicodedata
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
+from full_disk_access import guard
+
+guard()  # nothing macOS would ask about is read until Full Disk Access is on
 ROOT = Path(__file__).resolve().parent.parent
 CORPUS = Path(os.environ.get("CORPUS_DIR", ROOT / "corpus"))
 RAW = CORPUS / "raw"
@@ -55,11 +60,29 @@ LIB = HOME / "Library"
 # Decrypted iPhone backup, mirrored as <domain>/<relativePath> by iphone_backup.py (corpus/raw/iphone is a
 # symlink to ~/Library/Application Support/q1_user_model/iphone, outside iCloud Drive).
 IPHONE = RAW / "iphone" / "files"
+# Google Photos' folder in a Takeout, which names it in the account's language (imports.py reads it, bridge.py tells it from the rest).
+GOOGLE_PHOTOS = r"Google (?:Photos|Fotos|Foto['’_]s|Foto|Zdjęcia|Фото|Фотографии|Fotoğraflar|Bilder|Kuvat|フォト|포토|相册|相簿)|Zdjęcia Google|صور Google"
 
 
 def phone(domain, rel=""):
     """A file (or folder) from the decrypted iPhone backup, e.g. phone("HomeDomain", "Library/SMS/sms.db")."""
     return IPHONE / domain / rel
+
+
+# iLEAPP's results (ileapp.py): a folder for each backup it ran on, named as the backup's own folder is.
+ILEAPP_RUNS = LIB / "Application Support/q1_user_model/ileapp"
+
+
+def ileapp_runs():
+    """iLEAPP's results for the device whose backup was decrypted last (iphone_backup.py's backup.json; Finder names an
+    older backup of the same one <its id>-<date>): every device's when that isn't known."""
+    try:
+        d = json.loads((IPHONE.parent / "backup.json").read_text())
+        ids = {str(d[k]) for k in ("backup", "udid") if d.get(k)}
+    except (OSError, ValueError, AttributeError):
+        ids = set()
+    runs = sorted(p for p in ILEAPP_RUNS.glob("*") if p.is_dir())
+    return [p for p in runs if p.name in ids or any(p.name.startswith(f"{i}-") for i in ids)] if ids else runs
 
 
 def phone_unencrypted():
@@ -153,6 +176,41 @@ def read_manifest():
 
 def write_manifest(manifest):
     write_atomic(MANIFEST, json.dumps(manifest, indent=2, sort_keys=True))
+
+
+_HELD = {}  # library folder -> [its lock file, how many times it's held here]
+FORGETTING = "forgetting_phone"  # a file in the library while a phone is being taken out of it (forget_phone.py)
+
+
+@contextmanager
+def library_lock():
+    """One process at a time writes to a library: the app's jobs, run_all.py and a connector run by itself share its temp
+    files, manifest and index, so each waits for the one before. A job holds it from its first source to the index; within
+    a process it can be taken again (by each Writer). On a disk that can't lock, there's none, as before. Whoever takes it
+    first finishes taking out a phone, if that was cut short."""
+    folder = NORM.parent  # wherever a test points that
+    if folder in _HELD:
+        _HELD[folder][1] += 1
+    else:
+        folder.mkdir(parents=True, exist_ok=True)
+        f = open(folder / ".lock", "a")
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("Something else is updating this library: waiting for it to finish.", flush=True)
+            fcntl.flock(f, fcntl.LOCK_EX)
+        except OSError:
+            pass
+        _HELD[folder] = [f, 1]
+    try:
+        if _HELD[folder][1] == 1 and (folder / FORGETTING).exists():
+            import forget_phone
+            forget_phone.finish()
+        yield
+    finally:
+        _HELD[folder][1] -= 1
+        if not _HELD[folder][1]:
+            _HELD.pop(folder)[0].close()
 
 
 ID_AT_START = re.compile(rb'^\{"id": ("(?:[^"\\]|\\.)*")')  # Writer writes each record's id first
@@ -497,6 +555,48 @@ def cut_text(text, limit, what, reason="text_cut", **how):
     return text
 
 
+def record_of(source, rec):
+    """A record as it's written: its fields in order, its times in UTC, nothing empty."""
+    rec = {**rec, "source": source, "id": str(rec.get("id"))}
+    if isinstance(rec.get("text"), str):
+        rec["text"] = rec["text"].replace("\x00", "").strip()
+    for key in ("ts", "ts_end"):
+        rec[key] = norm_ts(rec.get(key))
+    return {k: rec[k] for k in FIELDS if rec.get(k) not in (None, "", [], {})}
+
+
+def write_record(f, rec):
+    line = json.dumps(rec, ensure_ascii=False, default=str)
+    try:
+        f.write(line + "\n")
+    except UnicodeEncodeError:  # half an emoji: replaced, rather than the whole source failing
+        f.write(LONE_SURROGATE.sub("\ufffd", line) + "\n")
+
+
+def copy_of(rec):
+    """Which device's copy a record came from: "mac" or "iphone" (Messages, calls), or None."""
+    meta = rec.get("meta")
+    return meta.get("copy") if isinstance(meta, dict) else None
+
+
+def mac_copies(source):
+    return NORM.parent / "mac_copies" / f"{source}.jsonl"
+
+
+def has_phones(path):
+    """Whether a source's file has records from the iPhone's copy (looked for as text: no record is parsed)."""
+    try:
+        with open(path, "rb") as f:
+            return any(b'"copy": "iphone"' in line for line in f)
+    except OSError:
+        return False
+
+
+def progress(done, total):
+    """How far a long read has come (messages, files): the app draws it (desktop/py/bridge.py puts its own here). Nothing
+    in Terminal."""
+
+
 class Writer:
     """Writes normalized records for one source and records stats in the manifest, including the
     parser (file:function) and code version that produced them."""
@@ -520,8 +620,12 @@ class Writer:
         self.notes = {}  # parser-reported facts for the manifest (rows skipped, duplicates dropped, ...)
         self.chars = 0  # characters of text kept, for the left-out report's proportions
         self.left = LeftOut(source)
+        self.macs = set()  # ids of the Mac's own copies written (record's meta.copy)
+        self.aside, self.aside_ids = None, set()  # mac_copies/<source>.jsonl, once there's something for it (set_aside)
+        self.lock = library_lock()
 
     def __enter__(self):
+        self.lock.__enter__()
         NORM.mkdir(parents=True, exist_ok=True)
         self.tmp = self.path.with_suffix(".jsonl.tmp")
         self.f = open(self.tmp, "w", encoding="utf-8")
@@ -546,26 +650,31 @@ class Writer:
         doesn't restore a copy written by an earlier run."""
         self.seen.add(str(rid))
 
+    def set_aside(self, **rec):
+        """The Mac's own copy of a record the iPhone's copy is kept over (a message or a call both have), as add() takes it:
+        kept in mac_copies/<source>.jsonl, and put back if what was read from the phone is taken out (forget_phone.py)."""
+        rid = str(rec["id"])
+        if rid in self.aside_ids:
+            return
+        self.aside_ids.add(rid)
+        if self.aside is None:
+            path = mac_copies(self.source)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.aside = open(path.with_suffix(".jsonl.tmp"), "w", encoding="utf-8")
+        write_record(self.aside, record_of(self.source, rec))
+
     def add(self, **rec):
         unknown = set(rec) - set(FIELDS)
         if unknown:
             raise ValueError(f"unknown fields {unknown}")
-        rec["source"] = self.source
         rid = str(rec.get("id"))
         if rec.get("id") is None or rid in self.seen:
             raise ValueError(f"missing or duplicate id {rid!r} in {self.source}")
+        out = record_of(self.source, rec)
         self.seen.add(rid)
-        rec["id"] = rid
-        if isinstance(rec.get("text"), str):
-            rec["text"] = rec["text"].replace("\x00", "").strip()
-        for key in ("ts", "ts_end"):
-            rec[key] = norm_ts(rec.get(key))
-        out = {k: rec[k] for k in FIELDS if rec.get(k) not in (None, "", [], {})}
-        line = json.dumps(out, ensure_ascii=False, default=str)
-        try:
-            self.f.write(line + "\n")
-        except UnicodeEncodeError:  # half an emoji: replaced, rather than the whole source failing
-            self.f.write(LONE_SURROGATE.sub("�", line) + "\n")
+        write_record(self.f, out)
+        if copy_of(out) == "mac":
+            self.macs.add(rid)
         self.count += 1
         self.chars += len(out.get("text") or "")
         kind = out.get("kind", "?")
@@ -576,9 +685,37 @@ class Writer:
             self.last = ts if self.last is None or ts > self.last else self.last
 
     def __exit__(self, exc_type, exc, tb):
+        try:
+            return self._finish(exc_type)
+        finally:
+            self.lock.__exit__(None, None, None)
+
+    def _finish_aside(self):
+        """The Mac's copies set aside before, kept with this run's."""
+        if self.aside is None:
+            return
+        path = mac_copies(self.source)
+        if path.exists():
+            with path.open(encoding="utf-8", errors="replace") as before:
+                for line in before:
+                    try:
+                        rid = str(json.loads(line).get("id"))
+                    except (ValueError, AttributeError):
+                        continue
+                    if rid not in self.aside_ids:
+                        self.aside.write(line if line.endswith("\n") else line + "\n")
+        self.aside.flush()
+        os.fsync(self.aside.fileno())
+        self.aside.close()
+        os.replace(self.aside.name, path)
+
+    def _finish(self, exc_type):
         if exc_type:
             self.f.close()
             self.tmp.unlink(missing_ok=True)
+            if self.aside:
+                self.aside.close()
+                Path(self.aside.name).unlink(missing_ok=True)
             self.left.close(failed=True)
             return False
         # Accumulate: keep records from earlier runs that the source no longer has
@@ -605,6 +742,9 @@ class Writer:
                         if ts:
                             self.first = ts if self.first is None or ts < self.first else self.first
                             self.last = ts if self.last is None or ts > self.last else self.last
+                    elif copy_of(old) == "mac" and str(old.get("id")) not in self.macs:
+                        self.set_aside(**old)  # the iPhone's copy takes its place
+        self._finish_aside()  # before the records that take their place
         self.f.flush()
         os.fsync(self.f.fileno())
         self.f.close()

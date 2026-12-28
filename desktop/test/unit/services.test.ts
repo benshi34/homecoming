@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { BY_ID, CATALOG, refreshServices, reservedFolders, SERVICE_WAIT, serviceKey, serviceSource, setServices } from '../../src/shared/catalog.ts';
-import { accountChoices } from '../../src/shared/progress.ts';
+import { BY_ID, CATALOG, isAccount, refreshServices, reservedFolders, SERVICE_WAIT, serviceKey, serviceSource, setServices } from '../../src/shared/catalog.ts';
 import type { ServiceEntry } from '../../src/shared/types.ts';
-import { actionIds, hoursAgo, state, stats, view, views } from './helpers.ts';
+import { actionIds, hoursAgo, state, stats, view } from './helpers.ts';
 
 const wattpad: ServiceEntry = { id: 'svc_wattpad', slug: 'wattpad', name: 'Wattpad', folder: 'wattpad', domains: ['wattpad.com'],
   site: 'https://www.wattpad.com', email: 'privacy@wattpad.example', addedAt: hoursAgo(5), from: 'you' };
@@ -15,7 +14,7 @@ test('a service you add becomes a web source that keeps whatever its download ho
   const s = serviceSource(wattpad);
   assert.equal(s.group, 'web');
   assert.equal(s.custom, 'you');
-  assert.deepEqual(s.produces, ['wattpad', 'wattpad_other', 'wattpad_files'], 'read with a mapping, else by the catch-alls');
+  assert.deepEqual(s.produces, ['wattpad', 'wattpad_other', 'wattpad_files', 'wattpad_calendar'], 'read with a mapping, else by the catch-alls');
   assert.equal(s.importDir, 'wattpad');
   assert.deepEqual(s.waitHours, SERVICE_WAIT);
   assert.equal(s.url, 'https://www.wattpad.com', 'no export page known: its home page');
@@ -74,5 +73,5 @@ test('its status: not asked yet, asked, then collected', () => {
   const done = view('svc_wattpad', { state: st(), stats: { ...stats({ wattpad_other: { count: 40 } }), facets: { imported_documents: { wattpad: 2, linkedin: 9 } } } });
   assert.equal(done.section, 'done');
   assert.equal(done.records, 42, 'its documents count too, and only its own');
-  assert.ok(accountChoices(views({ state: st() })).some((v) => v.id === 'svc_wattpad'), 'it is on the Accounts page');
+  assert.ok(isAccount(done), 'an account like the rest');
 });

@@ -11,7 +11,7 @@ Then by that day itself (ideas.json): the time of year ("how was 2022 for you ov
 Then the study's 100 everyday prompts as openers, in an order kept for each person and you; with a past you, more of
 the ones whose answer moves over the years, the ones worth asking every you on the slider.
 
-Each idea is {"text", "why", "kind"}: the text to put in the box, and where it came from, in words."""
+Each idea is {"text", "why", "kind"}: the text to put in the box, and where it came from, in words ("" for an everyday one)."""
 
 import datetime as dt
 import hashlib
@@ -214,17 +214,17 @@ def trip(rows, today):
     return {"text": f"how's {place}??" if still else f"how was {place}??", "why": f"{n} of your photos in {place}, the last {short(last[place])}", "kind": "trip"}
 
 
-def on_the_day(now, past):
+def on_the_day(now):
     """By the day itself: the time of year, then the weekday and the hour (ideas.json dates and week)."""
     md = now.strftime("%m-%d")
     out = []
     for d in OPENERS["dates"]:
         inside = d["from"] <= md <= d["to"] if d["from"] <= d["to"] else (md >= d["from"] or md <= d["to"])
         if inside:
-            out += [{"text": t.format(year=now.year, next_year=now.year + 1), "why": f"It's {d['why']} for this you" if past else f"It's {d['why']}", "kind": "date"} for t in d["texts"]]
+            out += [{"text": t.format(year=now.year, next_year=now.year + 1), "why": f"It's {d['why']}", "kind": "date"} for t in d["texts"]]
     for w in OPENERS["week"]:
         if now.weekday() in w.get("days", ()) or now.hour in w.get("hours", ()):
-            out += [{"text": t, "why": f"{now.strftime('%A')} {now.strftime('%-I %p').lower()} on this you's clock" if past else f"It's {now.strftime('%A')}", "kind": "date"} for t in w["texts"]]
+            out += [{"text": t, "why": f"It's {now.strftime('%A')}", "kind": "date"} for t in w["texts"]]
     return out
 
 
@@ -240,7 +240,7 @@ def everyday(seed, past):
         while moving or still:
             items += moving[:2] + still[:1]
             moving, still = moving[2:], still[1:]
-    return [{"text": x["text"], "why": f"Everyday prompt · {x['theme']}", "kind": "everyday"} for x in items], rng
+    return [{"text": x["text"], "why": "", "kind": "everyday"} for x in items], rng
 
 
 def ideas(con, person, thread, now, day_of, seed, past=False, mine=()):
@@ -257,7 +257,7 @@ def ideas(con, person, thread, now, day_of, seed, past=False, mine=()):
     # The library's last text of all (not only before this you's time): later than today unless it hasn't been read since.
     latest = con.execute("select max(ts) from records where kind = 'message'").fetchone()[0]
     library = [x for x in (plans(thread, today, who), together(rows, today, person, mine), left_off(thread, today, person, latest and day_of(latest)), trip(rows, today)) if x]
-    days = on_the_day(now, past)
+    days = on_the_day(now)
     common, rng = everyday(seed, past)
     rng.shuffle(days)
     first = library[:FROM_LIBRARY] + days[:1]

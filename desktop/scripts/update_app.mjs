@@ -7,7 +7,8 @@
 // new (CHANGELOG.md); the app shows it too, the first time it opens. Your library and progress are kept elsewhere, so
 // they stay.
 // --no-install: the code and its packages only, for running from source (npm start).
-// --status FILE: where it is, as JSON ({ state: running | done | failed, step, message }), for the app's Update sheet.
+// --status FILE: where it is, as JSON ({ state: running | done | failed, step, message }), for the app's Update sheet. What
+// went wrong is said there in plain words, without what git or npm said: that's printed here.
 // --open: opens the new Homecoming once it's in place (Update quits the app to replace it).
 // HOMECOMING_APPLICATIONS: where install_app.mjs puts the app (tests).
 
@@ -27,7 +28,7 @@ const statusFile = arg('--status');
 const open = args.includes('--open');
 const passOn = [...(noInstall ? ['--no-install'] : []), ...(statusFile ? ['--status', statusFile] : []), ...(open ? ['--open'] : [])];
 const here = `cd ${REPO.replace(os.homedir(), '~')}`;
-const again = statusFile ? 'Click Try Again to try once more.' : 'Run npm run update again to try once more.';
+const again = statusFile ? 'click Try Again' : 'run npm run update again';
 
 // Where it is, for the app (--status): written whole each time, so it's never read half-written.
 const status = (s) => {
@@ -40,9 +41,9 @@ const step = (s) => {
   status({ state: 'running', step: s });
 };
 const say = (s) => console.log(`\n${s}`);
-const fail = (why) => {
+const fail = (why, inApp = why) => {
   console.error(`\n${why}`);
-  status({ state: 'failed', message: why });
+  status({ state: 'failed', message: inApp });
   process.exit(1);
 };
 // Never asking for a password in Terminal: GitHub's copy is public, so a question means something's wrong.
@@ -102,6 +103,33 @@ function installedCommit() {
   return null;
 }
 
+// One update at a time in this folder, whoever started it (the app or Terminal), until the new app is in place: two would
+// build over each other. The lock says whose it is; one left by an update that's gone is taken over.
+function lockUpdates() {
+  const file = out('rev-parse', '--path-format=absolute', '--git-path', 'homecoming-update.lock');
+  if (!file) return;
+  for (let i = 0; i < 2; i++) {
+    try {
+      fs.writeFileSync(file, String(process.pid), { flag: 'wx' });
+      process.on('exit', () => fs.rmSync(file, { force: true }));
+      return;
+    } catch (e) {
+      if (e.code !== 'EEXIST') return; // git will say what's wrong with this folder
+    }
+    const pid = Number(fs.readFileSync(file, 'utf8'));
+    const ran = pid ? spawnSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }).stdout : '';
+    if (ran.includes('update_app.mjs')) break;
+    fs.rmSync(file, { force: true });
+  }
+  fail(`Homecoming is already being updated from this folder. Nothing was changed. Once that's done, ${again}.`);
+}
+
+// npm ci writes this file last, so with one as new as the list of packages, they're all there.
+function packagesReady() {
+  const at = (f) => fs.statSync(path.join(DESKTOP, f), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+  return at('node_modules/.package-lock.json') >= at('package-lock.json') && at('node_modules/.package-lock.json') > 0;
+}
+
 // ---------------------------------------------------------------- before: is there anything to update, and nothing in the way
 
 if (!from) {
@@ -112,6 +140,7 @@ To update it: on github.com/benshi34/homecoming, click Code, then Download ZIP. 
 folder (${REPO.replace(os.homedir(), '~')}). If you run it from source, move this folder's corpus/ (everything you've
 collected) into the new one first. Then, in the new folder's desktop/:  npm ci && npm run install-app  (or npm start)`);
   }
+  lockUpdates();
   const branch = out('symbolic-ref', '--short', '-q', 'HEAD');
   const upstream = out('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}');
   if (!branch || !upstream) {
@@ -123,20 +152,20 @@ To go back to Homecoming's own:  ${here} && git checkout main`);
   if (changed) {
     const files = changed.split('\n');
     const lock = files.length === 1 && files[0] === 'desktop/package-lock.json';
-    fail(`${lock ? 'desktop/package-lock.json has changed here (npm install does that; npm ci doesn\'t)'
+    fail(`${lock ? 'desktop/package-lock.json has changed here'
       : `You've changed ${files.length === 1 ? 'a file' : 'files'} here`}, and the new version would replace ${files.length === 1 ? 'it' : 'them'}:
 ${indent(files.join('\n'))}
 Nothing was changed. To update anyway:
   - put ${files.length === 1 ? 'it' : 'them'} back as ${files.length === 1 ? 'it was' : 'they were'}:  ${here} && git checkout -- ${lock ? 'desktop/package-lock.json' : '.'}
   - or keep your changes aside:  ${here} && git stash   (git stash pop brings them back after)
-Then run npm run update again.`);
+Then ${again}.`);
   }
 
-  step(`Getting the new version from GitHub (${upstream})…`);
+  step('Getting the new version…');
   const fetched = git('fetch', '--quiet');
   if (fetched.status !== 0) {
     fail(`Couldn't get the new version from GitHub (are you online?). Nothing was changed. What git said:
-${indent(fetched.stderr || 'nothing')}`);
+${indent(fetched.stderr || 'nothing')}`, 'Couldn\'t get the new version, so nothing was changed. Check that you\'re online, then click Try Again.');
   }
   const ahead = Number(out('rev-list', '--count', '@{u}..HEAD') ?? 0);
   const behind = Number(out('rev-list', '--count', 'HEAD..@{u}') ?? 0);
@@ -150,21 +179,24 @@ the README says. Or, if you know git, put your commits on top of the new version
   if (!behind) {
     const have = installedCommit();
     const head = out('rev-parse', '--short=7', 'HEAD');
-    if (noInstall || (have && head && head === have)) {
+    if (noInstall ? packagesReady() : have && head && head === have) {
       say(`Homecoming is up to date: version ${versionAt()}${head ? ` (${head})` : ''}.`);
       status({ state: 'done', step: `Homecoming is up to date: version ${versionAt()}.` });
       process.exit(0);
     }
-    say(have === null ? 'The code is up to date, and Homecoming isn\'t in Applications yet: building it now.'
+    say(noInstall ? 'The code is up to date, but its packages aren\'t all there: getting them now.' : have === null ? 'The code is up to date, and Homecoming isn\'t in Applications yet: building it now.'
       : 'The code is up to date, but the Homecoming in Applications isn\'t built from it: building it now.');
   } else {
     // git pull --ff-only, as two steps: fetched above, then moved forward to it. Only ever forward.
     const merged = git('merge', '--ff-only', '--quiet', '@{u}');
     if (merged.status !== 0) {
       const untracked = /untracked working tree files would be overwritten/.test(merged.stderr);
-      fail(`${untracked ? 'Files here that git doesn\'t keep track of are in the way of the new version. Move them somewhere else, then run npm run update again.'
+      const inWay = merged.stderr.split('\n').filter((l) => l.startsWith('\t')).map((l) => l.trim()).join('\n'); // git lists them, indented
+      fail(`${untracked ? `Files here that git doesn't keep track of are in the way of the new version. Move them somewhere else, then ${again}.`
         : 'Couldn\'t move this copy to the new version.'} Nothing was changed. What git said:
-${indent(merged.stderr || merged.stdout || 'nothing')}`);
+${indent(merged.stderr || merged.stdout || 'nothing')}`, untracked ? `Some files are in the way of the new version, in ${REPO.replace(os.homedir(), '~')}:
+${indent(inWay)}
+Nothing was changed. Move them somewhere else, then click Try Again.` : 'The new version couldn\'t be put in place, so nothing was changed. Click Try Again.');
     }
     console.log(`Got version ${versionAt()} (${out('rev-parse', '--short=7', 'HEAD')}).`);
   }
@@ -177,16 +209,19 @@ ${indent(merged.stderr || merged.stdout || 'nothing')}`);
 
 const was = from === out('rev-parse', 'HEAD') ? null : versionAt(from);
 const now = versionAt();
-step('Installing its packages (npm ci)…');
+step('Getting what it needs…');
 const ci = spawnSync('npm', ['ci', '--no-audit', '--no-fund'], { cwd: DESKTOP, stdio: 'inherit' });
 if (ci.status !== 0) {
   fail(`Installing its packages didn't work (what went wrong is above). The code is updated; the Homecoming in Applications is
-still the one you had. ${again}`);
+still the one you had. To try once more, ${again}.`, 'Couldn\'t get what the new version needs, so you still have the one you had. Check that you\'re online, then click Try Again.');
 }
 if (!noInstall) {
-  step(`Building Homecoming${now ? ` ${now}` : ''} and putting it in Applications (about five minutes)…`);
+  step('Putting it together (about five minutes)…');
   const built = spawnSync(process.execPath, [path.join(DESKTOP, 'scripts', 'install_app.mjs'), ...(open ? ['--open'] : [])], { stdio: 'inherit' });
-  if (built.status !== 0) fail(`The code is updated, but Homecoming wasn't built (what went wrong is above). The one in Applications is still the one you had. ${again}`);
+  if (built.status !== 0) {
+    fail(`The code is updated, but Homecoming wasn't built (what went wrong is above). The one in Applications is still the one you had. To try once more, ${again}.`,
+      'The new version couldn\'t be put together, so you still have the one you had. Click Try Again.');
+  }
 }
 
 const notes = was && now && newer(now, was) ? whatsNew(was, now) : '';

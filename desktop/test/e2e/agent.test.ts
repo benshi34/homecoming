@@ -7,9 +7,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
-import { act, clickAction, confirmClaudeSheet, DESKTOP, find, launch, type Running, type Sandbox, sandbox, sandboxEnv, selectSource, shot, snap, until } from './harness.ts';
+import { execFileSync } from 'node:child_process';
+import { PY } from '../python.ts';
+import { act, clickAction, confirmClaudeSheet, DESKTOP, find, launch, mailComes, type Running, type Sandbox, sandbox, sandboxEnv, selectSource, shot, snap, until } from './harness.ts';
 
 let sb: Sandbox;
 let run: Running;
@@ -26,7 +27,8 @@ before(async () => {
       { steps: ['Opening Instagram\'s export page', 'Instagram wants you to sign in first'], result: 'needs_you Sign in to Instagram in Chrome.', sleep: 1.5 },
       { steps: ['Choosing all your information, all time, JSON', 'Starting the export'], email: 'ada.work@example.com', result: 'requested', sleep: 0.4 },
     ],
-    download: [{ steps: ['Opening the download link', 'Downloading part 1 of 1'], result: 'downloading', sleep: 0.3 }],
+    // Instagram's, Facebook's, then Google's, which is still at it as its file lands.
+    download: [...[1, 2].map(() => ({ steps: ['Opening the download link', 'Downloading part 1 of 1'], result: 'downloading', sleep: 0.3 })), { steps: ['Downloading part 1 of 1'], result: 'downloading', sleep: 6 }],
   }));
   run = await launch(sandboxEnv(sb, {
     UMP_NO_AUTORUN: '1', UMP_AGENT_CMD: path.join(DESKTOP, 'test/fakes/fake_claude_browser.py'), FAKE_BROWSER_PLAN: file('plan.json'),
@@ -41,28 +43,7 @@ after(async () => {
   sb?.cleanup();
 });
 
-// Apple Mail's index with one message, and the message itself, as Mail keeps them.
-function mailArrives(from: string, name: string, subject: string, html: string) {
-  const root = path.join(sb.home, 'Mail/V10');
-  fs.mkdirSync(path.join(root, 'MailData'), { recursive: true });
-  const db = new DatabaseSync(path.join(root, 'MailData/Envelope Index'));
-  db.exec(`create table if not exists messages (ROWID integer primary key, sender integer, subject integer, summary integer, date_received integer, mailbox integer, deleted integer default 0);
-    create table if not exists addresses (ROWID integer primary key, address text, comment text);
-    create table if not exists subjects (ROWID integer primary key, subject text);
-    create table if not exists summaries (ROWID integer primary key, summary text);
-    create table if not exists mailboxes (ROWID integer primary key, url text);
-    insert or ignore into mailboxes values (1, 'imap://ACCOUNT-1/INBOX');`);
-  const id = ((db.prepare('select max(ROWID) as n from messages').get() as { n: number | null }).n ?? 0) + 1;
-  db.prepare('insert into addresses (ROWID, address, comment) values (?, ?, ?)').run(id, from, name);
-  db.prepare('insert into subjects (ROWID, subject) values (?, ?)').run(id, subject);
-  db.prepare('insert into summaries (ROWID, summary) values (?, ?)').run(id, subject);
-  db.prepare('insert into messages (ROWID, sender, subject, summary, date_received, mailbox) values (?, ?, ?, ?, ?, 1)').run(id, id, id, id, Math.floor(Date.now() / 1000) + 2); // Mail keeps whole seconds: after the request, as it would be
-  db.close();
-  const box = path.join(root, 'ACCOUNT-1/INBOX.mbox/0A1B/Data/Messages');
-  fs.mkdirSync(box, { recursive: true });
-  const msg = Buffer.from(`From: ${name} <${from}>\r\nSubject: ${subject}\r\nContent-Type: text/html; charset=utf-8\r\n\r\n${html}\r\n`);
-  fs.writeFileSync(path.join(box, `${id}.emlx`), Buffer.concat([Buffer.from(`${msg.length}\n`), msg, Buffer.from('<?xml version="1.0"?><plist version="1.0"><dict/></plist>')]));
-}
+const mailArrives = (...m: [from: string, name: string, subject: string, html: string]) => mailComes(sb.home, ...m);
 
 test('Do It for Me asks once, requests in Chrome, stops for a sign-in, and carries on when told', async () => {
   const p = run.page;
@@ -157,6 +138,31 @@ test('an export page opened from the app, then a clear "ready" email from the se
   await new Promise((r) => setTimeout(r, 1500));
   assert.equal(state().x?.readySignal, undefined, 'X\'s email had no download link: not sure enough without a request');
   assert.equal(find(await snap(p), 'x').requestedAt, undefined);
+});
+
+test('Google makes one every month: the next one\'s email, with nothing asked for again, starts its download, and it\'s read', async () => {
+  const p = run.page;
+  const g = (x: Awaited<ReturnType<typeof snap>>) => find(x, 'google_takeout');
+  await act(p, 'google_takeout', 'mark-requested');
+  fs.copyFileSync(sb.exports.google_takeout, path.join(sb.downloads, path.basename(sb.exports.google_takeout)));
+  await until(p, 'the first one in', (x) => g(x).section === 'done' && !x.jobs.length, 90_000);
+  await new Promise((r) => setTimeout(r, 1100));
+  mailArrives('googletakeout-noreply@google.com', 'Google Takeout', 'Your Google data is ready to download',
+    '<a href="https://takeout.google.com/manage/archive/next">Download your files</a>');
+  await until(p, 'downloading the next one', () => runs().some((r) => r.mode === 'download' && /theirs is the one with Mail.*the newest if there are several/.test(r.prompt)), 40_000);
+  assert.ok(opened().includes('notify: Your Google data is ready → google_takeout'));
+  assert.equal(g(await until(p, 'on its way', (x) => g(x).section === 'working')).section, 'working');
+  assert.ok((await snap(p)).log.some((l) => /its next export is ready/.test(l.line)));
+  const next = 'takeout-20250401T120000Z-1-001.zip';
+  const made = path.join(sb.home, next);
+  fs.copyFileSync(sb.exports.google_takeout, made);
+  execFileSync(PY, ['-c', 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "a"); z.writestr("Takeout/archive_browser.html", "April"); z.close()', made]);
+  fs.renameSync(made, path.join(sb.downloads, next));
+  assert.equal(find(await snap(p), 'google_takeout').actions.some((a) => a.id === 'agent-stop'), true, 'Claude is still at it');
+  await until(p, 'the next one in', () => fs.existsSync(path.join(sb.corpus, 'imports/takeout-20250401', next)), 60_000);
+  const s = await until(p, 'read', (x) => g(x).section === 'done' && !x.jobs.length, 90_000);
+  assert.equal(g(s).records, 5, 'nothing counted twice');
+  assert.deepEqual(run.errors, []);
 });
 
 // Another Mac: a fresh sandbox and app for a test of its own.

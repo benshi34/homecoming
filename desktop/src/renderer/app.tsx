@@ -5,19 +5,23 @@ import { type CSSProperties, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { setServices } from '../shared/catalog.ts';
 import { setPhoneRegion } from '../shared/identity.ts';
-import { offersMore, partOf } from '../shared/progress.ts';
 import type { Snapshot } from '../shared/types.ts';
 import type { Release } from '../shared/version.ts';
+import { AccessPanel, draggingUs } from './access.tsx';
+import { Unlocks } from './achievements.tsx';
 import { api } from './api.ts';
 import { Assistant } from './assistant.tsx';
 import { Celebrations } from './celebrate.tsx';
+import { GuidePanel } from './export_guide.tsx';
 import { ExportSheet } from './export_sheet.tsx';
+import { hasGuide } from '../shared/guides.ts';
 import { Glyph } from './icons.tsx';
-import { MainWindow, type Nav } from './main_window.tsx';
+import { isSources, MainWindow, type Nav } from './main_window.tsx';
 import { UpdateSheet } from './update_sheet.tsx';
 import { WhatsNewSheet } from './whats_new.tsx';
 import { animate, ReadOnly } from './ui.tsx';
 import { READ_ONLY_NOTE } from '../shared/status.ts';
+import { tutorialOn } from '../shared/tutorial.ts';
 
 // What changes the layout: which section each source is in, and the order. Status text alone doesn't.
 const layoutOf = (s: Snapshot) => s.sources.map((v) => `${v.id}:${v.section}:${v.blockedBy ?? ''}`).join('|');
@@ -25,35 +29,25 @@ const layoutOf = (s: Snapshot) => s.sources.map((v) => `${v.id}:${v.section}:${v
 function App() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [toasts, setToasts] = useState<{ id: number; text: string; kind: string; undo?: { sourceId: string; action: string }; about?: string }[]>([]);
-  // null: follow onboarding.done; 'more': opened to add the iPhone and accounts (its second part).
-  const [assistant, setAssistant] = useState<boolean | 'more' | null>(null);
+  const [assistant, setAssistant] = useState<boolean | null>(null); // null: follow onboarding.done
   const [exportOpen, setExportOpen] = useState(false); // Export Your Library
   // What's New: from the menu bar or General (this version's); and the one shown once after an update, closed.
   const [whatsNew, setWhatsNew] = useState<Release[] | null>(null);
   const [newSeen, setNewSeen] = useState(false);
   const [updateOpen, setUpdateOpen] = useState(false); // a newer Homecoming: its sheet
   const [adding, setAdding] = useState(false);
+  const [tutorial, setTutorial] = useState(false); // Help > Tutorial was chosen: the window begins it
+  const [teaching, setTeaching] = useState(false); // it's being gone through
   const [nav, setNav] = useState<Nav>('home');
   const [dragging, setDragging] = useState(false);
-  const [focus, setFocus] = useState<{ id: string; n: number } | null>(null); // a source to show (its notification was clicked)
+  const [focus, setFocus] = useState<{ id?: string; list?: Nav; n: number } | null>(null); // a source to show (its notification was clicked), or a list of them
   const layout = useRef('');
   // The Setup Assistant, opened again (from the toolbar or the menu): kept open across a restart until it's left.
   const openAssistant = () => {
     setAssistant(true);
     void api.onboarding({ open: true });
   };
-  // Its second part, from Home: where it was left, or from its start.
-  const openMore = (step: string | undefined) => {
-    setAssistant('more');
-    void api.onboarding({ open: true, ...(partOf(step) === 'more' ? {} : { step: 'iphone' }) });
-  };
-  // The menu's Setup Assistant, like the toolbar's: once setting up is done, the part still ahead, if it is.
   const onboardingNow = useRef<Snapshot['onboarding'] | null>(null);
-  const openSignpost = () => {
-    const o = onboardingNow.current;
-    if (o?.done && offersMore(o)) openMore(o.step);
-    else openAssistant();
-  };
   const showWhatsNew = () => void api.whatsNew('get').then((r) => r.length && setWhatsNew(r));
   const toMain = () => {
     setAssistant(false);
@@ -81,22 +75,27 @@ function App() {
     let n = 0;
     const offT = api.onToast((t) => {
       if (t.about === 'training' && document.querySelector('[data-testid=train-page]')) return; // it says so itself
+      if (!t.text) return setToasts((ts) => ts.filter((x) => x.kind !== 'error' || x.about !== t.about)); // it's read now: what went wrong before is over
       const id = ++n;
       // A newer one about the same source takes the older one's place (skipped, then set aside: only the last is so).
       setToasts((ts) => [...ts.filter((x) => x.text !== t.text && !(t.about && x.about === t.about)).slice(-2), { id, ...t }]);
       setTimeout(() => setToasts((ts) => ts.filter((x) => x.id !== id)), t.kind === 'error' || t.undo ? 9000 : 5000);
     });
     const offM = api.onMenu((cmd) => {
+      // The first time, the Setup Assistant stays until it's done: only what opens over it does.
+      const o = onboardingNow.current;
+      if (o && !o.done && !o.skippedAt && !['show-export', 'show-whats-new', 'show-update'].includes(cmd)) return;
       if (cmd === 'show-settings') animate(() => { toMain(); setNav('general'); });
       if (cmd === 'show-export') setExportOpen(true);
       if (cmd === 'show-whats-new') showWhatsNew();
       if (cmd === 'show-update') setUpdateOpen(true);
       if (cmd === 'add-service') animate(() => { toMain(); setAdding(true); });
-      if (cmd === 'show-hub') animate(() => { toMain(); setNav('more'); });
-      if (cmd === 'show-assistant') animate(() => openSignpost());
+      if (cmd === 'show-hub') animate(() => { toMain(); setFocus({ list: 'more', n: Date.now() }); });
+      if (cmd === 'show-assistant') animate(() => openAssistant());
       if (cmd === 'show-home') animate(() => { toMain(); setNav('home'); });
       if (cmd === 'show-ai') animate(() => { toMain(); setNav('ai'); });
       if (cmd === 'show-training') animate(() => { toMain(); setNav('train'); });
+      if (cmd === 'show-tutorial') { animate(() => toMain()); setTutorial(true); }
       if (cmd === 'show-setup') animate(() => { toMain(); setNav('general'); });
       if (cmd.startsWith('open-source:')) animate(() => { toMain(); setFocus({ id: cmd.slice(12), n: Date.now() }); });
     });
@@ -110,18 +109,18 @@ function App() {
   // Files dropped anywhere go to the source on screen, else wherever their contents say they belong.
   useEffect(() => {
     const over = (e: DragEvent) => {
-      if (e.dataTransfer?.types.includes('Files')) {
-        e.preventDefault();
-        setDragging(true);
-      }
+      if (!e.dataTransfer?.types.includes('Files')) return;
+      e.preventDefault();
+      if (draggingUs()) e.dataTransfer.dropEffect = 'none'; // Homecoming, on its way to System Settings
+      else setDragging(true);
     };
     const leave = (e: DragEvent) => !e.relatedTarget && setDragging(false);
     const drop = (e: DragEvent) => {
       e.preventDefault();
       setDragging(false);
+      if (draggingUs()) return;
       const files = [...(e.dataTransfer?.files ?? [])];
-      const onScreen = document.querySelector('[data-testid=detail]')?.getAttribute('data-source')
-        ?? document.querySelector('[data-testid=assistant]')?.getAttribute('data-step')?.replace(/^export:/, '').replace(/^mail$/, 'other_mail');
+      const onScreen = document.querySelector('[data-testid=detail]')?.getAttribute('data-source');
       const target = onScreen && snap?.sources.find((v) => v.id === onScreen && ['web', 'guided'].includes(v.group)) ? onScreen : null;
       if (files.length) void api.dropFiles(files, target);
     };
@@ -137,23 +136,19 @@ function App() {
 
   if (!snap) return <div className="window wide"><div className="sidebar drag" /><div className="column"><div className="empty">Checking this Mac…</div></div></div>;
 
-  // Left part-way, it stays left (Home's Add Your iPhone carries on) until it's finished.
+  // Left part-way, it stays left until it's finished.
   const showAssistant = assistant ?? (!!snap.onboarding.open || (!snap.onboarding.done && !snap.onboarding.skippedAt));
-  const leave = (patch: Partial<Snapshot['onboarding']>, to: Nav = 'home') => {
+  // to: left out, the page it was opened from.
+  const leave = (patch: Partial<Snapshot['onboarding']>, to?: Nav) => {
     void api.onboarding({ ...patch, open: false });
     animate(() => {
       setAssistant(false);
-      setNav(to);
+      if (to) setNav(to);
     });
   };
-  // Finished: to the section it says (Explore, from setting up), or from a row on the last page, straight to that source.
-  // The second part finished, Home stops offering it, and opening the assistant again starts from the beginning.
-  const finish = (showId?: string, o: { nav?: Nav; more?: boolean } = {}) => {
-    leave({ done: true, ...(o.more ? { moreDone: true, step: 'done' } : {}) }, o.nav);
-    if (showId) setFocus({ id: showId, n: Date.now() });
-  };
-  const exit = () => leave({ skippedAt: new Date().toISOString() });
-  const later = () => leave({}); // the second part, where it was: Home's Add Your iPhone carries on
+  // Finished: to the section it says (Explore), or Home.
+  const finish = (to: Nav = 'home') => leave({ done: true }, to);
+  const exit = () => (snap.onboarding.done ? leave({}) : leave({ skippedAt: new Date().toISOString() }, 'home'));
   // What's new since the version you had, over whatever is open, until it's closed: then it isn't shown again.
   const newOnes = whatsNew ?? (newSeen ? null : snap.whatsNew ?? null);
   const closeNew = () => {
@@ -168,9 +163,9 @@ function App() {
     <ReadOnly.Provider value={snap.readOnly && !snap.demo ? READ_ONLY_NOTE : null}>
     <div style={{ height: '100%', ...style }} data-testid="app" data-mode={showAssistant ? 'assistant' : 'main'}>
       {showAssistant
-        ? <Assistant snap={snap} more={assistant === 'more'} onFinish={finish} onExit={exit} onLater={later} />
-        : <MainWindow snap={snap} nav={nav} setNav={setNav} focus={focus}
-          adding={adding} setAdding={setAdding} onAssistant={() => animate(() => openAssistant())} onMore={() => animate(() => openMore(snap.onboarding.step))}
+        ? <Assistant snap={snap} onFinish={finish} onExit={exit} />
+        : <MainWindow snap={snap} nav={nav} setNav={setNav} focus={focus} tutorial={tutorial} onTutorial={(on) => { setTutorial(false); setTeaching(on); }}
+          adding={adding} setAdding={setAdding} onAssistant={() => animate(() => openAssistant())}
           onExport={() => setExportOpen(true)} onWhatsNew={showWhatsNew}
           onUpdate={() => setUpdateOpen(true)} />}
       {exportOpen && <ExportSheet snap={snap} onClose={() => setExportOpen(false)} />}
@@ -190,7 +185,9 @@ function App() {
       </div>
       {dragging && <div className="dropping"><div className="dropping-label">{dropLabel(snap)}</div></div>}
       {/* A source coming home, an export asked for: worth a moment, in the Setup Assistant and the window alike. */}
-      <Celebrations sources={snap.sources} loaded={snap.loaded !== false} />
+      <Celebrations sources={snap.sources} chosen={snap.onboarding.chosen} loaded={snap.loaded !== false && !!snap.probeTime}
+        hold={(!snap.onboarding.done && !snap.onboarding.skippedAt && snap.onboarding.step !== 'done') || snap.jobs.some((j) => j.first)} teaching={teaching} />
+      <Unlocks snap={snap} home={nav === 'home' || isSources(nav)} hold={showAssistant || teaching || tutorialOn(snap.onboarding) || snap.jobs.some((j) => j.first)} />
     </div>
     </ReadOnly.Provider>
   );
@@ -198,10 +195,14 @@ function App() {
 
 // What happens to files dropped now: the source on screen gets them, else they go wherever their contents say.
 function dropLabel(snap: Snapshot): string {
-  const onScreen = document.querySelector('[data-testid=detail]')?.getAttribute('data-source')
-    ?? document.querySelector('[data-testid=assistant]')?.getAttribute('data-step')?.replace(/^export:/, '');
+  const onScreen = document.querySelector('[data-testid=detail]')?.getAttribute('data-source');
   const v = onScreen ? snap.sources.find((x) => x.id === onScreen && ['web', 'guided'].includes(x.group)) : undefined;
   return v ? `Drop to add it to ${v.name}` : 'Drop an export to add it to your library';
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+// The panel under System Settings' list (main access_helper.ts) is this page too, with only what to drag in it; so is the
+// one beside your browser, with an export's steps (main export_guide.ts).
+const asked = new URLSearchParams(location.search);
+const guide = asked.get('guide');
+createRoot(document.getElementById('root')!).render(location.search === '?allow-access' ? <AccessPanel />
+  : guide && hasGuide(guide) ? <GuidePanel id={guide} free={asked.has('free') ? Number(asked.get('free')) : undefined} accent={asked.get('accent') || undefined} /> : <App />);

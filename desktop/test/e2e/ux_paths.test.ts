@@ -1,14 +1,14 @@
 // Paths through the app that used to dead-end or quietly undo a choice (the UX audit of October 2026): leaving the
-// Setup Assistant part-way and coming back, the iPhone and accounts left for later and offered again, adding a
-// service that isn't listed, an identity typed but not added, an
-// export already in Downloads, a service added from Add More, the same service added twice, and sources waiting
+// Setup Assistant part-way and coming back, the iPhone and accounts waiting to be added, an identity typed but not
+// added, an export already in Downloads, a service that isn't listed added from Add More, the same service added twice, and sources waiting
 // on Full Disk Access, and one skipped: put away, and included again from Add More's catalog.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { act, find, launch, readJson, type Running, type Sandbox, sandbox, sandboxEnv, snap, until, openSources } from './harness.ts';
+import type { Page } from 'playwright-core';
+import { act, find, launch, leftSetup, readJson, skipTutorial, type Running, type Sandbox, sandbox, sandboxEnv, selectSource, snap, until, openSources } from './harness.ts';
 import { inQueue, navOf } from '../../src/shared/lists.ts';
 
 let sb: Sandbox;
@@ -38,12 +38,61 @@ after(async () => {
   sb?.cleanup();
 });
 
-test('leaving the Setup Assistant part-way: Home offers to carry on, after a restart too', async () => {
+test('the Setup Assistant can\'t be left the first time: a restart comes back to it', async () => {
+  const p = await start({ done: false, step: 'ai' });
+  assert.equal(await step(), 'ai');
+  assert.equal(await p.locator('button[data-action=assistant-exit]').count(), 0);
+  await p.keyboard.press('Escape');
+  await p.waitForTimeout(400);
+  assert.equal(await step(), 'ai');
+  await run!.close();
+  run = await launch(env, { assistant: true });
+  await run.page.locator('[data-testid=app][data-mode=assistant]').waitFor({ timeout: 30_000 });
+  assert.equal(await step(), 'ai');
+});
+
+test('a page still moving: pressing again is there at once and counts, and a double click is one press', async () => {
+  const p = await start({ done: false, step: 'identity' });
+  const back = (await p.locator('button[data-action=assistant-back]').boundingBox())!;
+  const press = async () => {
+    await p.mouse.move(back.x + back.width / 2, back.y + back.height / 2);
+    await p.mouse.down();
+    await p.waitForTimeout(50);
+    await p.mouse.up();
+  };
+  await press();
+  await p.waitForFunction(() => document.documentElement.dataset.nav === 'unstep'); // it moves, off screen too
+  await p.waitForTimeout(400);
+  await press();
+  // Library is the page before while its checks are pending, Access once they pass.
+  await p.locator(':is([data-step=access], [data-step=library])[data-testid=assistant]').waitFor();
+  await p.waitForFunction(() => !document.documentElement.dataset.nav);
+  await p.waitForTimeout(300); // and no further
+  assert.match((await step())!, /^(access|library)$/);
+  assert.deepEqual(run!.errors, []);
+  // Something new is read while the button's held, and the page moves under it: that press counts too.
+  await start({ done: false, step: 'ai' });
+  const s = await snap(run!.page);
+  await run!.page.waitForFunction(() => !document.documentElement.dataset.nav);
+  await run!.page.mouse.move(back.x + back.width / 2, back.y + back.height / 2);
+  await run!.page.mouse.down();
+  await run!.app.evaluate(({ BrowserWindow }, x) => BrowserWindow.getAllWindows()[0].webContents.send('snapshot', x), { ...s, sources: [...s.sources].reverse() });
+  await run!.page.waitForFunction(() => document.documentElement.dataset.nav === 'none');
+  await run!.page.mouse.up();
+  await run!.page.locator('[data-testid=assistant][data-step=identity]').waitFor();
+  await start({ done: false, step: 'ai' });
+  await run!.page.mouse.dblclick(back.x + back.width / 2, back.y + back.height / 2, { delay: 30 });
+  await run!.page.locator('[data-testid=assistant][data-step=identity]').waitFor();
+  await run!.page.waitForTimeout(1200);
+  assert.equal(await step(), 'identity');
+});
+
+test('left part-way, when that could be done: Home offers to carry on, after a restart too', async () => {
   // Left on a page that's always there. Library isn't: it's shown only while its checks are pending or failing, and
   // a saved Library step resumes at the next page once they pass (progress.test.ts), which may be by the restart.
   const p = await start({ done: false, step: 'ai' });
   assert.equal(await step(), 'ai');
-  await p.locator('button[data-action=assistant-exit]').click();
+  await leftSetup(p);
   await p.locator('[data-testid=app][data-mode=main]').waitFor();
   const s = await snap(p);
   assert.equal(s.onboarding.done, false, 'skipping isn\'t finishing');
@@ -55,16 +104,17 @@ test('leaving the Setup Assistant part-way: Home offers to carry on, after a res
   await run.page.locator('button[data-action=continue-assistant]').click();
   await run.page.locator('[data-testid=app][data-mode=assistant]').waitFor();
   assert.equal(await step(), 'ai', 'back where it was left');
-  // Counted by the timeline's steps: AI is the last one before Done, with or without Library.
+  assert.equal(await run.page.locator('button[data-action=assistant-exit]').innerText(), 'Close');
+  // Counted by the timeline's steps: AI is the last one before Ready, with or without Library.
   const [n, of] = (await run.page.locator('[data-testid=step-count]').innerText()).match(/^(\d+) of (\d+)$/)!.slice(1).map(Number);
   assert.equal(n, of - 1, 'counted by the timeline\'s steps');
 });
 
-test('setting up ends with Start Exploring; the iPhone and accounts wait, uncounted, offered by Home and the toolbar', async () => {
+test('setting up ends in Homecoming; the iPhone and accounts wait, uncounted, in Add More', async () => {
   const p = await start({ done: false, step: 'done' });
   assert.equal(await step(), 'done');
-  await p.locator('button[data-action=assistant-continue]', { hasText: 'Start Exploring' }).click();
-  await p.locator('[data-testid=nav-explore][aria-current=page]').waitFor();
+  await p.locator('button[data-action=assistant-continue]', { hasText: 'Open Homecoming' }).click();
+  await p.locator('[data-testid=nav-home][aria-current=page]').waitFor();
   const s = await until(p, 'not added yet', (x) => x.onboarding.done && !!find(x, 'google_takeout').later);
   assert.ok(find(s, 'spotify').later && find(s, 'instagram').later);
   assert.ok(!find(s, 'iphone_backup').later && find(s, 'iphone_backup').blockedBy === 'fda', 'waiting on Full Disk Access (off here) is said as that');
@@ -73,45 +123,63 @@ test('setting up ends with Start Exploring; the iPhone and accounts wait, uncoun
   await p.locator('[data-group="Your accounts"] [data-testid=row-google_takeout]').waitFor();
   assert.ok(!['google_takeout', 'spotify', 'instagram'].some((id) => inQueue(find(s, id))), 'not in your queue: In Progress counts none of them');
   assert.equal(s.summary.todo, s.sources.filter((v) => v.group !== 'setup' && v.section === 'todo' && !v.blockedBy && !v.optional && !v.later).length);
-  // Home: a way in to them (Add Your iPhone in Things to Try, or Add Sources… while nothing's in yet).
+  await skipTutorial(p);
+  // Home: a way in to them (Add Your iPhone in Things to Try, or Add Sources… while nothing's in yet), in Sources.
   await p.locator('[data-testid=nav-home]').click();
-  const add = p.locator('[data-testid=home-start] button[data-action=home-add], [data-testid=try-iphone][data-done=no]').first();
-  await add.waitFor();
-  // The toolbar's Setup Assistant opens what's left, not setting up again.
-  await p.locator('button[data-testid=open-assistant]').click();
-  await p.locator('[data-testid=assistant][data-step=iphone]').waitFor();
-  assert.match(await p.locator('[data-testid=step-count]').innerText(), /^1 of \d+$/);
-  await p.locator('button[data-action=assistant-later]').click();
-  await p.locator('[data-testid=app][data-mode=main]').waitFor();
-  const o = (await snap(p)).onboarding;
-  assert.deepEqual([o.done, o.step, !!o.skippedAt, !!o.moreDone], [true, 'iphone', false, false], 'left for later: not skipped, and offered again');
-  await add.click(); // carries on where it was left
-  await p.locator('[data-testid=assistant][data-step=iphone]').waitFor();
+  await p.locator('[data-testid=home-start] button[data-action=home-add], [data-testid=try-iphone][data-done=no]').first().click();
+  await p.locator('[data-testid=add-more]:visible, [data-testid=detail][data-source=iphone_backup]:visible').first().waitFor();
+  assert.equal(await p.locator('[data-testid=app]').getAttribute('data-mode'), 'main');
 });
 
-test('Full Disk Access not on: going on is allowed, and said plainly', async () => {
+test('left on a page that\'s gone (accounts, an export): it comes back to the end, not the start, and once done, from the start', async () => {
+  for (const step of ['accounts', 'export:discord']) {
+    const p = await start({ done: false, step, chosen: ['discord'] });
+    await p.locator('[data-testid=assistant][data-step=done]').waitFor();
+  }
+  const p = await start({ done: true, step: 'keep', chosen: ['discord'], open: true });
+  await p.locator('[data-testid=assistant][data-step=welcome]').waitFor();
+  assert.ok(inQueue(find(await snap(p), 'discord')) && !inQueue(find(await snap(p), 'google_photos_drive')), 'an account picked then is still in the queue');
+});
+
+test('Full Disk Access is needed to go on: System Settings opens, with Homecoming to drag in, and it goes on by itself once it\'s on', async () => {
   const p = await start({ done: false, step: 'access' });
   await until(p, 'Full Disk Access checked', (x) => find(x, 'fda').section === 'todo');
-  const cont = p.locator('button[data-action=assistant-continue]', { hasText: 'Without' });
-  await cont.waitFor();
-  assert.equal(await cont.innerText(), 'Continue Without It');
-  assert.ok(!(await cont.getAttribute('class'))?.includes('primary'), 'the blue button is the one that turns it on');
-  assert.match(await p.locator('[data-testid=assistant] .page').innerText(), /wait in Sources' In Progress until it's on/);
-});
-
-test('Accounts: one that isn\'t listed is added by name, from what you searched for', async () => {
-  const p = await start({ done: false, step: 'accounts' });
-  await p.locator('button[data-action=browse-all-services]').click();
-  await p.locator('[data-testid=hub-search]').fill('Zorblet Stories');
-  await p.locator('button[data-action=hub-add-named]').click();
-  const sheet = p.locator('[data-testid=add-service]');
-  assert.equal(await sheet.locator('#svc-name').inputValue(), 'Zorblet Stories', 'the name starts as what you searched for');
-  await sheet.locator('button[data-action=add-service]').click();
-  const s = await until(p, 'added', (x) => x.services.some((e) => e.name === 'Zorblet Stories'));
-  const id = s.services.find((e) => e.name === 'Zorblet Stories')!.id;
-  await p.locator(`[data-testid=accounts] [data-testid=account-${id}]`).waitFor();
-  const listed = await p.locator('[data-testid=accounts] [data-testid^=account-]').count();
-  assert.equal(await p.locator('button[data-action=assistant-continue]').innerText(), `Continue with ${listed}`, 'counts what\'s listed');
+  const cont = p.locator('button[data-action=assistant-continue]');
+  const open = p.locator('[data-testid=fda-status] button[data-action=open-fda-settings]'); // the only way on, in the card
+  await open.waitFor();
+  assert.ok(await cont.isDisabled());
+  assert.doesNotMatch(await p.locator('[data-testid=assistant]').innerText(), /later|without it/i);
+  const log = () => (fs.existsSync(env.UMP_EXTERNAL_LOG) ? fs.readFileSync(env.UMP_EXTERNAL_LOG, 'utf8') : '');
+  const drags = () => log().split('\n').filter((l) => /^drag (Homecoming|Electron)\.app$/.test(l)).length; // (Electron: run from the source)
+  const logged = async (n: number) => { for (let i = 0; i < 40 && drags() < n; i++) await p.waitForTimeout(100); return drags(); };
+  const drag = (at: Page, id: string) => at.locator(`[data-testid=${id}]`).dispatchEvent('dragstart');
+  await drag(p, 'fda-drag');
+  assert.equal(await logged(1), 1, 'the app itself is what\'s dragged');
+  assert.ok(await run!.app.evaluate(({ app, nativeImage }) => !nativeImage.createFromPath(`${app.getAppPath()}/data/appIcon.png`).isEmpty()), 'with a picture to drag');
+  // It passes over its own window without being taken for an export to add.
+  await p.evaluate(() => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(['x'], 'Homecoming.app'));
+    document.body.dispatchEvent(new DragEvent('dragover', { dataTransfer, bubbles: true, cancelable: true }));
+  });
+  assert.equal(await p.locator('.dropping').count(), 0);
+  const panel = run!.app.waitForEvent('window');
+  await open.click();
+  const under = await panel;
+  await under.locator('[data-testid=fda-panel]', { hasText: 'Drag Homecoming into the list' }).waitFor();
+  assert.match(log(), /Privacy_AllFiles/);
+  await drag(under, 'fda-panel');
+  assert.equal(await logged(2), 2);
+  // On: seen without being asked, and the panel is gone.
+  fs.chmodSync(path.join(sb.home, 'Library/Messages'), 0o755);
+  try {
+    await p.locator('[data-testid=fda-status]', { hasText: 'Full Disk Access is on' }).waitFor({ timeout: 20_000 });
+    assert.ok(await cont.isEnabled());
+    assert.equal(run!.app.windows().length, 1);
+  } finally {
+    fs.chmodSync(path.join(sb.home, 'Library/Messages'), 0);
+  }
+  assert.deepEqual(run!.errors, []);
 });
 
 test('identity: a name and an email typed but not added still count', async () => {
@@ -126,17 +194,13 @@ test('identity: a name and an email typed but not added still count', async () =
   assert.ok(id.emails.includes('grace@example.com'));
 });
 
-test('an export page with its download in Downloads already: Import it, right there', async () => {
-  const p = await start({ done: false, step: 'export:discord', chosen: ['discord'] });
-  assert.equal(await step(), 'export:discord');
+test('an export with its download in Downloads already: Import it, on its page', async () => {
+  const p = await start({ done: true, chosen: ['discord'] });
+  await selectSource(p, 'discord');
   fs.copyFileSync(sb.exports.discord, path.join(sb.downloads, 'package.zip'));
   await until(p, 'found', (x) => find(x, 'discord').status.startsWith('Found'), 30_000);
-  const imp = p.locator('[data-testid=export-actions] button[data-action=import-found]');
+  const imp = p.locator('[data-testid=detail] button[data-action=import-found]').first();
   await imp.waitFor();
-  // Nothing to request: the download is here. The footer only moves on, and isn't the blue button.
-  const cont = p.locator('button[data-action=assistant-continue]');
-  assert.equal(await cont.innerText(), 'Continue');
-  assert.ok(!(await cont.getAttribute('class'))?.includes('primary'));
   await imp.click();
   await until(p, 'imported', (x) => find(x, 'discord').section === 'done' && !x.jobs.length, 90_000);
 });

@@ -17,8 +17,9 @@ contextBridge.exposeInMainWorld('api', {
   action: (sourceId: string, action: string, payload?: unknown) => ipcRenderer.invoke('action', { sourceId, action, payload }),
   dropFiles: (files: File[], sourceId: string | null) =>
     ipcRenderer.invoke('drop-files', { paths: files.map((f) => webUtils.getPathForFile(f)).filter(Boolean), sourceId }),
+  dragApp: () => ipcRenderer.invoke('drag-app'),
+  guide: (op: string, id: string, height?: number) => ipcRenderer.invoke('guide', { op, id, height }),
   settings: (patch: unknown) => ipcRenderer.invoke('settings', patch),
-  jobLog: (sourceId: string) => ipcRenderer.invoke('job-log', sourceId),
   directory: () => ipcRenderer.invoke('directory'),
   aiChrome: () => ipcRenderer.invoke('ai-chrome'),
   icons: () => ipcRenderer.invoke('icons'),
@@ -66,7 +67,7 @@ contextBridge.exposeInMainWorld('api', {
   // Menu commands: Settings…, Setup Assistant…, Home, AI Settings (from Settings), Export Your Library…, What's New,
   // a newer Homecoming (Check for Updates…, its notification), and your model's training (its notification, the menu bar).
   onMenu: (cb: (cmd: string) => void) => {
-    const hs = ['show-settings', 'show-assistant', 'show-overview', 'add-service', 'show-hub', 'show-ai', 'show-export', 'show-setup', 'show-whats-new', 'show-update', 'show-training', 'open-source'].map((ch) => {
+    const hs = ['show-settings', 'show-assistant', 'show-home', 'add-service', 'show-hub', 'show-ai', 'show-export', 'show-setup', 'show-whats-new', 'show-update', 'show-training', 'show-tutorial', 'open-source'].map((ch) => {
       // open-source carries the source to open: a notification about it was clicked.
       const h = (_e: unknown, id?: string) => cb(ch === 'open-source' ? `open-source:${id}` : ch);
       ipcRenderer.on(ch, h);

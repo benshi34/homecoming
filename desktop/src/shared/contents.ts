@@ -11,6 +11,7 @@ const KINDS: Record<string, Record<string, string>> = {
   app_usage: { app_usage: 'Which app was open, and for how long', app_usage_day: 'Days with a daily total', media: 'Songs, podcasts and videos played' },
   ai_coding: { ai_turn: 'Your prompts and the replies' },
   editor_history: { file_edit: 'Saved versions of files' },
+  devices: { device: 'Your Mac and the iPhones backed up to it', phone_line: 'Your phone lines: number, carrier and label' },
   podcasts: { listen: 'Episodes played', subscription: 'Shows you follow' },
   whatsapp: { message: 'Messages', event: 'Group chat changes', post: 'Your status updates' },
   setup: { config: 'Configs you wrote, each version', preference: 'Mac and app settings', layout: 'Your windows, tabs and panes', inventory: 'Apps, background jobs and machines' },
@@ -26,6 +27,7 @@ const KINDS: Record<string, Record<string, string>> = {
   browser_saved: { bookmark: 'Bookmarks', reading_list: 'Reading List', download: 'Downloads', open_tab: 'Tabs open on your other devices' },
   calendar: { event: 'Events' },
   notion: { note: 'Pages' },
+  apple_health: { health_day: 'Days', sleep: 'Nights of sleep', workout: 'Workouts', measurement: 'Weight, height and ECGs', health_sample: 'Readings, by the hour', trip: 'Routes' },
 };
 const KIND_WORDS: Record<string, string> = {
   contact: 'Contacts', note: 'Notes', event: 'Events', reminder: 'Reminders', call: 'Calls', document: 'Documents',
@@ -34,7 +36,7 @@ const KIND_WORDS: Record<string, string> = {
   review: 'Reviews', follow: 'Follows', like: 'Likes', activity: 'Activity', record: 'Other records', file: 'Files', message: 'Messages', photo: 'Photos', visit: 'Pages visited', search: 'Searches',
   saved: 'Saved items', bookmark: 'Bookmarks', playlist: 'Playlists', subscription: 'Subscriptions', vote: 'Votes', reaction: 'Reactions',
   ai_turn: 'AI prompts and replies', inference: 'What it decided about you', advertiser: 'Advertisers that have you',
-  ad: 'Ads you were shown', off_platform: 'What other companies told it you did',
+  game: 'Games', highlight: 'Highlights and notes', app: 'Apps you installed', ad: 'Ads you were shown', off_platform: 'What other companies told it you did',
 };
 
 const FACETS: Record<string, { title: string; label: (v: string) => string }> = {
@@ -79,17 +81,6 @@ export function contents(sourceId: string, produces: string[], stats: Stats | nu
   if (facet && counts) {
     const by = rows(counts, facet.label);
     if (by.length > 1) out.push({ title: facet.title, rows: by });
-  }
-  // Messages and calls merge the iPhone backup's copy with the Mac's; each record notes which copy it came from.
-  const copies = stats?.copies?.[sourceId];
-  if (copies && Object.keys(copies).length) {
-    out.push({ title: 'Where it came from', rows: rows(copies, (c) => ({ iphone: 'The iPhone backup', mac: 'Only in this Mac\'s copy' }[c] ?? cap(c))) });
-  }
-  // WhatsApp and Maps leave what the iPhone backup also has to its own source (in_the_iphone_backup).
-  const same = Number(m[produces[0]]?.notes?.in_the_iphone_backup) || 0;
-  const here = produces.reduce((n, k) => n + (m[k]?.count ?? 0), 0);
-  if (same && here) {
-    out.push({ title: 'Where it came from', rows: [{ label: 'Only in this Mac\'s copy', count: here }, { label: 'Also in the iPhone backup, counted there', count: same }] });
   }
   return out;
 }

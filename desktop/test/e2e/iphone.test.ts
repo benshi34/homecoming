@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { DESKTOP, find, launch, type Running, type Sandbox, sandbox, sandboxEnv, selectSource, shot, snap, until } from './harness.ts';
+import { PY } from '../python.ts';
 
 const PASSWORD = 'correct horse battery';
 const FAKE_IPHONE = `
@@ -40,7 +41,7 @@ let mods: string;
 
 before(async () => {
   sb = sandbox({ identity: true });
-  execFileSync(process.env.UMP_PYTHON || '/usr/local/bin/python3', [path.join(DESKTOP, 'test/fixtures/make_fixtures.py'), 'backup', sb.home]);
+  execFileSync(PY, [path.join(DESKTOP, 'test/fixtures/make_fixtures.py'), 'backup', sb.home]);
   mods = path.join(sb.root, 'mods');
   fs.mkdirSync(mods);
   fs.writeFileSync(path.join(mods, 'fake_iphone.py'), FAKE_IPHONE);
@@ -81,8 +82,13 @@ test('the right password reads the backup', async () => {
   await run.page.locator('[data-testid=password-form] button[type=submit]').click();
   const working = await until(run.page, 'running', (x) => find(x, 'iphone_backup').section === 'working');
   assert.ok(find(working, 'iphone_backup').notes!.some((n) => n.includes('20 to 40 minutes')));
-  await run.page.locator('[data-testid=log]').waitFor({ timeout: 10_000 });
-  assert.match(await run.page.locator('[data-testid=log]').innerText(), /Test iPhone/);
+  // It says it's moving, and how long to allow; what the reader prints stays off the page.
+  const detail = run.page.locator('[data-testid=detail][data-source=iphone_backup]');
+  await detail.filter({ hasText: /Reading…/ }).waitFor({ timeout: 10_000 });
+  const page = await detail.innerText();
+  assert.match(page, /20 to 40 minutes/);
+  assert.doesNotMatch(page, /Progress|records\b.*\d s/);
+  assert.equal(await run.page.locator('[data-testid=log]').count(), 0);
   await shot(run.page, 'iphone-reading');
   // Nothing anywhere holds the password while it runs
   const ps = execFileSync('ps', ['-axww', '-o', 'args']).toString();

@@ -3,48 +3,59 @@
 // Everything the user sees is computed from four things: the probe of this Mac, the corpus stats, the
 // saved progress in state.json, and what's running right now.
 
-import './env_guard.ts'; // first: the test-only settings are gone before anything reads them
+import { RELEASED } from './env_guard.ts'; // first: what it was opened with is gone before anything reads it
 import { execFile, execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, Notification, powerMonitor, powerSaveBlocker, safeStorage, shell, systemPreferences, Tray } from 'electron';
+import { fileURLToPath } from 'node:url';
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, Notification, powerMonitor, powerSaveBlocker, safeStorage, session, shell, systemPreferences, Tray } from 'electron';
 import { agentNeed, isLocalAddress, LINKS, LOCAL_SERVERS, needText, PROVIDER, providerLabel, RETENTION, retentionOk, TEACHER, yourSettings, type AskProvider, type AskSettings, type KeyKind } from '../shared/ask.ts';
 import { BY_ID, CATALOG, IMPORT_PARSER_SOURCES, isAccount, KIND_TO_SOURCE, MAC_CONNECTORS, refreshServices, reservedFolders, serviceKey, setServices, type Source } from '../shared/catalog.ts';
 import { bytes, count, list, waitRange } from '../shared/format.ts';
-import { CHROME_PERMISSION, claudeLooks, computeSources, INBOX_SIGN_IN, looksDone, MAX_LOOKS, fdaLost, latestBackup, later, nextUp, noMailAccounts, otherPhoneRead, phoneDevice, phoneDevices, producesFor, READ_ONLY_NOTE, READ_ONLY_OK, SIGN_IN_NOTE, signInFor, summarize, totals } from '../shared/status.ts';
+import { CHROME_PERMISSION, claudeLooks, computeSources, INBOX_SIGN_IN, isListed, looksDone, MAX_LOOKS, FDA_LOST, fdaLost, latestBackup, later, NOT_FOR_ME, nextUp, noMailAccounts, otherPhoneRead, phoneDevice, phoneDevices, phoneInLibrary, producesFor, READ_ONLY_NOTE, READ_ONLY_OK, SIGN_IN_NOTE, signInFor, summarize, totals, TRY_AGAIN, whyFailed } from '../shared/status.ts';
 import { batchSummary, linkExpires } from '../shared/request_all.ts';
 import { agentsAtOnce } from '../shared/at_once.ts';
 import { type AgentJob, AgentPool } from './agent_pool.ts';
 import { identityKeys, setPhoneRegion } from '../shared/identity.ts';
 import { inboxesFor, inboxUrl } from '../shared/inbox.ts';
-import { agentBrowser, agentProvider, agentReady, claudeInboxes, macDefault, pageBrowser, setupEnv, type AgentReady } from '../shared/setup.ts';
+import { agentBrowser, agentProvider, agentReady, claudeInboxes, macDefault, pageBrowser, sameInboxes, setupEnv, type AgentReady } from '../shared/setup.ts';
 import { buildNote, compareVersions, parseChangelog, type Release, whatsNewSince } from '../shared/version.ts';
-import type { AgentMode, AgentState, AppState, BuildInfo, Candidate, DirectoryEntry, Discovery, ExportPart, FoundService, Identified, Identity, MappingPreview, NotifyCheck, Probe, ServiceEntry, SignInCheck, Snapshot, SourceState, SourceView, Stats, UpdateView } from '../shared/types.ts';
+import type { AgentMode, AgentState, AppState, BuildInfo, Candidate, DirectoryEntry, Discovery, ExportPart, FoundService, Identified, Identity, MappingPreview, NotifyCheck, Probe, ServiceEntry, SettingsPatch, SignInCheck, Snapshot, SourceState, SourceView, Stats, UpdateView } from '../shared/types.ts';
 import { agentLink } from '../shared/agent_link.ts';
+import { QUIPS } from '../shared/achievements.ts';
+import { hasGuide, stepsFor } from '../shared/guides.ts';
 import { TRY_IDS, type TryId } from '../shared/home.ts';
-import { agentProfile, Ask, findClaude, findCodex, addShellPath } from './ask.ts';
+import { LAST } from '../shared/ready.ts';
+import { agentProfile, Ask, findClaude, findCodex, addShellPath, shellProfile } from './ask.ts';
 import { NO_TINKER_KEY, Yourself } from './yourself.ts';
 import type { YMine, YPerson, YPortrait } from '../shared/yourself.ts';
 import { Train, waitsOf } from './train.ts';
-import { runWords, TRAIN_SIZES, type TrainOp } from '../shared/training.ts';
+import { runWords, TRAIN_SIZES, type TrainingState, type TrainOp } from '../shared/training.ts';
 import { NO_HOOKS, pruneRuns, runDir, runRoot, setRunBase } from './run_dirs.ts';
-import { tieToApp } from './tied.ts';
-import { Bridge, type StreamResult } from './bridge.ts';
+import { quitForSure, tieToApp } from './tied.ts';
+import { Bridge, BridgeError, type StreamResult } from './bridge.ts';
 import { exploreRunner } from './explore.ts';
 import { CoreFeelingsFile, readMoments } from './core_feelings.ts';
 import { type CoreMemories, isFeeling } from '../shared/explore.ts';
 import { openInPhotos, registerMediaScheme, serveMedia } from './media.ts';
 import { type ShareOp, shareOps } from './share.ts';
-import { agentPrompt, type AgentOutcome, type AgentRun, runAgent, visitPrompt } from './export_agent.ts';
-import { dailyRead, loginItemWanted, trayNeeds } from './background.ts';
-import { FolderWatcher, importDirFor, moveInto } from './downloads.ts';
-import { errorsBySource, JobQueue, labelFor, type JobSpec, type Runner } from './jobs.ts';
+import { agentPrompt, type AgentOutcome, type AgentRun, looksInMail, runAgent, visitPrompt } from './export_agent.ts';
+import { accessHelper, appBundle, dragApp } from './access_helper.ts';
+import { exportGuide } from './export_guide.ts';
+import { dailyRead, loginItemWanted, longAgo, trayNeeds } from './background.ts';
+import { FORGETTING, unbuilt } from './built.ts';
+import { FolderWatcher, importDirFor, moveInto, NoRoom } from './downloads.ts';
+import { offerMove, openInstalled, place } from './place.ts';
+import { errorsBySource, JobQueue, jobView, labelFor, type JobSpec, type Runner } from './jobs.ts';
 import { Pusher } from './push.ts';
 import { badPlace, exportName, LibraryExport } from './library_export.ts';
 import { adoptFolder, resolvePaths, urlOverrides, setSetupEnv } from './paths.ts';
+import { errorsGoTo, logError } from './errors.ts';
 import { fileKey, Store } from './store.ts';
-import { findNode, keptUpdate, lookForUpdate, PUBLIC_REPO, readRun, runUpdate, UPDATE_EVERY, UPDATE_URL } from './updates.ts';
+import { FEED_URL, findNode, keptUpdate, lastLines, lookForUpdate, PUBLIC_REPO, readRun, runDownload, runUpdate, stillUpdating, UPDATE_URL, updateDue } from './updates.ts';
+import { macZone, noteZone, zoneSet } from './zones.ts';
 
 // The demo (scripts/demo.mjs): a made-up library that reads nothing on this Mac (read-only), apart from the made-up
 // downloads it brings home into it; Do It for Me is played by a stand-in that never opens a browser, and links aren't
@@ -72,16 +83,16 @@ const P = resolvePaths(process.env, app.getAppPath(), undefined, app.isPackaged)
 app.setPath('userData', P.userData ?? adoptFolder(path.join(app.getPath('appData'), 'User Model'), path.join(app.getPath('appData'), 'Homecoming')));
 const URLS = urlOverrides(process.env);
 
-// Which Homecoming this is: package.json's version, and the commit and day build.mjs wrote into dist/build.json. Said in
-// About Homecoming and at the bottom of General.
+// Which Homecoming this is: package.json's version (at the bottom of General), and the day and folder build.mjs wrote into
+// dist/build.json (the day is in About Homecoming, the folder is where it updates from).
 const BUILD: BuildInfo = (() => {
-  let b: { commit?: string | null; modified?: boolean; date?: string | null; from?: string | null } = {};
+  let b: { date?: string | null; from?: string | null; download?: BuildInfo['download'] } = {};
   try {
     b = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'dist', 'build.json'), 'utf8'));
   } catch {
     /* built before builds were stamped */
   }
-  return { version: app.getVersion(), commit: b.commit ?? null, modified: !!b.modified, date: b.date ?? null, source: !app.isPackaged, from: b.from ?? null };
+  return { version: app.getVersion(), date: b.date ?? null, from: b.from ?? null, download: b.download ?? null };
 })();
 
 const CONNECTOR_TO_SOURCE: Record<string, string> = Object.fromEntries(
@@ -93,7 +104,7 @@ let store: Store;
 let probe: Probe | null = null;
 let stats: Stats | null = null;
 let views: SourceView[] = [];
-let probeError: string | null = null;
+let probeFailed = false;
 let candidates: Candidate[] = [];
 let candidatesReady = false;
 let discovery: Discovery | null = null;
@@ -149,7 +160,7 @@ const libExport = new LibraryExport(P, queue, () => push(), (v) => {
     toast(`Your library is saved: ${name}, ${bytes(v.bytes ?? 0)}.`);
     if (!watched()) notify('Your library is exported', `${name} is in ${path.basename(path.dirname(v.path))}.`);
   } else if (v.state === 'failed') {
-    toast(v.error ?? 'The export stopped before it finished.', 'error');
+    toast(v.error ?? 'The export didn\'t finish. Try again.', 'error');
     if (!watched()) notify('Your library wasn\'t exported', v.error ?? '');
   }
 }, () => queue.list().find((j) => j.state === 'running')?.label);
@@ -170,7 +181,8 @@ queue.onChange((progress) => {
 queue.onLine((job, line) => log(line));
 queue.onFinish(({ job, result, cancelled }) => {
   const mine = CATALOG.filter((s) => s.custom).map((s) => s.id);  // services you added are read by these too
-  const parsers = { ...IMPORT_PARSER_SOURCES, mapped_exports: mine, fitbit_days: [...IMPORT_PARSER_SOURCES.fitbit_days, ...mine],
+  const parsers = { ...IMPORT_PARSER_SOURCES, mapped_exports: mine, tumblr: mine, chess_games: mine, kindle_clippings: mine, netflix_profile: mine,
+    podcast_subscriptions: mine, strong_workouts: mine, fitbit_days: [...IMPORT_PARSER_SOURCES.fitbit_days, ...mine],
     other_data: [...IMPORT_PARSER_SOURCES.other_data, ...mine], other_files: [...IMPORT_PARSER_SOURCES.other_files, ...mine],
     other_documents: [...IMPORT_PARSER_SOURCES.other_documents, ...mine] };
   const errs = cancelled ? {} : errorsBySource(job, result, CONNECTOR_TO_SOURCE, parsers, (id) => !!store.state.sources[id]?.lastFileAt);
@@ -199,8 +211,9 @@ queue.onFinish(({ job, result, cancelled }) => {
   });
   const names = (ids: string[]) => ids.map((id) => BY_ID[id]?.name ?? id).join(', ');
   const bad = Object.keys(errs);
-  // What went wrong, word for word, for the Progress log (the page says it in plain words).
-  for (const [c, msg] of Object.entries(result.errors ?? {})) if (!cancelled) log(`${c}: ${msg}`);
+  // What went wrong, word for word, with the last of what it printed: kept in errors.log (the page says it in plain words).
+  const raw = Object.entries(result.errors).map(([c, msg]) => `${c}: ${msg}`);
+  if (!cancelled && (raw.length || result.code)) logError(job.label, [...raw, ...job.log.slice(-40)].join('\n'));
   // A Mac source that keeps failing its daily read loses what it forgets meanwhile (Screen Time keeps about four weeks,
   // Chrome about 90 days): after a day of it, said once, in a notification.
   const failing = bad.filter((id) => BY_ID[id]?.group === 'mac' && Date.now() - Date.parse(store.state.sources[id]?.failingSince ?? now) > DAY_MS
@@ -210,32 +223,44 @@ queue.onFinish(({ job, result, cancelled }) => {
     tell(`Couldn't read ${names(failing)} for a day`, store.state.settings.autoRefresh ? 'Homecoming tries again with its daily read. Open its page to see why.' : 'Open its page to see why, and Read Again there.', failing[0]);
   }
   const good = job.sourceIds.filter((id) => !errs[id]);
+  if (home.some((id) => WITH_CONTACTS.includes(id))) nameAgain();
   rereadFinished(job.id, result, cancelled);
   // What was read from a device that isn't yours, taken out (forget-phone): how it went.
   if (job.id === forgetting) {
     forgetting = null;
-    if (result.errors['forget-phone']) toast(`Couldn't take it out: ${result.errors['forget-phone']}`, 'error');
-    else if (!cancelled && result.code === 0) toast('What was read from that device is out of your library. Read your iPhone\'s backup next.');
-    else if (!cancelled) toast('What was read from that device is out of your library, but the search index couldn\'t be rebuilt. The Progress log says why.', 'error');
+    glances.clear(); // pages kept from when it was in the library
+    collectionKept = null;
+    fs.rmSync(exploreCache(), { recursive: true, force: true });
+    void refreshCandidates(); // who you might be, without that phone's contacts
+    const again = 'Quit Homecoming and open it again to finish.';
+    if (fs.existsSync(path.join(P.corpus, FORGETTING))) toast(`What was read from that device isn't all out of your library yet. ${whyFailed(result.errors['forget-phone'] ?? '', again)}`, 'error');
+    else if (result.code === 0) toast('What was read from that device is out of your library. Read your iPhone\'s backup next.');
+    else if (job.log.some((l) => l.startsWith('Taken out'))) { // but no new index was made
+      toast(`What was read from that device is out of your library, but the rest can't be searched yet. ${job.log.some((l) => /\bGB free\b/.test(l)) ? `Free up some space on this Mac. Then quit Homecoming and open it again to finish.` : again}`, 'error');
+    } else if (!cancelled) toast('Couldn\'t take it out. Try again.', 'error');
   }
-  if (cancelled) toast(`Stopped: ${job.label}`);
-  else if (bad.length) toast(`${names(bad)}: couldn't ${job.kind === 'import' ? 'import' : 'read'} ${bad.length > 1 ? 'them' : 'it'}. See the row for why.`, 'error');
+  // Started over for a change you made (restartFor): it goes on, so it hasn't stopped.
+  const goesOn = cancelled && queue.list().some((j) => j.connectors.some((c) => job.connectors.includes(c) && !job.finished.includes(c)));
+  if (cancelled) { if (!goesOn) toast(`Stopped: ${job.label}`); }
+  else if (bad.length) toast(`Couldn't ${job.kind === 'import' ? 'import' : 'read'} ${names(bad)}. Open ${bad.length > 1 ? 'their pages' : 'its page'} to try again.`, 'error', undefined, bad.length === 1 ? bad[0] : undefined);
   // An export or the iPhone coming home gets the window's own banner (moments.tsx) rather than a toast. A read of this
   // Mac is said once the counts are in (below).
   const sayRead = !cancelled && !bad.length && job.kind === 'connectors' && good.length > 0;
+  const readAny = () => good.some((id) => currentViews().find((v) => v.id === id)?.section !== 'unavailable');
   // Read, counted as the Mac's page counts it: one that turned out to have nothing in it isn't.
   const readWords = () => {
     const vs = currentViews();
     const read = good.filter((id) => vs.find((v) => v.id === id)?.section !== 'unavailable');
     return read.length > 3 ? `Read ${read.length} sources on this Mac` : read.length ? `Read ${names(read)}` : `Nothing found in ${names(good)}`;
   };
-  const settling = { id: job.id, kind: job.kind, label: job.label, sourceIds: job.sourceIds, connectors: job.connectors, state: 'running' as const,
-    current: 'build_index', startedAt: job.startedAt, lastLine: 'Updating the counts…' };
+  const settling = { ...jobView(job), state: 'running' as const, current: 'build_index' };
   finishing.push(settling);
   void refresh().finally(() => {
     finishing.splice(finishing.indexOf(settling), 1);
     cameHome(home);
-    if (sayRead) toast(readWords());
+    if (!cancelled) for (const id of good) win?.webContents.send('toast', { text: '', kind: 'info', about: id }); // what went wrong before no longer holds
+    // Not while setting up (its last page says it), nor that a read the app started by itself found nothing.
+    if (sayRead && !settingUp() && (job.asked || readAny())) toast(readWords());
     // Read This Mac Now from the menu bar, with the window closed: said in a notification too.
     if (job.kind === 'connectors' && trayRead && !watched()) {
       trayRead = false;
@@ -244,8 +269,9 @@ queue.onFinish(({ job, result, cancelled }) => {
     }
     push();
   });
+  // (Mail, read apart the first time, says who emails you.)
   if (job.kind === 'import' || job.kind === 'iphone' || job.sourceIds.includes('contacts')) void refreshCandidates();
-  if (job.kind === 'import' || job.kind === 'iphone' || job.sourceIds.includes('browser_history')) void refreshDiscovery();
+  if (job.kind === 'import' || job.kind === 'iphone' || ['browser_history', LAST].some((id) => job.sourceIds.includes(id))) void refreshDiscovery();
 });
 
 // ---------------------------------------------------------------- probe, stats, snapshot
@@ -262,10 +288,11 @@ async function refreshProbe() {
     applySetupEnv(); // the browser Claude works in is known now, and whether Full Disk Access is on
     maybeStartWatcher();
     noteFda();
-    probeError = null;
+    probeFailed = false;
+    maybeLook();
   } catch (e) {
-    probeError = (e as Error).message;
-    log(probeError);
+    probeFailed = true;
+    log((e as Error).message);
   }
 }
 
@@ -285,8 +312,24 @@ function noteFda() {
   }
   if (!fdaLost(probe, stats, store.state) || notified.includes('fda-lost')) return;
   store.update((s) => { const st = (s.sources.fda ??= {}); st.notified = [...(st.notified ?? []), 'fda-lost']; });
-  notify('Full Disk Access is off', 'macOS turned it off for Homecoming after the update. Turn it off and on again in System Settings.', 'fda');
+  notify('Full Disk Access is off', FDA_LOST, 'fda');
 }
+
+// While it's being turned on in System Settings: what's dragged into its list, and back here once it's on.
+const allowing = accessHelper({
+  page: () => PAGE, hidden: HIDDEN,
+  on: () => bridge.json<{ fda: boolean | null }>(['fda']).then((r) => r.fda !== false),
+  whenOn: () => void refresh().then(() => {
+    if (HIDDEN) return;
+    showWindow();
+    app.focus({ steal: true });
+  }),
+});
+
+// The steps of asking for an export, beside the browser it's done in: Open the Export Page opens them too, where there are some.
+const guide = exportGuide({
+  page: () => PAGE, preload: () => path.join(app.getAppPath(), 'dist', 'preload.cjs'), accent: () => accentColor() ?? '', hidden: HIDDEN, main: () => win,
+});
 
 // The stats come from the library's database and manifest alone: asked again only once one of them has changed.
 let statsFor = '';
@@ -311,13 +354,16 @@ async function refreshStats() {
 
 // Names, addresses and accounts that look like the person. Slow-ish on a big corpus (it reads mailboxes), so
 // it runs at startup and after anything that can reveal more: an import, the iPhone backup, a saved identity.
-let candidatesRunning = false;
+let candidatesRunning = false, candidatesAgain = false; // again: something more was read while it was looking
 async function refreshCandidates() {
-  if (candidatesRunning) return;
+  if (candidatesRunning) return void (candidatesAgain = true);
   candidatesRunning = true;
   try {
-    candidates = (await bridge.json<{ candidates: Candidate[] }>(['identity-candidates'], undefined, 300_000)).candidates;
-    push();
+    do {
+      candidatesAgain = false;
+      candidates = (await bridge.json<{ candidates: Candidate[] }>(['identity-candidates'], undefined, 300_000)).candidates;
+      push();
+    } while (candidatesAgain);
   } catch (e) {
     log(`Couldn't look for identity candidates: ${(e as Error).message}`);
   } finally {
@@ -325,6 +371,15 @@ async function refreshCandidates() {
     candidatesReady = true;
     push();
   }
+}
+
+// Both looked up once at launch, one after the other, or once the Setup Assistant is past Full Disk Access (deferFolders).
+let launched = false, looked = false;
+function maybeLook() {
+  if (!launched || looked || deferFolders()) return;
+  looked = true;
+  void refreshCandidates().then(() => refreshDiscovery());
+  maybeAutoRefresh(); // and this Mac read, when it's Full Disk Access coming on that let it
 }
 
 // Services you have accounts with, from who emails you, the sites you visit and the apps you have (bridge.py
@@ -400,6 +455,22 @@ async function agentBlocked(as: AskSettings = store.state.ask): Promise<string |
   return need && needText(need);
 }
 
+// Whether AI can be sent something now: with what settings (as: those checked here, whatever is picked next), or why
+// not. AI can be turned off, or another picked whose data settings aren't checked, while this looks: nothing's sent
+// then. still: the same again before each message after the first; null while they may go.
+type AiReady = { as: AskSettings; still: () => string | null };
+async function aiReady(pick: () => AskSettings, off: string): Promise<AiReady | { error: string; provider?: AskProvider }> {
+  if (aiOff()) return { error: off };
+  const as = { ...pick() };
+  // A cloud provider is used only once the person has confirmed its data settings (see RETENTION).
+  if (!retentionOk(as, as.provider)) return { error: 'confirm-retention', provider: as.provider };
+  const blocked = await agentBlocked(as);
+  const still = () => (aiOff() ? off : pick().provider !== as.provider ? 'You picked another AI meanwhile. Try again to use it.' : null);
+  const error = still() ?? blocked;
+  return error ? { error } : { as, still };
+}
+const assistant = () => store.state.ask;
+
 // Your own trained model, when Query a Past You runs on it (Train Your Own's "Use mine"), and the Tinker key it answers
 // with. The two variables are for tests: a model that was never trained here.
 const mineModel = (): YMine | null => (process.env.UMP_MINE_MODEL ? { id: 'test', path: process.env.UMP_MINE_MODEL, trainedAt: '2026-12-21T18:00:00Z' } : train.mine());
@@ -424,6 +495,7 @@ async function yourselfOp(a: YourselfOp): Promise<unknown> {
     case 'ideas': return a.person ? yourself.ideas(a.person, version) : [];
     case 'status': return { state: await yourself.status() };
     case 'prepare': return { ready: await yourself.prepare() };
+    case 'photos-name': return yourself.inPhotos()[0] ?? null;
     case 'portraits': return yourself.portraits(Array.isArray(a.versions) ? a.versions.map(String) : []);
     case 'pictures': return yourself.pictures(Array.isArray(a.photos) ? a.photos : []);
     case 'faces': return yourself.faces(Array.isArray(a.people) ? a.people : []);
@@ -437,15 +509,15 @@ async function yourselfOp(a: YourselfOp): Promise<unknown> {
     case 'send':
     case 'simulate':
     case 'retry': {
-      if (aiOff()) return { error: 'AI is off. Turn it on in AI Settings to get a reply.' };
+      const off = 'AI is off. Turn it on in AI Settings to get a reply.';
+      if (aiOff()) return { error: off };
       const uses = yourself.uses(a.op === 'retry' ? { id: String(a.id ?? '') } : { person: a.person, simulated: a.op === 'simulate' });
-      if (uses.ai && !retentionOk(yours(), yours().provider)) return { error: 'confirm-retention', provider: yours().provider };
       const text = String(a.text ?? '').trim();
       if (a.op === 'send' && (!text || !a.person)) return { error: 'Type a message first.' };
       if (a.op === 'simulate' && !a.person) return { error: 'Choose someone to simulate first.' };
       if (uses.own && !tinkerKey()) return { error: NO_TINKER_KEY };
-      const blocked = uses.ai ? await agentBlocked(yours()) : null;
-      if (blocked) return { error: blocked };
+      const ready = uses.ai ? await aiReady(yours, off) : null;
+      if (ready && 'error' in ready) return ready;
       if (a.op === 'retry') return { conversation: yourself.retry(String(a.id ?? '')) };
       const input = a.op === 'simulate' ? { topic: String(a.topic ?? '').trim(), exchanges: a.exchanges } : { text };
       return { conversation: yourself.send(a.person!, version, input) };
@@ -458,11 +530,12 @@ async function yourselfOp(a: YourselfOp): Promise<unknown> {
 
 // Core Memories (explore.py core, main core_feelings.ts): the feelings the assistant read in its moments and the ones you
 // recolored, and a read by the assistant, under the same conditions as an answer in Ask: AI on, its data settings
-// confirmed, and it able to answer. One read at a time; asking while one is going waits for it. AI turned off stops it
-// (ask.stopAll), keeping what it had read.
+// confirmed, and it able to answer. One read at a time; asking while one is going waits for it. Stop (core-stop) ends it,
+// and so does AI turned off (ask.stopAll), keeping what it had read.
 let coreFile: CoreFeelingsFile | null = null;
 const coreFeelings = () => (coreFile ??= new CoreFeelingsFile(READONLY ? null : path.join(app.getPath('userData'), 'core-feelings.json')));
 let coreReading: Promise<unknown> | null = null;
+let coreStop: AbortController | null = null;
 
 async function coreOp(op: string, args: unknown[]): Promise<unknown> {
   switch (op) {
@@ -470,43 +543,50 @@ async function coreOp(op: string, args: unknown[]): Promise<unknown> {
     case 'core-recolor':
       coreFeelings().recolor(String(args[0] ?? ''), isFeeling(args[1]) ? args[1] : null);
       return coreFeelings().get();
-    case 'core-forget':
-      coreFeelings().clearAi();
-      return coreFeelings().get();
     case 'core-hide': // [id, hidden]; [null]: show them all again
       coreFeelings().hide(typeof args[0] === 'string' ? args[0] : null, args[1] !== false);
       return coreFeelings().get();
     case 'core-read': {
       if (coreReading) return coreReading;
-      if (aiOff()) return { error: 'AI is off. Turn it on in AI Settings to have your assistant read these.' };
-      const s = store.state.ask;
-      if (!retentionOk(s, s.provider)) return { error: 'confirm-retention', provider: s.provider };
-      const blocked = await agentBlocked();
-      if (blocked) return { error: blocked };
-      const by = PROVIDER[s.provider]?.name ?? 'Your assistant';
+      const ready = await aiReady(assistant, 'AI is off. Turn it on in AI Settings to color these.');
+      if ('error' in ready) return ready;
+      if (coreReading) return coreReading; // asked twice at once
+      const by = PROVIDER[ready.as.provider]?.name ?? 'Your assistant';
+      const ctl = coreStop = new AbortController();
+      const sofar = () => ({ ...coreFeelings().get(), reading: false });
       coreReading = (async () => {
         const core = await explore!('core', []) as CoreMemories | { error: string };
-        if (!core || 'error' in core) return { error: core?.error ?? 'Core Memories isn’t built yet.' };
+        if (ctl.signal.aborted) return sofar(); // before anything was sent
+        if (!core || 'error' in core) return { error: core?.error ?? 'Core Memories isn’t ready yet. Try again in a moment.' };
         const hidden = new Set(coreFeelings().get().hidden);
         const moments = core.moments.filter((m) => !hidden.has(m.id)); // the ones you hid aren't sent
         const ids = new Set(moments.map((m) => m.id));
         let first = true;
         try {
-          await readMoments(moments, (prompt) => ask.complete(prompt, 300_000), (got) => {
+          await readMoments(moments, async (prompt) => {
+            const no = ready.still();
+            if (no) throw new Error(no);
+            return ask.complete(prompt, 300_000, { as: ready.as, signal: ctl.signal });
+          }, (got) => {
             coreFeelings().addAi(by, got, first ? ids : undefined);
             first = false;
           });
-          return { ...coreFeelings().get(), reading: false };
+          return sofar();
         } catch (e) {
+          if (ctl.signal.aborted) return sofar();
           const err = e as Error & { detail?: string };
-          if (err.detail) log(`Core Memories: ${err.detail.split('\n').slice(-3).join(' ')}`);
+          if (err.detail) logError('Core Memories', err.detail);
           return { error: aiOff() ? 'AI was turned off, so your assistant stopped reading.' : err.message };
         }
       })().finally(() => {
         coreReading = null;
+        coreStop = null;
       });
       return coreReading;
     }
+    case 'core-stop': // the read's own answer says how it ended
+      coreStop?.abort();
+      return coreReading ?? { ...coreFeelings().get(), reading: false };
   }
   return { error: `unknown ${op}` };
 }
@@ -514,23 +594,22 @@ async function coreOp(op: string, args: unknown[]): Promise<unknown> {
 // Making sense of a download: the request goes to the agent Ask uses, signed in the same way (account, key or the
 // model on this Mac), with no tools, once its data settings are confirmed. Text in, text out.
 async function askAgent(prompt: string): Promise<{ ok: boolean; error?: string; data?: unknown }> {
-  if (aiOff()) return { ok: false, error: 'AI is off. Turn it on in AI Settings.' };
-  const s = store.state.ask;
-  if (!retentionOk(s, s.provider)) return { ok: false, error: 'confirm-retention', data: { provider: s.provider } };
-  const blocked = await agentBlocked();
-  if (blocked) return { ok: false, error: blocked };
+  const ready = await aiReady(assistant, 'AI is off. Turn it on in AI Settings.');
+  if ('error' in ready) return { ok: false, error: ready.error, data: { provider: ready.provider } };
   try {
-    let text = await ask.complete(prompt);
+    let text = await ask.complete(prompt, undefined, { as: ready.as });
     // No mapping in it (an agent may explain instead, or write it to a file it can't hand over): asked once more, plainly.
     if (!hasMapping(text)) {
-      log('Making sense of a download: the reply had no JSON in it; asking once more.');
-      text = await ask.complete(`${prompt}\n\nYour last reply had no JSON object in it. Reply with only the JSON object itself, in your reply: no other text, and don't write it to a file.`);
+      const no = ready.still();
+      if (no) return { ok: false, error: no };
+      log('Sorting a download: the reply had no JSON in it; asking once more.');
+      text = await ask.complete(`${prompt}\n\nYour last reply had no JSON object in it. Reply with only the JSON object itself, in your reply: no other text, and don't write it to a file.`, undefined, { as: ready.as });
     }
     return { ok: true, data: text };
   } catch (e) {
     const err = e as Error & { detail?: string };
-    if (err.detail) log(`Making sense of a download: ${err.detail.split('\n').slice(-3).join(' ')}`);
-    return { ok: false, error: err.message, data: { detail: err.detail } };
+    if (err.detail) logError('Sorting a download', err.detail);
+    return { ok: false, error: err.message };
   }
 }
 
@@ -548,7 +627,7 @@ function mappingIn(text: string): unknown {
   const body = (fenced ? fenced[1] : text).trim();
   const start = body.indexOf('{');
   const end = body.lastIndexOf('}');
-  if (start < 0 || end < start) throw new Error('There\'s no mapping in that reply.');
+  if (start < 0 || end < start) throw new Error('No JSON object in that reply.');
   return JSON.parse(body.slice(start, end + 1));
 }
 
@@ -583,20 +662,52 @@ function addService(x: { name: string; slug?: string; domains?: string[]; url?: 
   return entry.id;
 }
 
+// The app opened for the first time on a library that has been used before (another Mac's, or after the app was removed): the
+// services its downloads are from are sources again, by the mapping each was read with.
+function servicesInLibrary() {
+  const dir = path.join(P.corpus, 'mappings');
+  if (READONLY || !fs.existsSync(dir)) return;
+  const taken = new Set(reservedFolders());
+  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.startsWith('.')).sort()) {
+    const folder = f.slice(0, -5);
+    if (taken.has(serviceKey(folder)) || !fs.existsSync(path.join(P.imports, folder))) continue;
+    taken.add(serviceKey(folder));
+    const known = directory().find((x) => x.slug === folder);
+    let name = known?.name;
+    try {
+      name ??= String((JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) as { service?: string }).service ?? '').trim();
+    } catch {
+      continue;
+    }
+    const { name: _, slug, ...rest } = known ? serviceFromFound(known) : { name: '', slug: folder };
+    store.update((s) => {
+      s.services.push({ id: `svc_${serviceKey(folder)}`, slug: slug ?? folder, name: name || folder, folder, domains: [], ...rest, addedAt: new Date().toISOString(), from: 'you' });
+    });
+  }
+}
+
 // Someone already made sense of this service's download: start with their mapping (data/mappings/<slug>.json).
 // Used once per service: when it's added, or at the next launch for one added before the mapping shipped (then its
-// download is read again with it). Taking it out sticks, and a mapping of the person's own always wins.
+// download is read again with it). An update that brings a better one replaces it. Taking it out sticks, and a mapping of
+// the person's own always wins.
 async function useLibraryMapping(e: ServiceEntry, reimport: boolean) {
   const shared = path.join(process.env.UMP_MAPPING_LIBRARY || path.join(app.getAppPath(), 'data/mappings'), `${e.slug}.json`);
-  if (READONLY || store.state.sources[e.id]?.libraryMapping || !fs.existsSync(shared)
-    || fs.existsSync(path.join(P.corpus, 'mappings', `${e.folder}.json`))) return;
+  if (READONLY || !fs.existsSync(shared)) return;
+  const text = fs.readFileSync(shared, 'utf8');
+  const mark = crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+  const st = store.state.sources[e.id];
+  const saved = path.join(P.corpus, 'mappings', `${e.folder}.json`);
+  const here = fs.existsSync(saved);
+  if (st?.libraryMapping) { // used before: the app's still, if it's there and hasn't been changed since
+    if (st.libraryMappingIs === mark || !here || fs.statSync(saved).mtimeMs > Date.parse(st.libraryMapping) + 1000) return;
+  } else if (here) return;
   try {
-    await bridge.json(['save-mapping', e.folder], fs.readFileSync(shared, 'utf8'));
+    await bridge.json(['save-mapping', e.folder], text);
   } catch (err) {
     log(`Couldn't use the shared ${e.name} mapping: ${(err as Error).message}`);
     return;
   }
-  store.update((s) => (s.sources[e.id] = { ...s.sources[e.id], libraryMapping: new Date().toISOString() }));
+  store.update((s) => (s.sources[e.id] = { ...s.sources[e.id], libraryMapping: new Date().toISOString(), libraryMappingIs: mark }));
   const dir = path.join(P.imports, e.folder);
   if (reimport && fs.existsSync(dir) && fs.readdirSync(dir).some((n) => !n.startsWith('.'))) {
     log(`Reading ${e.name} with the app's mapping for it.`);
@@ -639,8 +750,9 @@ async function refresh() {
 // The exports' readers (connectors/imports.py) were fixed in an update: what's already in corpus/imports is read again,
 // once, so the fix reaches the library you have (Google's ads kept as ads, say), not only the next export. Bump it with
 // a fix that changes what's kept.
-const READERS = 4; // 3: YouTube, Tasks, Saved, bookmarks, Spotify's account data, Reddit's votes and chats, X's long posts and Grok
+const READERS = 5; // 3: YouTube, Tasks, Saved, bookmarks, Spotify's account data, Reddit's votes and chats, X's long posts and Grok
 // 4: every WhatsApp chat export, a second Takeout, local times, Discord's re-downloads, deleted posts, Spotify counted once
+// 5: chats exported again, renamed or from two accounts; a later export has the last word; Apple Health's own export
 // The re-read this launch started: its jobs, and whether each went well. It counts as done (state.readers) only once
 // they all have; one stopped or failed is tried again at the next launch.
 let reread: { jobs: Set<string>; ok: boolean } | null = null;
@@ -686,27 +798,23 @@ function maybeWarmExplore() {
   }, Number(process.env.UMP_EXPLORE_WARM_MS || 5_000));
 }
 
-// A read killed after its connectors but before the index (a crash, a forced quit) leaves the data newer than the
-// search index, and the next launch sees it as freshly read: rebuild the index, or what it read can't be searched or
-// explored. Every run that writes the manifest builds the index last, so an older index means one was cut short.
-// Once for each manifest: an index that won't build (it says why in the log) isn't retried after every job.
-let reindexedFor = 0;
+// A read killed before the index and the stream were built (a crash, a forced quit) leaves the data newer than they are
+// (built.ts), and the next launch sees it as freshly read: build them, or what it read can't be searched or explored.
+// The same job finishes taking a phone out. Once for each read: an index that won't build (it says why in the log)
+// isn't retried after every job, but one held for want of room is, once there's enough.
+let reindexedFor = 0, heldTried = '';
 function maybeReindex() {
   if (READONLY || NO_AUTORUN || queue.list().length) return;
-  const manifest = path.join(P.corpus, 'manifest.json');
-  const db = path.join(P.corpus, 'corpus.db');
-  let at: number;
-  try {
-    if (!fs.existsSync(manifest)) return;
-    at = fs.statSync(manifest).mtimeMs;
-    if (fs.existsSync(db) && fs.statSync(db).mtimeMs >= at) return;
-  } catch {
-    return;
-  }
-  if (reindexedFor === at) return;
+  const at = unbuilt(P.corpus);
+  if (at === null) return;
+  const held = stats?.manifest?.index?.not_rebuilt;
+  const room = !!held && held.at !== heldTried && (probe?.corpus.free_bytes ?? 0) >= held.need_bytes;
+  if (reindexedFor === at && !room) return;
+  if (room) heldTried = held.at;
   reindexedFor = at;
   log('The search index is older than what was read: rebuilding it.');
-  queue.add({ kind: 'index', label: 'Rebuilding the search index', sourceIds: [], connectors: [], background: true });
+  const job = queue.add({ kind: 'index', label: labelFor({ kind: 'index', connectors: [] }), sourceIds: [], connectors: [], background: true });
+  if (fs.existsSync(path.join(P.corpus, FORGETTING))) forgetting = job.id;
 }
 
 function pruneFound() {
@@ -789,9 +897,9 @@ function cameHome(ids: string[]) {
 function snapshot(): Snapshot {
   const jobs = [...queue.list(), ...finishing];
   views = currentViews();
-  if (probeError && !probe) {
-    const fda = views.find((v) => v.id === 'python_env');
-    if (fda) Object.assign(fda, { section: 'todo', needsYou: true, status: 'Couldn\'t run Python', detail: probeError, priority: 0 });
+  if (probeFailed && !probe) {
+    const py = views.find((v) => v.id === 'python_env');
+    if (py) Object.assign(py, { section: 'todo', needsYou: true, status: 'Homecoming couldn\'t start properly', detail: 'Quit Homecoming and open it again.', priority: 0 });
   }
   for (const v of views) {
     const src = BY_ID[v.id];
@@ -801,8 +909,8 @@ function snapshot(): Snapshot {
   const summary = summarize(views, stats);
   return {
     sources: views, summary, next: probe ? nextUp(views) : null, jobs,
-    settings: settingsView(), probeTime: probe?.time, corpusPath: P.corpus, readOnly: READONLY, packaged: app.isPackaged || process.env.UMP_BACKGROUND === '1', loaded: !!stats, demo: DEMO, appleMail: mailPlaces().appleMail,
-    notifyCheck: store.state.notifyCheck, label: LABEL, agentInstalled: agentInstalled(),
+    settings: settingsView(), probeTime: probe?.time, corpusPath: P.corpus, readOnly: READONLY, macName: macName(), packaged: app.isPackaged || process.env.UMP_BACKGROUND === '1', loaded: !!stats, demo: DEMO, appleMail: mailPlaces().appleMail,
+    notifyCheck: store.state.notifyCheck, loginOff, label: LABEL, agentInstalled: agentInstalled(),
     claudeWork: { visit: visitNow, batch: batch ? { total: batch.ids.length, done: batch.results.size } : null },
     identity: probe?.identity ?? null, identitySuggestion: probe?.identity_suggestion ?? null,
     onboarding: onboarding(), accent: accentColor(), identityCandidates: candidates, identityCandidatesReady: candidatesReady, identityDismissed: store.state.identityDismissed,
@@ -813,6 +921,7 @@ function snapshot(): Snapshot {
     training: train.view(),
     libraryExport: libExport.view,
     build: BUILD, whatsNew: whatsNew.length ? whatsNew : null, update: updateView(),
+    unlocks: !(READONLY && !DEMO) && (!HIDDEN || process.env.UMP_UNLOCKS === '1'), // hidden test runs: only one that's about it
     mine: mineView(),
   };
 }
@@ -842,7 +951,7 @@ function askView(): Snapshot['ask'] {
     if (has[other]) store.update((s) => (s.ask.provider = other));
   }
   // So for your model: Claude Code, should there be no Codex.
-  if (!store.state.settings.aiAgreedAt && !store.state.ask.yours && !has.codex && has['claude-code']) store.update((s) => (s.ask.yours = 'claude-code'));
+  if (!store.state.settings.aiAgreedAt && !store.state.ask.yours && !has.codex && has['claude-code']) store.update((s) => Object.assign(s.ask, { yours: 'claude-code', yoursFollows: true }));
   // The local model's server: looked at again now and then while it's the one picked (on this Mac only).
   if (store.state.ask.provider === 'local' || yours().provider === 'local') void ask.checkLocal().then((r) => r.changed && push());
   // Whether Claude Code and Codex are signed in: asked of them now and then (each says from what's on this Mac).
@@ -895,6 +1004,7 @@ function agentSignIn(harness: 'claude-code' | 'codex'): { ok: boolean; error?: s
     else st.url ??= url; // Codex: the page it opened, should it need opening again
     push();
   };
+  p.stdin.on('error', () => undefined);
   p.stdout.on('data', seeUrl);
   p.stderr.on('data', seeUrl);
   // Claude Code's page, from the script; none in a few seconds (not this Claude Code) and the code page is opened instead.
@@ -958,15 +1068,11 @@ async function askOp(a: AskOp): Promise<unknown> {
     case 'get': return a.id ? { conversation: ask.get(a.id), running: ask.isRunning(a.id) } : null;
     case 'ask':
     case 'retry': {
-      if (aiOff()) return { error: 'AI is off. Turn it on in AI Settings to ask.' };
-      const s = store.state.ask;
-      // A cloud provider is used only once the person has confirmed its data settings (see RETENTION).
-      if (!retentionOk(s, s.provider)) return { error: 'confirm-retention', provider: s.provider };
       const q = String(a.question ?? '').trim();
       if (a.op === 'ask' && !q) return { error: 'Ask a question first.' };
       // Nothing is saved for a question the agent can't answer (the window says what's missing before this).
-      const blocked = await agentBlocked();
-      if (blocked) return { error: blocked };
+      const ready = await aiReady(assistant, 'AI is off. Turn it on in AI Settings to ask.');
+      if ('error' in ready) return ready;
       try {
         return a.op === 'retry' ? ask.retry(String(a.id ?? '')) : ask.ask(a.id ?? null, q);
       } catch (e) {
@@ -986,7 +1092,10 @@ async function askOp(a: AskOp): Promise<unknown> {
       // What your model runs on, and which model (whose: 'you'): it isn't one you train, then, so a training going waits.
       if (a.whose === 'you') {
         store.update((s) => {
-          if (p.provider && p.provider in PROVIDER) s.ask.yours = p.provider;
+          if (p.provider && p.provider in PROVIDER) {
+            s.ask.yours = p.provider;
+            delete s.ask.yoursFollows;
+          }
           if (p.models) s.ask.yourModels = { ...yourSettings(s.ask).models, ...p.models };
         });
         if (p.provider) await train.op({ op: 'use', model: null });
@@ -995,6 +1104,15 @@ async function askOp(a: AskOp): Promise<unknown> {
       }
       store.update((s) => {
         if (p.provider && p.provider in PROVIDER) Object.assign(s.ask, { provider: p.provider, providerChosen: true });
+        // Picked while setting AI up, a model on this Mac is your model too: nothing leaves this Mac, as it said there. Until
+        // yours is picked itself, that is: from then on it's as you picked it.
+        if (p.provider && !s.settings.aiAgreedAt && (!s.ask.yours || s.ask.yoursFollows)) {
+          if (p.provider === 'local') Object.assign(s.ask, { yours: 'local', yoursFollows: true });
+          else {
+            delete s.ask.yours;
+            delete s.ask.yoursFollows;
+          }
+        }
         if (p.models) Object.assign(s.ask.models, p.models);
         if (p.localServer && p.localServer in LOCAL_SERVERS) {
           // Switching servers moves the address to the new one's usual one, unless it was changed by hand.
@@ -1099,12 +1217,16 @@ function makeTrain(): Train {
 }
 
 // Its numbers, twice a second at most, on a channel of their own: working out everything else in the window for each
-// would be a lot of work for a bar that moved.
+// would be a lot of work for a bar that moved. What your model runs on goes with the settings it's in, though, all at once:
+// ahead of them, your model's menu would say the AI it ran on before for a moment.
 let trainTimer: NodeJS.Timeout | null = null;
+let runsOn = ''; // as the window was last told
+const runsOnNow = (t: TrainingState) => `${t.own} ${t.using}`;
 function pushTraining() {
   trainTimer ??= setTimeout(() => {
     trainTimer = null;
-    if (win && !win.isDestroyed() && (HIDDEN || (win.isVisible() && !win.isMinimized()))) win.webContents.send('training', train.view());
+    if (runsOnNow(train.view()) !== runsOn) push();
+    else if (win && !win.isDestroyed() && (HIDDEN || (win.isVisible() && !win.isMinimized()))) win.webContents.send('training', train.view());
     else updateTray();
   }, 500);
 }
@@ -1116,6 +1238,7 @@ const pusher = new Pusher(() => {
   updateTray();
   if (!win || win.isDestroyed()) return;
   const snap = snapshot();
+  runsOn = runsOnNow(snap.training);
   win.webContents.send('snapshot', snap);
   badge(snap.summary.needsYou);
 }, () => {
@@ -1124,6 +1247,7 @@ const pusher = new Pusher(() => {
 }, () => HIDDEN || !win || win.isDestroyed() || (win.isVisible() && !win.isMinimized()));
 // progress: only a running job's line.
 function push(progress?: unknown) {
+  if (progress !== true) menuFollows();
   pusher.push(progress === true);
 }
 
@@ -1131,7 +1255,7 @@ function push(progress?: unknown) {
 // refresh: Screen Time, Chrome and the call log forget history, and every run keeps what it saw.
 let waitingForPower = false;
 function maybeAutoRefresh() {
-  if (READONLY || NO_AUTORUN || !store.state.settings.autoRefresh || !probe || !stats) return;
+  if (READONLY || NO_AUTORUN || !store.state.settings.autoRefresh || !probe || !stats || !mayRead()) return;
   const now = Date.now();
   const due = CATALOG.filter((s) => s.group === 'mac').filter((s) => {
     const st = store.state.sources[s.id];
@@ -1139,8 +1263,8 @@ function maybeAutoRefresh() {
     const t = totals(s.produces ?? [], undefined, stats);
     // Failed since it last read: tried again every few hours, not in a loop (it says why on its page meanwhile).
     if (st?.lastErrorAt && later(st.lastErrorAt, t.ranAt) && now - Date.parse(st.lastErrorAt) < RETRY_FAILED) return false;
-    if (queue.list().some((j) => j.sourceIds.includes(s.id))) return false;
-    return !t.ranAt || now - Date.parse(t.ranAt) > REFRESH_AFTER;
+    if ([...queue.list(), ...finishing].some((j) => j.sourceIds.includes(s.id))) return false;
+    return !t.ranAt || longAgo(Date.parse(t.ranAt), REFRESH_AFTER, now);
   });
   if (!due.length) return;
   // On battery it waits for the charger (background.ts); tests don't depend on how the Mac running them is powered.
@@ -1153,8 +1277,30 @@ function maybeAutoRefresh() {
   }
   waitingForPower = false;
   store.update((s) => (s.lastAutoRefresh = new Date().toISOString()));
-  queue.add({ kind: 'connectors', label: labelFor({ kind: 'connectors', connectors: due.map((s) => s.connector!) }),
-    sourceIds: due.map((s) => s.id), connectors: due.map((s) => s.connector!), ...(when === 'background' ? { background: true } : {}) });
+  readMac(due, when === 'background' ? { background: true } : {});
+}
+
+const macSpec = (srcs: Source[], how: Partial<JobSpec> = {}): JobSpec => ({ kind: 'connectors', label: labelFor({ kind: 'connectors', connectors: srcs.map((s) => s.connector!) }),
+  sourceIds: srcs.map((s) => s.id), connectors: srcs.map((s) => s.connector!), ...how });
+// This Mac's sources, read in one run: but Mail, the first time, in its own after the rest. It can take longer than all of
+// them (most of a first read, with a lot of email), and they're ready to look at without it.
+function readMac(srcs: Source[], how: Partial<JobSpec>) {
+  const mail = srcs.filter((s) => s.id === LAST && !totals(s.produces ?? [], undefined, stats).ranAt);
+  const rest = srcs.filter((s) => !mail.includes(s));
+  const first = (settingUp() || !stats?.db_mtime) && rest.some((s) => !totals(s.produces ?? [], undefined, stats).ranAt);
+  if (rest.length) queue.add(macSpec(rest, { ...how, ...(first ? { first } : {}) }));
+  if (mail.length) queue.add(macSpec(mail, { ...how, ...(rest.length ? { last: true } : {}) }));
+}
+
+// Contacts put names on messages and calls as those are read (connectors/contacts.py): new ones came with an export, so
+// what's been read already is read again. (An iPhone's backup brings its own, and reads them again itself.)
+const WITH_CONTACTS = ['iphone_vcard', 'google_takeout'];
+const NAMED = ['imessage', 'calls', 'whatsapp'];
+function nameAgain() {
+  const busy = [...queue.list(), ...finishing].flatMap((j) => j.connectors);
+  const again = NAMED.map((id) => BY_ID[id]).filter((s) => s?.connector && probe?.sources[s.connector] === 'ok' && !store.state.sources[s.id]?.skipped
+    && (busy.includes(s.connector) || totals(s.produces ?? [], undefined, stats).ranAt));
+  if (again.length) queue.after(macSpec(again));
 }
 
 // Who's "me" decides which commits are kept and which emails, chats and posts are marked as yours. When it
@@ -1163,43 +1309,48 @@ function relabel(before: Identity | null, after: Identity) {
   const a = identityKeys(before);
   const b = identityKeys(after);
   if (a.size === b.size && [...a].every((k) => b.has(k))) return;
+  // A read under way started with who you were: what it has of this is read again after it.
+  const reading = [...queue.list().filter((j) => j.state === 'running'), ...finishing].flatMap((j) => j.connectors);
   // Commits are all kept; only their labels depend on identity. Re-label once they've been read.
-  if (probe?.sources.git_commits === 'ok' && !store.state.sources.git_commits?.skipped && totals(['git_commits'], undefined, stats).ranAt) {
-    queue.add({ kind: 'connectors', label: 'Reading Git commits', sourceIds: ['git_commits'], connectors: ['git_commits'] });
+  if (probe?.sources.git_commits === 'ok' && !store.state.sources.git_commits?.skipped && (reading.includes('git_commits') || totals(['git_commits'], undefined, stats).ranAt)) {
+    queue.after(macSpec([BY_ID.git_commits]));
   }
   // Mail too: which emails are yours depends on your addresses (mail_app.py reads every message again when they change).
-  if (probe?.sources.mail_app === 'ok' && !store.state.sources.apple_mail?.skipped && totals(['mail'], undefined, stats).ranAt) {
-    queue.add({ kind: 'connectors', label: 'Reading Mail', sourceIds: ['apple_mail'], connectors: ['mail_app'] });
+  // Being read now, it starts over: it takes minutes. Waiting to be read the first time, it'll know.
+  if (probe?.sources.mail_app === 'ok' && !store.state.sources.apple_mail?.skipped) {
+    if (reading.includes('mail_app')) queue.restartFor(['mail_app'], macSpec([BY_ID[LAST]]));
+    else if (totals(['mail'], undefined, stats).ranAt) queue.add(macSpec([BY_ID[LAST]]));
   }
   const exportsHere = fs.existsSync(P.imports) && fs.readdirSync(P.imports).some((n) => !n.startsWith('.'));
   if (exportsHere) {
     const ids = CATALOG.filter((s) => (s.group === 'web' || s.group === 'guided') && totals(s.produces ?? [], undefined, stats).records > 0).map((s) => s.id);
-    queue.add({ kind: 'import', label: 'Re-labeling your exports', sourceIds: ids, connectors: ['imports'] });
+    queue.add({ kind: 'import', label: 'Updating your exports', sourceIds: ids, connectors: ['imports'] });
   }
 }
 
 // ---------------------------------------------------------------- importing files
 
-// Something went wrong with a source's download. 'file': the download itself couldn't be used, so nothing went in
-// (its page then asks for the download again, not to run the import again).
-function problem(sourceId: string | null | undefined, text: string, kind?: 'file') {
+// Something was wrong with a source's download, so nothing went in: its page asks for the download again (lastErrorKind),
+// not to run the import again.
+function problem(sourceId: string | null | undefined, text: string) {
   if (sourceId) {
     store.update((s) => {
       const st = (s.sources[sourceId] ??= {});
       st.lastError = text;
       st.lastErrorAt = new Date().toISOString();
-      if (kind) st.lastErrorKind = kind;
-      else delete st.lastErrorKind;
+      st.lastErrorKind = 'file';
     });
   }
   toast(text, 'error');
 }
 
-async function importPaths(paths: string[], expected: string | null, origin: 'user' | 'watcher'): Promise<number> {
+// looked: what they are, when that's been found out already: the watcher's go in at once, with no wait in which Watch
+// Downloads could be turned off.
+async function importPaths(paths: string[], expected: string | null, origin: 'user' | 'watcher', looked?: Identified[]): Promise<number> {
   if (!paths.length) return 0;
   let ids: Identified[];
   try {
-    ids = await bridge.json<Identified[]>(['identify', ...paths], undefined, 600_000);
+    ids = looked ?? await bridge.json<Identified[]>(['identify', ...paths], undefined, 600_000);
   } catch (e) {
     problem(expected, (e as Error).message);
     return 0;
@@ -1214,45 +1365,42 @@ async function importPaths(paths: string[], expected: string | null, origin: 'us
     }
     if (f.encrypted) {
       const who = (expected && BY_ID[expected]?.name) || 'the service';
-      problem(expected ?? sourceId, `${f.name} is locked with a password. Double-click it in Finder, enter the password ${who} gave you, then drop the folder it makes here.`, 'file');
+      problem(expected ?? sourceId, `${f.name} is locked with a password. Double-click it in Finder, enter the password ${who} gave you, then drop the folder it makes here.`);
       continue;
     }
     if (f.needs_unzip) {
-      problem(expected ?? sourceId, `${f.name} is packed in a way Homecoming can't read. Double-click it in Finder, then drop the folder it makes here.`, 'file');
+      problem(expected ?? sourceId, `${f.name} is packed in a way Homecoming can't read. Double-click it in Finder, then drop the folder it makes here.`);
       continue;
     }
     if (!f.valid) {
       log(`${f.name} isn't a complete file: ${f.reason}`);
-      problem(expected ?? sourceId, `${f.name} looks incomplete or damaged, so it wasn't added. Download it again.`, 'file');
+      problem(expected ?? sourceId, `${f.name} looks incomplete or damaged, so it wasn't added. Download it again.`);
       continue;
     }
     if (f.empty) {
-      problem(expected ?? sourceId, `${f.name} is empty, so it wasn't added. Download it again.`, 'file');
+      problem(expected ?? sourceId, `${f.name} is empty, so it wasn't added. Download it again.`);
       continue;
     }
     if (f.already_imported && sourceId) { // the same file dropped twice, or one already copied into corpus/imports by hand
+      const empty = currentViews().find((v) => v.id === sourceId)?.records === 0;
       store.update((s) => {
         s.importedFiles.push(fileKey(f.path, f.size));
         s.found = s.found.filter((x) => x.path !== f.path);
       });
-      toast(`${f.name} is already in your library, so it wasn't added again.`);
+      toast(empty ? `${f.name} is the same download as before, and there was nothing in it. Ask for a new one.` : `${f.name} is already in your library, so it wasn't added again.`);
       continue;
     }
     if (!sourceId) {
       problem(expected, expected ? `${f.name} doesn't look like a ${BY_ID[expected]?.name} export, so it wasn't added.`
-        : `${f.name} doesn't look like an export the app can read, so it wasn't added. If it's from a service you added, drop it on that service's page.`, 'file');
+        : `${f.name} doesn't look like an export the app can read, so it wasn't added. If it's from a service you added, drop it on that service's page.`);
       continue;
     }
     if (expected && sourceId !== expected && !(expected.startsWith('google_') && sourceId.startsWith('google_'))) {
       toast(`${f.name} is a ${BY_ID[sourceId].name} export, so it was filed there.`);
     }
     const dir = BY_ID[sourceId]?.custom ? BY_ID[sourceId].importDir! : importDirFor(f.kind!, sourceId, f, store.state.sources[sourceId]?.accountName ?? store.state.sources.other_mail?.accountName);
-    if (probe && f.size > probe.corpus.free_bytes) {
-      problem(sourceId, `${f.name} needs ${bytes(f.size)}, but only ${bytes(probe.corpus.free_bytes)} is free where your library is. Free up some space, then add it again.`, 'file');
-      continue;
-    }
     try {
-      const { dest, copied } = await moveInto(f.path, path.join(P.imports, dir));
+      const { dest, copied } = await moveInto(f.path, path.join(P.imports, dir), undefined, undefined, path.relative(P.downloads, f.path).startsWith('..'));
       log(`${copied ? 'Copied' : 'Moved'} ${f.name} to ${path.relative(P.corpus, dest)}`);
       // Its download came, so it's one you use after all: a skipped source is included again.
       if (store.state.sources[sourceId]?.skipped) toast(`${BY_ID[sourceId].name} was skipped. It's included again, with its download.`);
@@ -1264,11 +1412,14 @@ async function importPaths(paths: string[], expected: string | null, origin: 'us
         delete st.lastErrorAt;
         delete st.lastErrorKind;
         delete st.skipped;
+        delete st.unpicked;
         st.lastFileAt = new Date().toISOString();
       });
       sourceIds.add(sourceId);
     } catch (e) {
-      problem(sourceId, `Couldn't move ${f.name} into your library: ${(e as Error).message}`);
+      logError(`Moving ${f.name} into the library`, e);
+      if (e instanceof NoRoom) problem(sourceId, `${f.name} needs ${bytes(e.need)}, but only ${bytes(e.free)} is free where your library is. Free up some space, then add it again.`);
+      else problem(sourceId, `Couldn't move ${f.name} into your library. ${whyFailed((e as Error).message, 'Try again.')}`);
     }
   }
   if (sourceIds.size) {
@@ -1287,11 +1438,18 @@ function expecting(sourceId: string): boolean {
   return (!!st.requestedAt && later(st.requestedAt, st.importedAt)) || opened;
 }
 
+// Its next export comes by itself (Google's, every month for a year), and the last one is in.
+function comesAgain(sourceId: string): boolean {
+  const st = store.state.sources[sourceId];
+  const days = BY_ID[sourceId]?.repeats;
+  return !!days && !!st?.repeatsFrom && !st.skipped && !!st.importedAt && Date.now() - Date.parse(st.repeatsFrom) < days * 24 * HOUR;
+}
+
 // A download for it is taken from Downloads: one expected, or the rest of a split export (Takeout's parts, Spotify's
 // second package) once its first is in, while its link lasts after the email said it's ready, or for a few hours
 // after a part came in.
 function takesDownload(sourceId: string): boolean {
-  if (expecting(sourceId)) return true;
+  if (expecting(sourceId) || comesAgain(sourceId)) return true;
   const st = store.state.sources[sourceId];
   if (!st || st.skipped || !st.requestedAt) return false;
   const ready = !!st.readySignal && later(st.readySignal.at, st.requestedAt)
@@ -1313,6 +1471,14 @@ function serviceNamed(fileName: string): Source | undefined {
   return CATALOG.find((s) => s.custom && takesDownload(s.id) && [s.name, s.importDir ?? '', ...(s.domains ?? []).map(label)]
     .map(norm).some((k) => k.length >= 4 && name.includes(k)));
 }
+
+// A built-in export whose file can't be opened, by how each service names its download (only the ones named their own way).
+const DOWNLOAD_NAMES: [RegExp, string][] = [
+  [/^takeout-\d/i, 'google_takeout'], [/^instagram-.+/i, 'instagram'], [/^facebook-.+/i, 'facebook'], [/^package([-_ (.].*)?\.zip$/i, 'discord'],
+  [/^(Basic|Complete)_LinkedInDataExport/i, 'linkedin'], [/^(my_spotify_data|spotify)/i, 'spotify'], [/^export-[0-9a-f-]{20,}/i, 'notion'],
+  [/^twitter-\d{4}-/i, 'x'], [/^export_\S+_\d{8}/i, 'reddit'],
+];
+const builtInNamed = (name: string) => DOWNLOAD_NAMES.find(([re]) => re.test(name))?.[1];
 
 // Claude is downloading this export (or any, with no id): its file is read when it lands, even with Watch Downloads off.
 function claudeDownloading(id?: string): boolean {
@@ -1344,8 +1510,8 @@ function onDownloadsFile(p: string, size: number) {
 }
 
 async function handleDownloadsFile(p: string, size: number) {
-  const watching = store.state.settings.watchDownloads;
-  if (!watching && !claudeDownloading()) return void passedOver.add(p);
+  const watching = () => store.state.settings.watchDownloads; // (it can be turned off while the file is looked at)
+  if (!watching() && !claudeDownloading()) return void passedOver.add(p);
   const key = fileKey(p, size);
   const s = store.state;
   if (s.ignoredFiles.includes(key) || s.importedFiles.includes(key) || s.found.some((f) => f.path === p)) return;
@@ -1360,26 +1526,31 @@ async function handleDownloadsFile(p: string, size: number) {
     if (n <= 3) setTimeout(() => watcher?.forget(p), n * 60_000);
     return;
   }
+  if (!watching() && !claudeDownloading()) return void passedOver.add(p);
   if (f && !f.kind && (f.valid || f.encrypted) && IMPORTS) {
     // Not a format the app knows: it's a service's export if you asked that service and the file is named after it.
     const svc = serviceNamed(f.name);
-    if (svc && !watching && !claudeDownloading(svc.id)) return void passedOver.add(p);
+    if (svc && !watching() && !claudeDownloading(svc.id)) return void passedOver.add(p);
     if (svc) {
       toast(`Found your ${svc.name} export in Downloads. Importing it.`);
-      await importPaths([p], svc.id, 'watcher');
+      await importPaths([p], svc.id, 'watcher', [f]);
     }
     return;
   }
   // One you're waiting for that landed broken (a download cut short): say so on its page, rather than wait on.
-  if (f?.kind && !f.valid && IMPORTS && expecting(KIND_TO_SOURCE[f.kind])) {
-    log(`${f.name} in Downloads isn't a complete file: ${f.reason}`);
-    problem(KIND_TO_SOURCE[f.kind], `${f.name} in Downloads looks incomplete or damaged. Download it again.`, 'file');
-    return;
+  // It doesn't open, so what it is comes from its name.
+  if (f && !f.valid && !f.partial && !f.encrypted && !f.needs_unzip && IMPORTS) {
+    const id = f.kind ? KIND_TO_SOURCE[f.kind] : builtInNamed(f.name);
+    if (id && expecting(id)) {
+      log(`${f.name} in Downloads isn't a complete file: ${f.reason}`);
+      problem(id, `Your ${BY_ID[id]?.name ?? ''} export in Downloads (${f.name}) looks incomplete or damaged. Download it again.`);
+      return;
+    }
   }
   if (!f?.kind || !f.valid) return;
   const sourceId = KIND_TO_SOURCE[f.kind];
   // Watch Downloads is off: only what Claude is downloading for you is taken; the rest waits until it's on again.
-  if (!watching && !claudeDownloading(sourceId)) return void passedOver.add(p);
+  if (!watching() && !claudeDownloading(sourceId)) return void passedOver.add(p);
   if (f.already_imported) {  // a second copy of one just filed ("name (1).zip"), copied into corpus/imports by hand, or from before
     store.update((st) => st.importedFiles.push(key));
     toast(`${f.name} is a copy of your ${BY_ID[sourceId]?.name ?? ''} export that's already in your library, so it's left in Downloads.`);
@@ -1387,7 +1558,7 @@ async function handleDownloadsFile(p: string, size: number) {
   }
   if (IMPORTS && takesDownload(sourceId)) {
     toast(`Found your ${BY_ID[sourceId].name} export in Downloads. Importing it.`);
-    await importPaths([p], sourceId, 'watcher');
+    await importPaths([p], sourceId, 'watcher', [f]);
     return;
   }
   store.update((st) => st.found.push({ ...f!, foundAt: new Date().toISOString(), sourceId }));
@@ -1397,7 +1568,7 @@ async function handleDownloadsFile(p: string, size: number) {
 
 // ---------------------------------------------------------------- actions
 
-type Payload = { inbox?: string; mode?: string; offset?: number; q?: string; dismissed?: string[]; password?: string; reason?: string; identity?: Identity; name?: string; index?: number; paths?: string[]; confirmed?: boolean; key?: string; value?: unknown;
+type Payload = { inbox?: string; mode?: string; after?: [string | null, number]; q?: string; dismissed?: string[]; password?: string; reason?: string; identity?: Identity; name?: string; index?: number; paths?: string[]; confirmed?: boolean; key?: string; value?: unknown;
   slugs?: string[]; domains?: string[]; url?: string; slug?: string; examples?: boolean; prompt?: string; text?: string; mapping?: unknown; share?: boolean; reply?: string;
   ids?: string[]; send?: boolean; fresh?: boolean; added?: boolean; count?: number; quiet?: boolean };
 
@@ -1422,12 +1593,14 @@ function electronBrowser(): string {
 
 // Tests point UMP_EXTERNAL_LOG at a file: links and mail drafts are written there instead of opened. Only web
 // pages (in the person's browser), mail drafts and System Settings panes: never a file, app or other handler.
-async function openExternal(url: string) {
+// exportPage: a service's page, or the inbox its email comes to, in the browser picked in General for those. The rest (an
+// AI's sign-in, its data settings, where to make a key) open in the Mac's own.
+async function openExternal(url: string, exportPage = false) {
   if (!/^(https?:|mailto:|x-apple\.systempreferences:)/i.test(url)) return log(`Didn't open ${url.split(':')[0]}: link`);
   if (DEMO) return toast(`The demo doesn't open links (this one goes to ${/^https?:/i.test(url) ? new URL(url).hostname.replace(/^www\./, '') : url.split(':')[0]}).`);
-  if (process.env.UMP_EXTERNAL_LOG) return fs.appendFileSync(process.env.UMP_EXTERNAL_LOG, `${url}\n`);
+  const chosen = exportPage && /^https?:/i.test(url) ? chosenPageBrowser() : null;
+  if (process.env.UMP_EXTERNAL_LOG) return fs.appendFileSync(process.env.UMP_EXTERNAL_LOG, `${url}${chosen?.app ? ` in ${chosen.name}` : ''}\n`);
   if (HIDDEN) return log(`Didn't open ${url.split(':')[0]}: link (running hidden)`); // a hidden run never puts anything on screen
-  const chosen = /^https?:/i.test(url) ? chosenPageBrowser() : null;
   if (chosen?.app) return execFile('open', ['-a', chosen.app, url], (e) => e && toast(`Couldn't open ${chosen.name}.`, 'error'));
   await shell.openExternal(url);
 }
@@ -1440,29 +1613,39 @@ function setupView(): Snapshot['setup'] {
   const b = claudeBrowser();
   return {
     browsers: probe?.browsers ?? [], macBrowser: macBrowser(), macBrowserId: macFound()?.id ?? null, pageBrowser: chosenPageBrowser()?.id ?? null,
-    agentBrowser: b ? { id: b.id, name: b.name } : null, agent: agentReadiness(), phone: probe?.phone ?? null,
+    fda: probe?.fda ?? null, agentBrowser: b ? { id: b.id, name: b.name } : null, agent: agentReadiness(), phone: probe?.phone ?? null,
     mail: { accounts: probe?.mail_accounts ?? [], checks: s.mailChecks !== false, notifications: s.notificationChecks !== false },
     inboxes: (probe?.identity?.emails ?? []).map((e) => ({ email: e, app: inboxesFor([e], false)[0]?.app ?? 'Other email',
       on: !(s.inboxesOff ?? []).includes(e.trim().toLowerCase()) })),
     devices: phoneDevices(probe).map((b) => ({ udid: b.udid ?? b.id, device: b.device ?? 'A device', product: b.product ?? '', date: b.date ?? null })),
     device: phoneDevice(probe, s.iphoneDevice),
     deviceRead: totals(['imessage', 'calls', 'health', 'iphone_contacts'], 'phone_', stats).records ? otherPhoneRead(probe, s.iphoneDevice) : null,
+    phoneRead: phoneInLibrary(probe, stats),
   };
 }
 
 // What General tells the Python (src/shared/setup.ts setupEnv), and which browser's sign-ins signins.py reads: the
-// one Do It for Me works in, once the probe has found it.
+// one Do It for Me works in, once the probe has found it. And the zones this Mac has been in, looked at each time (every
+// minute, with the probe): moved, it's noted. What Python works out from them is kept in Explore's cache.
 function applySetupEnv() {
   const b = claudeBrowser();
-  setSetupEnv({ ...setupEnv(store.state.settings), ...(b ? { UMP_AGENT_BROWSER: b.id } : {}), ...(deferFolders() ? { UMP_DEFER_FOLDERS: '1' } : {}) });
+  const was = store.state.zones ?? [], zones = noteZone(was, macZone(), new Date(), zoneSet());
+  if (zones !== was) {
+    if (READONLY && !DEMO) store.state.zones = zones;
+    else store.update((s) => (s.zones = zones));
+  }
+  setSetupEnv({ ...setupEnv(store.state.settings), UMP_ZONES: JSON.stringify(zones), UMP_EXPLORE_CACHE: exploreCache(), ...(b ? { UMP_AGENT_BROWSER: b.id } : {}), ...(deferFolders() ? { UMP_DEFER_FOLDERS: '1' } : {}) });
 }
 
-// Until the Setup Assistant is past Full Disk Access, Documents, Desktop, Downloads and iCloud Drive aren't touched:
-// without Full Disk Access macOS would ask about each, over the welcome page, before anything says why (bridge.py
-// probe leaves them for later; the Downloads watcher starts after). With Full Disk Access it doesn't ask. Leaving the
-// assistant there (skippedAt) ends it too: the main window has no welcome page to cover, and Downloads is watched.
+// Until the Setup Assistant is past Full Disk Access, nothing of this Mac's is looked at but whether it's on: without it
+// macOS would ask about each folder and each other app's data, over the welcome page, before anything says why
+// (connectors/full_disk_access.py; the Downloads watcher and the launch's own lookups start after). With it, it doesn't
+// ask. Leaving the assistant there (skippedAt, when that could be done) ends it too.
 const EARLY_STEPS = new Set([undefined, 'welcome', 'access']);
-const deferFolders = () => !onboarding().done && !onboarding().skippedAt && EARLY_STEPS.has(onboarding().step) && probe?.fda !== true;
+const settingUp = () => !onboarding().done && !onboarding().skippedAt;
+const deferFolders = () => settingUp() && EARLY_STEPS.has(onboarding().step) && probe?.fda !== true;
+// This Mac is first read once you've gone past the welcome page, and past Full Disk Access when it isn't on.
+const mayRead = () => !deferFolders() && !(settingUp() && (onboarding().step ?? 'welcome') === 'welcome');
 // Read-only mode saves nothing (the demo aside, which starts afresh each time): where the Setup Assistant is, whether
 // it was skipped or left open, is kept for this run only.
 let onboardingNow: AppState['onboarding'] | null = null;
@@ -1490,12 +1673,12 @@ function setupChanged(was: Snapshot['settings'], now: Snapshot['settings']) {
   };
   const run = (ids: string[]) => {
     const s = spec(ids);
-    if (s) queue.add(s);
+    if (s) queue.restartFor(s.connectors, s);
   };
   if (!same(was.historyOff, now.historyOff)) run(['browser_history']);
   // documents.py reads the cloud switch when it starts: a read under the old setting starts over (turned off, it stops
   // bringing files down and gives back what it read); turned on, the documents are read again after any read running now
-  if (!!was.cloudFiles !== !!now.cloudFiles) queue.restartFor('documents', now.cloudFiles ? spec(['documents']) ?? undefined : undefined);
+  if (!!was.cloudFiles !== !!now.cloudFiles) queue.restartFor(['documents'], now.cloudFiles ? spec(['documents']) ?? undefined : undefined);
   if ((was.phoneRegion ?? '') !== (now.phoneRegion ?? '')) {
     void refresh().then(() => refreshCandidates());
     run(['imessage', 'calls', 'whatsapp']); // whose number is whose: WhatsApp matches names by number too
@@ -1510,8 +1693,11 @@ const glances = new Map<string, { at: string; data: unknown }>();
 // The Collected tab's stats (py/collection.py), kept until the library changes.
 let collectionKept: { at: string; data: unknown } | null = null;
 let collectionRun: { at: string; p: Promise<unknown> } | null = null;
-const collectionFile = () => path.join(app.getPath('userData'), 'explore-cache', 'collection.json');
-const COLLECTION_VERSION = 4; // py/collection.py's output: raised when it changes, so what's kept is worked out again
+const exploreCache = () => path.join(app.getPath('userData'), 'explore-cache');
+const collectionFile = () => path.join(exploreCache(), 'collection.json');
+const COLLECTION_VERSION = 5; // py/collection.py's output: raised when it changes, so what's kept is worked out again
+// What both are kept for: the library as it is, and the zones this Mac has been in.
+const libraryNow = () => `${stats?.db_mtime ?? 0}${JSON.stringify(store.state.zones ?? [])}`;
 // Each collected source's records, by the manifest keys they're under: {source id: keys}.
 function collectedGroups(): Record<string, string[]> {
   const groups: Record<string, string[]> = {};
@@ -1528,7 +1714,7 @@ function collectedGroups(): Record<string, string[]> {
 function glanceKeys(src: Source): string[] {
   const m = Object.keys(stats?.manifest ?? {});
   const keys = [...producesFor(src, probe, store.state.sources[src.id]), ...(src.producesPrefix ? m.filter((k) => k.startsWith(src.producesPrefix!)) : [])];
-  return [...new Set(keys)].filter((k) => m.includes(k) && !(stats?.device ?? []).includes(k) && k !== 'health_samples');
+  return [...new Set(keys)].filter((k) => m.includes(k) && isListed(k, stats));
 }
 
 // Where your email is read: your addresses, and Mail on this Mac when it has accounts (its folder is there). The
@@ -1589,12 +1775,12 @@ function sendToWindow(channel: string, arg?: string) {
   else send();
 }
 
-const MUTATING = new Set(['forget-phone', 'agent-request', 'agent-download', 'agent-continue', 'add-service', 'choose-services', 'remove-service', 'save-mapping', 'remove-mapping', 'run', 'run-all-mac', 'iphone-run', 'save-identity', 'exclude-icloud', 'fix-claude-retention', 'fix-shell-retention']);
+const MUTATING = new Set(['forget-phone', 'agent-request', 'agent-download', 'agent-continue', 'add-service', 'remove-service', 'save-mapping', 'remove-mapping', 'run', 'run-all-mac', 'iphone-run', 'save-identity', 'exclude-icloud', 'fix-claude-retention', 'fix-shell-retention']);
 
-const NOT_USED = 'I don\'t use it';
-// "I don't have an iPhone": its backup, the checks about it and its contacts card, all at once.
+
+// "I don't have an iPhone": its backup, the checks about it, its contacts card and its Health, all at once.
 const NO_IPHONE = 'No iPhone';
-const IPHONE_ONES = ['iphone_backup', 'retention_iphone_messages', 'iphone_notifications', 'iphone_vcard'];
+const IPHONE_ONES = ['iphone_backup', 'retention_iphone_messages', 'iphone_notifications', 'iphone_vcard', 'apple_health'];
 const NO_CLAUDE_CODE = 'Do It for Me needs Claude Code, which isn\'t on this Mac. Install it, then turn on the Claude in Chrome extension.';
 const cantAgent = () => ((agentInstalled() || agentReadiness().fix === 'provider') && agentReadiness().why) || NO_CLAUDE_CODE;
 // Anthropic's data settings checked, as Ask checks them: Claude sees the pages it works on (the demo plays it). What
@@ -1608,10 +1794,9 @@ const APPS: Record<string, string> = { retention_messages: 'Messages', retention
 
 async function act(sourceId: string, action: string, payload: Payload = {}): Promise<{ ok: boolean; error?: string; id?: string; ids?: string[]; data?: unknown }> {
   const src = BY_ID[sourceId];
-  if (!src && sourceId !== '*') return { ok: false, error: `unknown source ${sourceId}` };
-  if (READONLY && action === 'choose-accounts' && !DEMO) return { ok: false, error: 'read-only' };
+  if (!src && sourceId !== '*') return { ok: false, error: TRY_AGAIN };
   // The demo's Setup Assistant moves on without changing who the library says you are or what it's read.
-  if (DEMO && (action === 'save-identity' || action === 'choose-services')) return { ok: true, ids: [] };
+  if (DEMO && action === 'save-identity') return { ok: true, ids: [] };
   // Read-only mode refuses everything that would change something, the same way each time (its buttons are disabled too).
   // The demo plays along with what only changes its own made-up state, with Do It for Me's stand-in, and with imports
   // of its made-up downloads (into its own library); it doesn't read this Mac or change who it says you are.
@@ -1625,18 +1810,24 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
   }
   const st = () => store.source(sourceId);
   switch (action) {
-    case 'recheck':
+    case 'recheck': {
       delete process.env.UMP_PYTHON_MODULES; // a package just installed in Terminal, say
+      const now = () => currentViews().find((v) => v.id === sourceId);
+      const was = now();
       await refresh();
       if (sourceId === 'identity') await refreshCandidates();
+      // Nothing on the page moved: said, or the button looks dead.
+      const is = now();
+      if (was && is && was.status === is.status && was.section === is.section) toast(sourceId === 'fda' && is.section === 'todo' ? 'Full Disk Access is still off.' : 'Checked just now. Nothing\'s changed.');
       return { ok: true };
+    }
     case 'run':
-      if (!src.connector) return { ok: false, error: 'nothing to run' };
+      if (!src.connector) return { ok: false, error: TRY_AGAIN };
       store.update(() => {
         delete st().lastError;
         delete st().lastErrorAt;
       });
-      queue.add({ kind: 'connectors', label: `Reading ${src.name}`, sourceIds: [src.id], connectors: [src.connector] });
+      queue.add({ kind: 'connectors', label: `Reading ${src.name}`, sourceIds: [src.id], connectors: [src.connector], asked: true });
       return { ok: true };
     case 'run-all-mac': {
       // Not Mail with no accounts: nothing to read there, and its page says so (status.ts).
@@ -1651,7 +1842,7 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
         } else toast(why);
         return { ok: true };
       }
-      queue.add({ kind: 'connectors', label: labelFor({ kind: 'connectors', connectors: ids.map((s) => s.connector!) }), sourceIds: ids.map((s) => s.id), connectors: ids.map((s) => s.connector!) });
+      readMac(ids, { asked: true });
       return { ok: true };
     }
     case 'iphone-run': {
@@ -1660,13 +1851,13 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
       // Over what was read from another device: only once you've said so (its page asks), since after this the app can't
       // tell the two apart.
       const phoneRead = totals(['imessage', 'calls', 'health', 'iphone_contacts'], 'phone_', stats).records > 0;
-      if (phoneRead && otherPhoneRead(probe, store.state.settings.iphoneDevice) && !payload.confirmed) return { ok: false, error: 'needs confirmation' };
+      if (phoneRead && otherPhoneRead(probe, store.state.settings.iphoneDevice) && !payload.confirmed) return { ok: false, error: TRY_AGAIN };
       const args = [...(payload.password ? ['--password-stdin'] : []), ...(b && !IPHONE_ARGS.includes('--backup') ? ['--backup', b.dir] : []), ...IPHONE_ARGS];
       store.update(() => {
         delete st().lastError;
         delete st().lastErrorAt;
       });
-      queue.add({ kind: 'iphone', label: labelFor({ kind: 'iphone', connectors: [] }), sourceIds: ['iphone_backup'], connectors: ['iphone'], args,
+      queue.add({ kind: 'iphone', label: labelFor({ kind: 'iphone', connectors: [] }), sourceIds: ['iphone_backup'], connectors: ['iphone'], args, last: true, // the longest there is: Mail's first read, and any export, go before it
         stdin: payload.password ? `${payload.password}\n` : undefined });
       return { ok: true };
     }
@@ -1694,6 +1885,7 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
     }
     case 'open-fda-settings':
       await openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles');
+      if (!DEMO && probe?.fda === false) allowing.open(); // Homecoming to drag into its list, and a look for when it's on
       return { ok: true };
     case 'open-internet-accounts':
       await openExternal('x-apple.systempreferences:com.apple.Internet-Accounts-Settings.extension');
@@ -1704,11 +1896,23 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
     // This app's own notifications: a test, and macOS's record of whether it was shown; its page in Notification settings.
     case 'check-notifications':
       return { ok: true, data: await checkNotifications() };
+    case 'open-login-items':
+      await openExternal('x-apple.systempreferences:com.apple.LoginItems-Settings.extension');
+      return { ok: true };
     case 'open-app-notifications': {
       const id = bundleId();
       await openExternal(`x-apple.systempreferences:com.apple.Notifications-Settings.extension${id ? `?id=${encodeURIComponent(id)}` : ''}`);
       return { ok: true };
     }
+    // Full Disk Access turned on, with macOS's own Quit & Reopen turned down: it's given to Homecoming as it opens.
+    case 'relaunch':
+      if (process.env.UMP_EXTERNAL_LOG) fs.appendFileSync(process.env.UMP_EXTERNAL_LOG, 'relaunch\n');
+      else if (HIDDEN) log('Didn\'t reopen (running hidden)');
+      else {
+        app.relaunch();
+        app.quit();
+      }
+      return { ok: true };
     case 'open-app':
       openApp(APPS[sourceId] ?? 'Finder');
       return { ok: true };
@@ -1719,7 +1923,7 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
     case 'glance': {
       const keys = glanceKeys(src);
       if (!keys.length) return { ok: true, data: { total: 0 } };
-      const at = `${keys.join(',')}@${stats?.db_mtime ?? 0}`;
+      const at = `${keys.join(',')}@${libraryNow()}`;
       const hit = glances.get(src.id);
       if (hit?.at === at) return { ok: true, data: hit.data };
       try {
@@ -1735,7 +1939,7 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
     // stale when the library has changed since); with it, the answer waits for the library as it is now.
     case 'collection': {
       const groups = collectedGroups();
-      const at = `${COLLECTION_VERSION}:${JSON.stringify(groups)}@${stats?.db_mtime ?? 0}`;
+      const at = `${COLLECTION_VERSION}:${JSON.stringify(groups)}@${libraryNow()}`;
       if (!collectionKept) {
         try {
           collectionKept = JSON.parse(fs.readFileSync(collectionFile(), 'utf8'));
@@ -1745,7 +1949,7 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
       }
       if (collectionKept?.at === at) return { ok: true, data: collectionKept.data };
       // Kept from before the library last changed: shown while the new one is worked out (not if an older app version kept it).
-      if (collectionKept?.at.startsWith(`${COLLECTION_VERSION}:`) && !payload.fresh) return { ok: true, data: { ...(collectionKept.data as object), stale: true } };
+      if (stats?.db_mtime && collectionKept?.at.startsWith(`${COLLECTION_VERSION}:`) && !payload.fresh) return { ok: true, data: { ...(collectionKept.data as object), stale: true } };
       if (collectionRun?.at !== at) {
         const run = { at, p: bridge.json(['collection'], JSON.stringify({ groups }), 180_000) };
         collectionRun = run;
@@ -1761,7 +1965,7 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
         return { ok: false, error: (e as Error).message };
       }
     }
-    // A record for each collected source's card (py/glance.py cards), picked at random each time: a new set on asking.
+    // A record for each collected source's card, and what's drawn with it (py/glance.py cards), picked at random each time: a new set on asking.
     case 'cards': {
       try {
         return { ok: true, data: await bridge.json(['cards'], JSON.stringify({ groups: collectedGroups() }), 60_000) };
@@ -1776,7 +1980,7 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
       if (!keys.length) return { ok: true, data: { rows: [], total: 0 } };
       try {
         const data = await bridge.json(['samples'], JSON.stringify({ sources: keys, mode: payload.mode ?? 'years', limit: payload.mode === 'all' ? 100 : 12,
-          offset: payload.offset ?? 0, q: payload.q ?? '' }), 60_000);
+          after: payload.after, q: payload.q ?? '' }), 60_000);
         return { ok: true, data };
       } catch (e) {
         return { ok: false, error: (e as Error).message };
@@ -1786,9 +1990,9 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
     case 'open-inbox': {
       const m = mailPlaces();
       const inbox = inboxesFor(m.emails, m.appleMail, st().notifyEmail).find((x) => x.id === payload.inbox) ?? inboxesFor(m.emails, m.appleMail, st().notifyEmail)[0];
-      if (!inbox) return { ok: false, error: 'no inbox to open' };
+      if (!inbox) return { ok: false, error: TRY_AGAIN };
       const url = inboxUrl(inbox, { name: src.name, domains: src.domains ?? [], since: st().requestedAt });
-      if (url) await openExternal(url);
+      if (url) await openExternal(url, true);
       else openApp('Mail');
       return { ok: true };
     }
@@ -1805,21 +2009,26 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
     // A job in the queue, like a read: it rewrites what an iPhone read writes, so it never runs alongside one. It says
     // how it went when it's done (queue.onFinish), then the search index is rebuilt in the same run.
     case 'forget-phone': {
-      if (!payload.confirmed) return { ok: false, error: 'needs confirmation' };
+      if (!payload.confirmed) return { ok: false, error: TRY_AGAIN };
+      // A training that isn't finished has its own copy of the library, that phone's messages in it.
+      if (train.view().run && train.view().run!.status !== 'done') {
+        await train.op({ op: 'discard' });
+        toast('The training you started used what was read from that device, so it was dropped too.');
+      }
       if (!forgetting || !queue.get(forgetting)) {
         forgetting = queue.add({ kind: 'index', label: 'Taking out what was read from that device', sourceIds: [], connectors: [], args: ['--forget-phone'] }).id;
       }
       return { ok: true };
     }
     case 'exclude-icloud': {
-      if (!payload.confirmed) return { ok: false, error: 'needs confirmation' };
+      if (!payload.confirmed) return { ok: false, error: TRY_AGAIN };
       try {
-        const r = await bridge.json<{ ok: boolean; error?: string; path?: string }>(['exclude-icloud'], undefined, 600_000);
+        const r = await bridge.json<{ ok: boolean; error?: string }>(['exclude-icloud'], undefined, 600_000);
         if (!r.ok) {
-          toast(r.error ?? 'Couldn\'t move your library', 'error');
+          toast(r.error ?? 'Couldn\'t move your library. Try again.', 'error');
           return { ok: false, error: r.error };
         }
-        toast(`Your library is now in ${r.path}, which iCloud doesn't sync.`);
+        toast('Your library is out of iCloud.');
       } catch (e) {
         return { ok: false, error: (e as Error).message };
       }
@@ -1833,24 +2042,34 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
         obj = JSON.parse(fs.readFileSync(file, 'utf8'));
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
-          toast(`Couldn't read ${file}: ${(e as Error).message}`, 'error');
-          return { ok: false, error: 'unreadable settings' };
+          logError(`Reading ${file}`, e);
+          const error = 'Claude Code\'s settings (~/.claude/settings.json) couldn\'t be read, so nothing was changed.';
+          toast(error, 'error');
+          return { ok: false, error };
         }
       }
+      const was = obj.cleanupPeriodDays;
       obj.cleanupPeriodDays = 100000;
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(`${file}.tmp`, `${JSON.stringify(obj, null, 2)}\n`);
-      fs.renameSync(`${file}.tmp`, file);
-      toast('Claude Code now keeps transcripts.');
+      // A number of your own is noted beside it, to put back if you remove Homecoming (PRIVACY.md).
+      if (typeof was === 'number') fs.writeFileSync(path.join(path.dirname(file), 'cleanupPeriodDays-before-homecoming'), `${was}\n`, { mode: 0o600 });
+      // One kept elsewhere (a link into a dotfiles folder) is changed there, and who can read it stays as it was.
+      const real = fs.existsSync(file) ? fs.realpathSync(file) : file;
+      const mode = fs.existsSync(real) ? fs.statSync(real).mode & 0o777 : 0o600;
+      fs.writeFileSync(`${real}.tmp`, `${JSON.stringify(obj, null, 2)}\n`, { mode });
+      fs.chmodSync(`${real}.tmp`, mode);
+      fs.renameSync(`${real}.tmp`, real);
+      toast('Claude Code now keeps its history.');
       await refresh();
       return { ok: true };
     }
     case 'fix-shell-retention': {
       try {
         await bridge.json(['fix-shell-retention']);
-      } catch (e) {
-        toast(`Couldn't change ~/.zshrc: ${(e as Error).message}`, 'error');
-        return { ok: false, error: (e as Error).message };
+      } catch {
+        const error = 'Couldn\'t change your Terminal settings (~/.zshrc). Try again.';
+        toast(error, 'error');
+        return { ok: false, error };
       }
       toast('Terminal now keeps every command, with its time. New Terminal windows use it.');
       await refresh();
@@ -1864,14 +2083,15 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
       break;
     case 'skip':
     case 'cant-export': {
-      const reason = payload.reason || (action === 'cant-export' ? 'This account can\'t export' : 'Not using it');
+      // (A setup check's own words for it: No iPhone, Not using Google.)
+      const reason = payload.reason || (action === 'cant-export' ? 'This account can\'t export' : NOT_FOR_ME[sourceId]?.reason ?? 'Not using it');
       // No iPhone, said anywhere (its backup, or a check about it), is said for all of them.
       store.update(() => {
         st().skipped = reason;
         if (reason === NO_IPHONE && IPHONE_ONES.includes(sourceId)) for (const id of IPHONE_ONES) store.source(id).skipped = NO_IPHONE;
       });
       // Where it went, and the way back (setup checks stay in Setup Checks, under Not available).
-      if (src && src.group !== 'setup') {
+      if (src && src.group !== 'setup' && !payload.quiet) {
         toast(reason === 'Not now' ? `${src.name} is set aside, under Optional in Add More.` : `${src.name} is skipped. Add More still has it, with every other source, if you want it back.`, 'info',
           { sourceId, action: 'unskip' });
       }
@@ -1895,32 +2115,22 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
         if (done.has(i)) done.delete(i);
         else done.add(i);
         st().stepsDone = [...done].sort((a, b) => a - b);
-        // Ticking a guided source's steps means a file is on its way: import it when it lands.
-        if (src.group === 'guided' && !st().requestedAt) st().requestedAt = new Date().toISOString();
+        // Ticking a guided source's steps means a file is on its way: import it when it lands. With none ticked, none is.
+        if (src.group === 'guided' && src.importDir) {
+          if (!done.size) delete st().requestedAt;
+          else st().requestedAt ??= new Date().toISOString();
+        }
       });
       // Every step of an export ticked, the last being to ask for it: it's asked for (I Haven't Requested It undoes it).
       if (src.group === 'web' && src.steps && !st().requestedAt && (st().stepsDone ?? []).length === src.steps.length) {
         store.update(() => {
           st().requestedAt = new Date().toISOString();
+          if (src.repeats) st().repeatsFrom = st().requestedAt;
           st().notified = [];
           delete st().readySignal; // an older one's "ready" (its link) isn't this one's
         });
         toast(`${src.name}: marked as requested. The app watches for it now.`, 'info', undefined, sourceId);
       }
-      break;
-    }
-    case 'choose-accounts': {
-      const chosen = new Set((payload as { chosen?: string[] }).chosen ?? []);
-      store.update((s) => {
-        s.onboarding.chosen = [...chosen];
-        for (const w of CATALOG.filter(isAccount)) {
-          const ws = (s.sources[w.id] ??= {});
-          if (chosen.has(w.id) && ws.skipped === NOT_USED) delete ws.skipped;
-          else if (!chosen.has(w.id) && !ws.skipped) ws.skipped = NOT_USED;
-        }
-      });
-      // One no longer used: Claude doesn't go on asking for it.
-      for (const w of CATALOG.filter(isAccount)) if (store.state.sources[w.id]?.skipped && agentBusy(w.id)) stopAgent(w.id, true);
       break;
     }
     case 'set-account':
@@ -1936,7 +2146,7 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
       }
       // By hand: a name, maybe a website. If the directory knows the service, its export page comes along.
       const name = (payload.name ?? '').trim();
-      if (!name) return { ok: false, error: 'a name is needed' };
+      if (!name) return { ok: false, error: 'Enter the service\'s name.' };
       const url = (payload.url ?? '').trim();
       const full = url && !/^https?:/.test(url) ? `https://${url}` : url;
       let domain = '';
@@ -1946,8 +2156,9 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
         /* not a website: keep just the name */
       }
       if (url && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(domain)) return { ok: false, error: 'That doesn\'t look like a website address. Leave it empty if you don\'t know it.' };
-      const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]/g, '');
-      const same = (f: { name: string; domains: string[] }) => norm(f.name) === norm(name) || (!!domain && f.domains.some((d) => parentsOf(domain).includes(d)));
+      // In any writing system, whatever the accents ("Café" is "Cafe"); a name that's all signs matches none.
+      const norm = (t: string) => t.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+      const same = (f: { name: string; domains: string[] }) => (!!norm(name) && norm(f.name) === norm(name)) || (!!domain && f.domains.some((d) => parentsOf(domain).includes(d)));
       // One the app has already (built in, or added before): that one, not a second copy that would never get its files.
       const here = CATALOG.find((x) => (x.group === 'web' || x.group === 'guided') && same({ name: x.name, domains: x.domains ?? [] }));
       if (here) {
@@ -1965,31 +2176,25 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
       push();
       return { ok: true, id };
     }
-    case 'choose-services': {
-      // Found services you ticked become sources. Unticking one later is a skip, like any other account.
-      const slugs = new Set(payload.slugs ?? []);
-      const domains = new Set(payload.domains ?? []);
-      const d = newDiscoveries();
-      const ids: string[] = [];
-      for (const f of d?.found ?? []) if (slugs.has(f.slug)) ids.push(addService(serviceFromFound(f), 'found'));
-      for (const u of d?.unmatched ?? []) {
-        if (domains.has(u.domain)) ids.push(addService({ name: u.name ?? u.domain, slug: u.domain.split('.')[0], domains: [u.domain], site: `https://${u.domain}` }, 'found'));
-      }
-      push();
-      return { ok: true, ids };
-    }
     case 'queue': {
       // Add (Add More): into your queue, In Progress, until it's in your library. One skipped is included again, and
       // what can start without you starts: a source on this Mac is read, and the iPhone's backup when there's one.
       // added: just added from the directory (Undo takes it out again); count: the last of several added at once.
-      if (!src || src.group === 'setup') return { ok: false, error: 'not a source' };
+      if (!src || src.group === 'setup') return { ok: false, error: TRY_AGAIN };
       if (currentViews().find((x) => x.id === sourceId)?.section === 'done') break; // in your library already: nothing to queue
       const was = st().skipped;
+      const together = IPHONE_ONES.includes(sourceId) ? IPHONE_ONES : [sourceId];
+      // Undo puts back what each was: having no iPhone was said for several, and including one again took it back for all.
+      const had = together.map((id) => [id, store.state.sources[id]?.skipped] as const);
       if (was) await act(sourceId, 'unskip');
       store.update(() => {
+        delete st().unpicked;
         st().queuedAt = new Date().toISOString();
-        if (was) st().undoSkip = was;
-        else delete st().undoSkip;
+        for (const [id, x] of had) {
+          const s = store.state.sources[id];
+          if (x && s && !s.skipped) s.undoSkip = x;
+          else delete s?.undoSkip;
+        }
       });
       const v = currentViews().find((x) => x.id === sourceId);
       const start = v?.section === 'todo' ? v.actions.find((a) => a.id === 'run' || a.id === 'iphone-run') : undefined;
@@ -2002,15 +2207,20 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
       break;
     }
     case 'unqueue':
-      // Undo, from the note that it was added: out of the queue, back where it was (skipped again, if it had been).
-      store.update(() => {
+      // Undo, from the note that it was added: out of the queue, back where it was (skipped again, if it had been; an
+      // account, there in Add More).
+      store.update((s) => {
         delete st().queuedAt;
-        if (st().undoSkip) st().skipped = st().undoSkip;
-        delete st().undoSkip;
+        if (isAccount(src) && s.onboarding.chosen) st().unpicked = true;
+        for (const id of IPHONE_ONES.includes(sourceId) ? IPHONE_ONES : [sourceId]) {
+          const s = store.state.sources[id];
+          if (s?.undoSkip) s.skipped = s.undoSkip;
+          delete s?.undoSkip;
+        }
       });
       break;
     case 'remove-service':
-      if (!src?.custom) return { ok: false, error: 'not a service you added' };
+      if (!src?.custom) return { ok: false, error: TRY_AGAIN };
       store.update((s) => {
         s.services = s.services.filter((e) => e.id !== sourceId);
         delete s.sources[sourceId];
@@ -2020,33 +2230,39 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
       break;
     case 'describe-export': {
       // What Claude would see: the export's structure, and example values only if the person allows them.
-      if (!src?.custom) return { ok: false, error: 'not a service you added' };
+      if (!src?.custom) return { ok: false, error: TRY_AGAIN };
       const data = await bridge.json<{ prompt: string }>(['describe-export', src.importDir!, `--service=${src.name}`, ...(payload.examples ? ['--examples'] : [])], undefined, 300_000);
       return { ok: true, data };
     }
     case 'ask-claude': {
-      if (!payload.prompt) return { ok: false, error: 'nothing to ask' };
+      if (!payload.prompt) return { ok: false, error: TRY_AGAIN };
       return askAgent(payload.prompt);
     }
     case 'try-mapping': {
-      if (!src?.custom) return { ok: false, error: 'not a service you added' };
+      if (!src?.custom) return { ok: false, error: TRY_AGAIN };
       let mapping: unknown;
       try {
         mapping = typeof payload.text === 'string' ? mappingIn(payload.text) : payload.mapping;
       } catch (e) {
-        return { ok: false, error: (e as Error).message };
+        logError('Sorting a download', e);
+        return { ok: false, error: 'That reply can\'t be used. Paste all of it, from the first { to the last }, or ask again.' };
       }
       const data = await bridge.json<MappingPreview>(['try-mapping', src.importDir!], JSON.stringify(mapping), 300_000);
-      return data.error ? { ok: false, error: data.error } : { ok: true, data };
+      if (!data.error) return { ok: true, data };
+      logError('Sorting a download', data.error);
+      return { ok: false, error: TRY_AGAIN };
     }
     case 'save-mapping':
     case 'remove-mapping': {
-      if (!src?.custom) return { ok: false, error: 'not a service you added' };
+      if (!src?.custom) return { ok: false, error: TRY_AGAIN };
       const r = await bridge.json<{ error?: string }>(['save-mapping', src.importDir!, ...(action === 'remove-mapping' ? ['--remove'] : [])],
         action === 'save-mapping' ? JSON.stringify(payload.mapping) : undefined);
-      if (r.error) return { ok: false, error: r.error };
+      if (r.error) {
+        logError('Sorting a download', r.error);
+        return { ok: false, error: TRY_AGAIN };
+      }
       queue.add({ kind: 'import', label: labelFor({ kind: 'import', connectors: [] }), sourceIds: [sourceId], connectors: ['imports'] });
-      toast(action === 'save-mapping' ? `Reading ${src.name} with the new mapping.` : `${src.name} is read file by file again.`);
+      toast(`Reading ${src.name} again.`);
       push();
       return { ok: true };
     }
@@ -2063,7 +2279,7 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
       if (!agentCan()) return { ok: false, error: cantAgent() };
       if (!claudeSettingsOk()) return CONFIRM;
       const ids = (payload.ids ?? []).filter((id) => BY_ID[id]?.group === 'web' && (!BY_ID[id].custom || BY_ID[id].exportPage) && !BY_ID[id].agentBlocked && !agentBusy(id));
-      if (!ids.length) return { ok: false, error: 'nothing to ask for' };
+      if (!ids.length) return { ok: false, error: 'There\'s nothing left to ask for.' };
       // Asked again while Claude is still at the first lot (the ones just signed in to): one run, one notification.
       if (batch) batch.ids.push(...ids.filter((id) => !batch!.ids.includes(id)));
       else batch = { ids, results: new Map() };
@@ -2077,7 +2293,7 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
       else {
         const now = new Date().toISOString();
         store.update(() => {
-          for (const id of ids) store.source(id).agent = { mode: 'request', status: 'queued', at: now, step: `Waiting: Claude opens each site first, so ${browserWord()} can ask you to allow it`, batch: true };
+          for (const id of ids) store.source(id).agent = { mode: 'request', status: 'queued', at: now, step: 'Waiting its turn', batch: true };
         });
         for (const id of ids) afterVisit.add(id);
         push();
@@ -2124,7 +2340,7 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
             });
             continue;
           }
-          log(`Couldn't send ${x.src.name}'s request from Mail: ${err}`);
+          logError(`Sending ${x.src.name}'s request from Mail`, err);
           toast(`Mail couldn't send ${x.src.name}'s request, so it's a draft to send yourself.`, 'error');
         }
         await openExternal(mailtoFor(x.to!, letter));
@@ -2149,7 +2365,7 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
       startAgent(sourceId, action === 'agent-request' ? 'request' : 'download');
       break;
     case 'agent-continue': {
-      if (!st().agent) return { ok: false, error: 'nothing to continue' };
+      if (!st().agent) return { ok: false, error: TRY_AGAIN };
       if (aiOff()) return { ok: false, error: 'AI is off. Turn it on in AI Settings.' };
       if (!store.state.settings.agentExports) return { ok: false, error: 'Turn on Do It for Me first.' };
       if (!agentCan()) return { ok: false, error: cantAgent() };
@@ -2185,11 +2401,21 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
       store.update(() => (st().noChecks = new Date().toISOString()));
       if (st().agent?.auto === 'check' && agentBusy(sourceId)) stopAgent(sourceId, true);
       dropUnwantedWaits(); // one that stopped for a sign-in isn't carried on once you sign in
-      toast(`Claude won't look for your ${src.name} export by itself. Look for It asks it to, and turns that back on.`);
+      toast(`Claude won't keep checking for your ${src.name} export. Look for It starts it again.`);
+      break;
+    case 'expect': // it's on its way by hand (the Setup Assistant's contacts): taken from Downloads as it lands, as an export asked for is
+      store.update(() => {
+        st().openedAt = new Date().toISOString();
+        delete st().skipped;
+      });
+      // One already there, seen before anything was expecting it.
+      for (const f of store.state.found.filter((x) => x.sourceId === sourceId && !x.ignoredAt)) void importPaths([f.path], sourceId, 'watcher', [f]);
       break;
     case 'mark-requested':
+      guide.close();
       store.update(() => {
         st().requestedAt = new Date().toISOString();
+        if (src?.repeats) st().repeatsFrom = st().requestedAt;
         st().notified = [];
         delete st().readySignal; // a new request (the link ran out, say): the old "ready" and its link go
         delete st().skipped; // asked for after all
@@ -2199,7 +2425,10 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
     case 'unrequest':
       store.update(() => {
         delete st().requestedAt;
+        delete st().repeatsFrom;
         st().notified = [];
+        // Its page was opened, but nothing was asked for there yet: an email from before now isn't about it.
+        if (st().openedAt) st().openedAt = new Date().toISOString();
       });
       break;
     // Export pages open in the person's own browser, where they're signed in and their passwords are; what they
@@ -2207,19 +2436,21 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
     case 'open-ready': {
       // The link in the service's "it's ready" email, or its download page.
       const url = store.state.sources[sourceId]?.readySignal?.link ?? urlFor(src, 'downloadUrl');
-      if (!url) return { ok: false, error: 'no page for this source' };
+      if (!url) return { ok: false, error: TRY_AGAIN };
       if (DEMO && demoArrives(sourceId)) break;
-      await openExternal(url);
+      await openExternal(url, true);
       break;
     }
     case 'open':
     case 'open-external':
     case 'open-download': {
       const url = urlFor(src, action === 'open-download' ? 'downloadUrl' : 'url');
-      if (!url) return { ok: false, error: 'no page for this source' };
+      if (!url) return { ok: false, error: TRY_AGAIN };
       if (!READONLY) store.update(() => (st().openedAt = new Date().toISOString()));
       if (DEMO && demoArrives(sourceId)) break;
-      await openExternal(url);
+      if (action === 'open' && hasGuide(sourceId) && !st().requestedAt) guide.open(sourceId, probe?.corpus.free_bytes);
+      else guide.close(); // another page is in front now
+      await openExternal(url, true);
       break;
     }
     case 'add-file': {
@@ -2267,7 +2498,7 @@ async function act(sourceId: string, action: string, payload: Payload = {}): Pro
       queue.add({ kind: 'import', label: labelFor({ kind: 'import', connectors: [] }), sourceIds: [src.id], connectors: ['imports'] });
       break;
     default:
-      return { ok: false, error: `unknown action ${action}` };
+      return { ok: false, error: TRY_AGAIN };
   }
   push();
   return { ok: true };
@@ -2288,19 +2519,27 @@ const SIGNAL_MS = Number(process.env.UMP_SIGNAL_MS || 2 * 60_000);
 const MAIL_SIGNAL_MS = Number(process.env.UMP_MAIL_SIGNAL_MS || process.env.UMP_SIGNAL_MS || 12 * 60_000);
 let signalsBusy = false;
 let mailLookedAt = 0;
+// One that comes again by itself is watched for from when the last one came in, as strictly (again: it's asked for as its
+// email came). What an export's email or notification has to be from after: when it was requested, or (strict) when its
+// page was opened. Null: it isn't waited for.
+function signalSince(sourceId: string): { since: string; strict: boolean; again?: boolean } | null {
+  const st = store.state.sources[sourceId];
+  if (st && !expecting(sourceId) && comesAgain(sourceId)) return { since: st.importedAt!, strict: true, again: true };
+  if (!st || !expecting(sourceId)) return null;
+  if (st.requestedAt && later(st.requestedAt, st.importedAt)) return { since: st.requestedAt, strict: false };
+  return st.openedAt && Date.now() - Date.parse(st.openedAt) < OPENED_DAYS * 24 * HOUR && later(st.openedAt, st.importedAt)
+    ? { since: st.openedAt, strict: true } : null;
+}
+
 async function checkSignals() {
   if (READONLY || signalsBusy) return;
   const label = (d: string) => d.split('.').slice(-2)[0];
   const host = (u?: string) => (u ? (() => { try { return new URL(u).hostname; } catch { return ''; } })() : '');
-  const now = Date.now();
-  const asked = CATALOG.filter((s) => s.group === 'web' && expecting(s.id)).flatMap((s) => {
-    const st = store.state.sources[s.id]!;
-    const fresh = !!st.requestedAt && later(st.requestedAt, st.importedAt);
-    const opened = !fresh && st.openedAt && now - Date.parse(st.openedAt) < OPENED_DAYS * 24 * HOUR && later(st.openedAt, st.importedAt) ? st.openedAt : null;
-    const since = fresh ? st.requestedAt! : opened;
-    if (!since) return [];
+  const asked = CATALOG.filter((s) => s.group === 'web').flatMap((s) => {
+    const a = signalSince(s.id);
+    if (!a) return [];
     return [{
-      id: s.id, since, seen: st.readySignal?.at, strict: !fresh,
+      id: s.id, ...a, seen: store.state.sources[s.id]?.readySignal?.at,
       names: [...new Set([s.name, ...s.name.split(/\s*[/(),]\s*/), ...(s.domains ?? []).map(label)].map((n) => n.trim()).filter(Boolean))],
       domains: [...new Set([...(s.domains ?? []), host(s.url), host(s.downloadUrl)].filter(Boolean))],
     }];
@@ -2311,10 +2550,11 @@ async function checkSignals() {
     type Match = { source: string; at: string; via: string; text: string; link?: string; sender?: string };
     const look = (mail: boolean) => bridge.json<{ readable: boolean; matches: Match[] }>(
       ['export-signals', ...(mail ? [] : ['--no-mail'])], JSON.stringify(asked), 60_000);
+    // By how each stands now: while it looked, one can be un-requested, skipped or added.
     const counts = (m: Match) => {
       const st = store.state.sources[m.source];
-      const a = asked.find((x) => x.id === m.source);
-      if (!st || !a || (st.readySignal && !later(m.at, st.readySignal.at))) return false;
+      const a = signalSince(m.source);
+      if (!st || !a || later(a.since, m.at) || (st.readySignal && !later(m.at, st.readySignal.at))) return false;
       // Mail's own notification of an email already found isn't news, and mustn't take the place of the email (its link).
       if (st.readySignal?.sender && !m.sender) return false;
       return !a.strict || !!(m.sender && m.link && DOWNLOADISH.test(m.link));
@@ -2328,8 +2568,8 @@ async function checkSignals() {
     if (mail) mailLookedAt = Date.now();
     for (const m of r.matches) {
       if (!counts(m)) continue;
-      const a = asked.find((x) => x.id === m.source)!;
-      onReady(m.source, m, a.strict ? a.since : null);
+      const a = signalSince(m.source)!;
+      onReady(m.source, m, a.again ? new Date(Date.parse(m.at) - 1000).toISOString() : a.strict ? a.since : null, a.again);
     }
     if (r.matches.length) push();
   } catch (e) {
@@ -2347,7 +2587,7 @@ const readyAfter = new Set<string>();
 
 // An email or notification saying an export is ready: kept on its page, said in a notification, and downloaded by
 // Claude when Do It for Me downloads. `since`: when its export page was opened, for one not marked as requested.
-function onReady(sourceId: string, m: { at: string; via: string; text: string; link?: string; sender?: string }, since: string | null) {
+function onReady(sourceId: string, m: { at: string; via: string; text: string; link?: string; sender?: string }, since: string | null, again = false) {
   const name = BY_ID[sourceId]?.name ?? sourceId;
   store.update((s) => {
     const x = s.sources[sourceId]!;
@@ -2357,7 +2597,8 @@ function onReady(sourceId: string, m: { at: string; via: string; text: string; l
       x.notified = [];
     }
   });
-  if (since) log(`${name}: an email from ${m.sender} says your data is ready, so it was requested when its export page was opened.`);
+  if (again) log(`${name}: an email from ${m.sender} says its next export is ready.`);
+  else if (since) log(`${name}: an email from ${m.sender} says your data is ready, so it was requested when its export page was opened.`);
   const auto = readyAuto(sourceId) && !agentBusy(sourceId);
   if (auto) startAgent(sourceId, 'download', false, undefined, 'ready');
   // Claude is at this one already (a look, or asking for it): downloaded once that's done (finishAgent).
@@ -2389,7 +2630,8 @@ function chromeStatus(): Promise<'connected' | 'not connected' | 'no claude code
       resolve(r);
     };
     const timer = setTimeout(() => finish('not connected'), 30_000);
-    p.stdout.on('data', (d) => {
+    p.stdin.on('error', () => undefined);
+    p.stdout.setEncoding('utf8').on('data', (d: string) => {
       buf += d;
       for (const line of buf.split('\n')) {
         try {
@@ -2401,6 +2643,7 @@ function chromeStatus(): Promise<'connected' | 'not connected' | 'no claude code
         } catch { /* a line still arriving */ }
       }
     });
+    p.on('error', () => finish('not connected'));
     p.on('close', () => finish('not connected'));
     p.stdin.end('ok'); // killed at its first event, before this is sent anywhere
   });
@@ -2421,7 +2664,7 @@ function startAgent(sourceId: string, mode: AgentMode, resume = false, reply?: s
   if (!BY_ID[sourceId] || agentBusy(sourceId)) return;
   store.update(() => {
     const st = store.source(sourceId);
-    st.agent = { mode, status: 'queued', at: new Date().toISOString(), session: resume ? st.agent?.session : undefined, ...(auto ? { auto } : {}) };
+    st.agent = { mode, status: 'queued', at: new Date().toISOString(), session: resume ? st.agent?.session : undefined, inboxesOff: resume ? st.agent?.inboxesOff : undefined, ...(auto ? { auto } : {}) };
   });
   agents.add({ sourceId, mode, resume, reply, auto }); // downloads first (agent_pool.ts)
   push();
@@ -2553,7 +2796,20 @@ async function watchSignIns() {
   }
 }
 
+// An inbox turned off that Claude's under way with leave to look in: that run stops, and starts over told of the ones
+// on now. (One that's waiting for you does when it's carried on: startRun.)
+const startOver = new Set<string>();
+function inboxesChanged() {
+  for (const [id, run] of agents.running) {
+    const told = store.state.sources[id]?.agent?.inboxesOff;
+    if (!told || (store.state.settings.inboxesOff ?? []).every((e) => told.includes(e))) continue;
+    startOver.add(id);
+    run.stop();
+  }
+}
+
 function stopAgent(sourceId: string, quiet = false) {
+  startOver.delete(sourceId);
   // Waiting for Claude's first look at each site: it won't start, and with none left waiting, the look stops too.
   if (afterVisit.delete(sourceId)) {
     stopped(sourceId, quiet);
@@ -2609,18 +2865,24 @@ function startRun(next: AgentJob): AgentRun | undefined {
     return void finishAgent(next.sourceId, next.mode, { status: 'failed', note: 'Claude Code isn\'t on this Mac.', reason: 'no-claude', session: next.resume ? st.agent?.session : undefined }, next.auto);
   }
   const now = new Date().toISOString();
+  const off = store.state.settings.inboxesOff ?? [];
+  const link = next.mode === 'download' && !src.exportIs ? agentLink(src, st.readySignal?.link) : undefined; // (Google's two: by the page)
+  // Its session goes by what it was told: with other inboxes off now, it starts over, told of those.
+  const resume = next.resume && sameInboxes(st.agent?.inboxesOff, off) ? st.agent?.session : undefined;
   store.update(() => {
-    st.agent = { ...st.agent!, status: 'running', at: now, step: next.resume ? 'Carrying on…' : `Opening ${src.name} in ${browserWord()}…` };
+    st.agent = { ...st.agent!, status: 'running', at: now, step: resume ? 'Carrying on…' : `Opening ${src.name} in ${browserWord()}…` };
+    if (!resume) st.agent.inboxesOff = looksInMail(src, next.mode, link) ? [...off] : undefined;
     if (next.mode === 'download') st.checkedAt = now;
   });
   push();
-  const here = { ...src, url: urlFor(src), downloadUrl: urlFor(src, 'downloadUrl') };
+  const here = { ...src, url: urlFor(src), downloadUrl: urlFor(src, 'downloadUrl'), steps: stepsFor(src, probe?.corpus.free_bytes) };
   const run = runAgent({
     env: ask.loginEnv(), sandbox: agentSandbox, folder: `homecoming-agent-${next.sourceId}`,
-    bin, prompt: agentPrompt(here, next.mode, next.mode === 'download' && !src.exportIs ? agentLink(src, st.readySignal?.link) : undefined /* (Google's two: by the page) */, st.requestedAt,
+    bin, prompt: agentPrompt(here, next.mode, link, st.requestedAt,
       { mine: probe?.identity?.emails ?? [], names: probe?.identity?.usernames ?? [],
-        ...claudeInboxes(probe?.identity?.emails ?? [], store.state.settings.inboxesOff, st.notifyEmail) }, browserWord()),
-    resume: next.resume ? st.agent?.session : undefined, reply: next.reply,
+        ...claudeInboxes(probe?.identity?.emails ?? [], off, st.notifyEmail) }, browserWord())
+      + (next.reply?.trim() ? `\n\nYou asked them something about this before, and they answered: "${next.reply.trim()}".` : ''),
+    resume, reply: next.reply,
     model: store.state.ask?.models?.['claude-code'] || undefined, log,
     onSession: (id) => store.update(() => st.agent && (st.agent.session = id)),
     onStep: (line) => {
@@ -2644,7 +2906,10 @@ function startRun(next: AgentJob): AgentRun | undefined {
     if (quitting) return; // kept as it was (running), for the next start to offer to carry it on
     agents.ended(next.sourceId);
     const quiet = quietStops.delete(next.sourceId);
-    if (out.stopped) { // stopped: no news
+    if (startOver.delete(next.sourceId) && out.stopped) {
+      if (st.agent?.batch) startBatch(next.sourceId);
+      else startAgent(next.sourceId, next.mode, false, next.reply, next.auto);
+    } else if (out.stopped) { // stopped: no news
       stopped(next.sourceId, quiet);
       push();
     } else finishAgent(next.sourceId, next.mode, out, next.auto);
@@ -2729,7 +2994,9 @@ function finishAgent(sourceId: string, mode: AgentMode, out: AgentOutcome, auto?
   const startedAt = store.state.sources[sourceId]?.agent?.at; // when this run started (pumpAgents)
   store.update(() => {
     const st = store.source(sourceId);
-    st.agent = { mode, status: out.status, at: now, note: out.note || undefined, session: out.session, ...(auto ? { auto } : {}), ...(out.reason ? { reason: out.reason } : {}) };
+    // Its file landed before Claude was done saying so: from when the run began, so that it isn't still downloading.
+    const landed = out.status === 'downloading' && !!startedAt && later(st.lastFileAt, startedAt);
+    st.agent = { mode, status: out.status, at: landed ? startedAt : now, note: out.note || undefined, session: out.session, inboxesOff: st.agent?.inboxesOff, ...(auto ? { auto } : {}), ...(out.reason ? { reason: out.reason } : {}) };
     // It got onto the service's site: Claude in the browser won't ask about it again.
     if (['requested', 'downloading', 'not_ready'].includes(out.status) || (out.status === 'needs_you' && !out.reason && !CHROME_PERMISSION.test(out.note))) st.siteAllowed ??= now;
     if (out.email && /^[^\s@<>"]+@[^\s@<>"]+\.[a-z]{2,}$/i.test(out.email)) st.notifyEmail = out.email; // an address, nothing else
@@ -2737,6 +3004,7 @@ function finishAgent(sourceId: string, mode: AgentMode, out: AgentOutcome, auto?
       // Its "ready" email came while Claude was asking (a service that's quick): kept, and asked for as the run began.
       const during = !!st.readySignal && !!startedAt && later(st.readySignal.at, startedAt);
       st.requestedAt = startedAt ?? now; // as the run began: an email it brought, found after, counts as this one's
+      if (src?.repeats) st.repeatsFrom = st.requestedAt;
       st.notified = [];
       if (!during) delete st.readySignal;
     }
@@ -2766,9 +3034,10 @@ function finishAgent(sourceId: string, mode: AgentMode, out: AgentOutcome, auto?
   else if (auto === 'check') log(`${name}: Claude's look didn't finish. ${out.note}`);
   else notify(`Couldn't finish ${name}`, out.note || 'Open Homecoming to try again.', sourceId);
   // A "ready" email came while Claude was at this one: its download now, unless this run is downloading it already.
-  const sig = store.state.sources[sourceId];
+  const sig = store.state.sources[sourceId]?.readySignal;
+  const asked = signalSince(sourceId); // (not un-requested, skipped or added since)
   if (readyAfter.delete(sourceId) && out.status !== 'downloading' && out.status !== 'needs_you' && readyAuto(sourceId)
-    && sig?.readySignal && later(sig.readySignal.at, sig.requestedAt)) {
+    && sig && asked && !asked.strict && later(sig.at, asked.since)) {
     startAgent(sourceId, 'download', false, undefined, 'ready');
   }
   push();
@@ -2858,9 +3127,9 @@ function demoReady(sourceId: string) {
 // asked, or set to deliver quietly): a test notification, then macOS's own record of it says whether it was shown.
 // first: the one when Do It for Me is turned on, which is when macOS asks to allow them, while you're looking.
 async function checkNotifications(first = false): Promise<NotifyCheck['state']> {
-  const title = first ? 'Homecoming will tell you here' : 'Homecoming notifications are on';
+  const title = first ? 'Homecoming will tell you here' : 'A test from Homecoming';
   const since = new Date(Date.now() - 2000).toISOString();
-  tell(title, first ? 'When Claude needs you, or an export is ready, it says so here.' : 'This is how Homecoming tells you when Claude needs you, or an export is ready.');
+  tell(title, first ? 'When Claude needs you, or an export is ready, it says so here.' : 'If you can see this, its notifications work.');
   // Watched for up to 10 seconds (macOS asks the first time, and you answer), done as soon as they're shown. What
   // Notification settings say for this app is the answer, once macOS has asked. Before that, or if they can't be read,
   // whether macOS put this one on screen: macOS can take a few seconds to file it, and drops it once it's dismissed.
@@ -2951,6 +3220,20 @@ function openSource(sourceId: string) {
   sendToWindow('open-source', sourceId);
 }
 
+// What this Mac is called, as AirDrop shows it. (Not the demo's to say.)
+let macCalled: string | undefined;
+function macName(): string | undefined {
+  if (DEMO) return undefined;
+  if (macCalled === undefined) {
+    try {
+      macCalled = process.env.UMP_MAC_NAME ?? execFileSync('/usr/sbin/scutil', ['--get', 'ComputerName'], { encoding: 'utf8', timeout: 2000 }).trim();
+    } catch {
+      macCalled = '';
+    }
+  }
+  return macCalled || undefined;
+}
+
 // What Claude does about an export that should be ready, in a reminder's words.
 // Claude looks for this one by itself (shared/status.ts claudeLooks): as its page says.
 const looksFor = (src: Source) => claudeLooks(src, store.state.sources[src.id], { state: store.state, claudeCode: agentCan(), demo: DEMO, readOnly: READONLY,
@@ -2984,7 +3267,7 @@ function checkReminders() {
     }
     const from = ready ?? Date.parse(st.requestedAt) + src.waitHours![1] * HOUR;
     if (src.expiresDays && now > from + (src.expiresDays - 1) * 24 * HOUR && !sent.has('expiry')) {
-      notify(`Your ${src.name} download link expires soon`, 'Download it today, or request a new export.', src.id);
+      notify(`Your ${src.name} download link expires soon`, st.repeatsFrom && st.importedAt ? 'Download it today, or wait for the next one.' : 'Download it today, or request a new export.', src.id);
       sent.add('expiry');
     }
     if (sent.size !== (st.notified ?? []).length) store.update(() => (st.notified = [...sent]));
@@ -3037,6 +3320,7 @@ let checking = false;
 let updateHow: UpdateView['how'] = 'off';
 let updateRun: UpdateView['run'];
 let updatePoll: NodeJS.Timeout | null = null;
+const UPDATE_FEED = process.env.UMP_UPDATE_FEED || FEED_URL;
 // The clone it updates from: the folder it was built from (build.mjs), or a test's (UMP_UPDATE_SOURCE).
 const updateFrom = () => process.env.UMP_UPDATE_SOURCE || BUILD.from || '';
 // What an update writes as it goes (update_app.mjs --status), what it prints, and its process.
@@ -3045,9 +3329,12 @@ const UPDATE_FILES = (() => {
   return { status: path.join(dir, 'status.json'), log: path.join(dir, 'update.log'), pid: path.join(dir, 'pid') };
 })();
 
-// How this copy updates (UpdateView how): Update only in the installed app built from a clone of the public repository.
+// How this copy updates (UpdateView how): Update only in a signed copy from the .dmg, in Applications (where it can be
+// replaced), and in the installed app built from a clone of the public repository.
 function lookAtHow(): UpdateView['how'] {
   if (!UPDATES) return 'off';
+  if (process.env.UMP_UPDATE_AS) return process.env.UMP_UPDATE_AS as UpdateView['how'];
+  if (BUILD.download && !process.env.UMP_UPDATE_SOURCE) return BUILD.download !== 'signed' ? 'page' : app.isInApplicationsFolder() ? 'download' : 'move';
   const from = updateFrom();
   if (!app.isPackaged && !process.env.UMP_UPDATE_SOURCE) return 'terminal';
   if (!from || !fs.existsSync(path.join(from, 'desktop', 'scripts', 'update_app.mjs'))) return 'gone';
@@ -3072,6 +3359,12 @@ function updateView(): UpdateView {
 
 const showUpdate = () => sendToWindow('show-update');
 
+// The newest version this copy can update to: a signed one from the .dmg downloads the latest release, so it's that one.
+function newerVersion() {
+  updateHow = lookAtHow();
+  return lookForUpdate(process.env.UMP_UPDATE_URL || UPDATE_URL, BUILD.version, fetch, updateHow === 'download' || updateHow === 'move' ? UPDATE_FEED : undefined);
+}
+
 // Looks now (manual: Check for Updates…, which says how it went), or once a day has passed since the last look. A newer
 // version found is said once, in a notification, and stays in the sidebar until this app is that version.
 async function checkForUpdate(manual = false) {
@@ -3079,14 +3372,12 @@ async function checkForUpdate(manual = false) {
     if (manual) toast('Homecoming doesn\'t look for updates in the demo or read-only mode.');
     return;
   }
-  const last = store.state.update?.tried ?? store.state.update?.at;
-  if (checking || (!manual && (store.state.settings.updateChecks === false || (last && Date.now() - Date.parse(last) < UPDATE_EVERY)))) return;
+  if (checking || (!manual && (store.state.settings.updateChecks === false || !updateDue(store.state.update)))) return;
   checking = true;
   store.update((s) => (s.update = { ...s.update, tried: new Date().toISOString() }));
   push();
   try {
-    const found = await lookForUpdate(process.env.UMP_UPDATE_URL || UPDATE_URL, BUILD.version);
-    updateHow = lookAtHow();
+    const found = await newerVersion();
     const fresh = !!found && store.state.update?.notified !== found.version;
     store.update((s) => (s.update = { at: new Date().toISOString(), tried: s.update?.tried, notified: fresh ? found!.version : s.update?.notified, ...(found ?? {}) }));
     log(found ? `Homecoming ${found.version} is out (this is ${BUILD.version})` : 'Homecoming is the newest version');
@@ -3097,31 +3388,60 @@ async function checkForUpdate(manual = false) {
       tell(`Homecoming ${found!.version} is out`, 'See what\'s new in it, and update when you like.', undefined, false, showUpdate);
     }
   } catch (e) {
-    log(`Looking for updates: ${(e as Error).message}`);
-    if (manual) toast(`Couldn't look for updates. ${(e as Error).message}`, 'error');
+    log((e as Error).message);
+    if (manual) toast((e as Error).message, 'error');
   } finally {
     checking = false;
     push();
   }
 }
 
-// Update: npm run update from the clone it was built from, on its own (it quits this app to replace it, then opens the
-// new one), with where it is read from what it writes as it goes.
+let replacing = false; // quitting to be replaced: the last window closing isn't going to the background
+
+// Update: a downloaded copy downloads the new one (updates.ts runDownload). Else npm run update from the clone it was
+// built from, on its own (it quits this app to replace it, then opens the new one), with where it is read from what it
+// writes as it goes.
 function startUpdate(): { ok?: boolean; error?: string } {
+  if (updateRun?.state !== 'running') resumeUpdate();
+  if (updateRun?.state === 'running') return { ok: true };
+  // It quits this app, which would cut the export off.
+  if (libExport.going()) return { error: 'Your library is being exported. Update once that\'s done.' };
   updateHow = lookAtHow();
+  if (updateHow === 'download') {
+    void updateByDownload();
+    return { ok: true };
+  }
   if (updateHow !== 'app') {
     push();
     return { error: updateHow };
   }
-  if (updateRun?.state === 'running') return { ok: true };
   const node = findNode();
-  if (!node) return { error: 'Homecoming needs Node.js to build the new version, and it isn\'t on this Mac. Install it from nodejs.org (the LTS installer), then click Update again.' };
+  if (!node) return { error: 'Updating needs Node.js, which isn\'t on this Mac. Install it from nodejs.org, then click Update again.' };
   const pid = runUpdate(node, updateFrom(), UPDATE_FILES.status, UPDATE_FILES.log, process.env);
   if (pid) fs.writeFileSync(UPDATE_FILES.pid, String(pid));
   log(`Updating, from ${updateFrom()}`);
-  updateRun = { state: 'running', step: 'Starting…', log: [] };
+  updateRun = { state: 'running', step: 'Starting…' };
   watchUpdate(pid);
   return { ok: true };
+}
+
+// The latest release is looked up again first: it may have changed since it was offered.
+async function updateByDownload() {
+  const say = (run: NonNullable<UpdateView['run']>) => {
+    updateRun = run;
+    if (run.state === 'failed') log(`The update stopped: ${run.message}`);
+    push();
+  };
+  say({ state: 'running', step: 'Getting the new version…' });
+  try {
+    const found = await newerVersion();
+    if (!found) return say({ state: 'failed', message: 'There\'s nothing newer to download right now. Try again in a little while.' });
+    store.update((s) => (s.update = { ...s.update, at: new Date().toISOString(), ...found }));
+    log(`Updating to ${found.version}, by download`);
+    runDownload(autoUpdater, UPDATE_FEED, found.version, say, (yes) => (replacing = yes));
+  } catch (e) {
+    say({ state: 'failed', message: (e as Error).message });
+  }
 }
 
 // Where an update is, as it goes: from what it writes (updates.ts readRun), until it says how it ended or is gone.
@@ -3129,15 +3449,16 @@ function watchUpdate(pid?: number) {
   const { status, log: logFile } = UPDATE_FILES;
   if (updatePoll) clearInterval(updatePoll);
   updatePoll = setInterval(() => {
-    updateRun = readRun(status, logFile);
-    // Gone without saying how it went: it stopped (its last lines say why).
+    updateRun = readRun(status);
+    // Gone without saying how it went: it stopped (its last lines say why, in errors.log).
     let alive = true;
     try {
       if (pid) process.kill(pid, 0);
     } catch {
       alive = false;
     }
-    if (updateRun?.state === 'running' && !alive) updateRun = { ...updateRun, state: 'failed', message: 'The update stopped before it finished. What it printed last is below.' };
+    if (updateRun?.state === 'running' && !alive) updateRun = { ...updateRun, state: 'failed', message: 'The update stopped before it finished. Try again.' };
+    if (updateRun?.state === 'failed') logError('Updating Homecoming', lastLines(logFile));
     if (updateRun?.state !== 'running') {
       clearInterval(updatePoll!);
       updatePoll = null;
@@ -3147,20 +3468,56 @@ function watchUpdate(pid?: number) {
   push();
 }
 
-// An update still going from before this app was quit and opened again: shown, not started twice. One that hasn't
-// printed anything for half an hour isn't it (a reboot ended it, and its process id is someone else's now).
+// An update still going from before this app was quit and opened again: shown, not started twice.
 function resumeUpdate() {
   let pid = 0;
   try {
     pid = Number(fs.readFileSync(UPDATE_FILES.pid, 'utf8'));
-    if (!pid || Date.now() - fs.statSync(UPDATE_FILES.log).mtimeMs > 30 * 60_000) return;
-    process.kill(pid, 0);
   } catch {
     return;
   }
-  updateRun = readRun(UPDATE_FILES.status, UPDATE_FILES.log);
+  if (!stillUpdating(pid)) return;
+  updateRun = readRun(UPDATE_FILES.status);
   if (updateRun?.state === 'running') watchUpdate(pid);
   else updateRun = undefined;
+}
+
+// Opened from the .dmg or Downloads, it offers to go where it can update itself. Whether it's leaving, to open from there.
+async function wrongPlace(): Promise<boolean> {
+  const where = place({ downloaded: !!BUILD.download, inApplications: app.isInApplicationsFolder(), no: !!store.state.stayedPut, version: BUILD.version });
+  if (where === 'fine') return false;
+  const { response } = await dialog.showMessageBox({ type: 'question', ...offerMove(where), defaultId: 0, cancelId: 1 });
+  if (response !== 0) {
+    store.update((s) => (s.stayedPut = true));
+    return false;
+  }
+  try {
+    if (where !== 'there') return app.moveToApplicationsFolder({ conflictHandler: () => true }); // an older one there goes to the Trash
+    openInstalled();
+    app.quit();
+    return true;
+  } catch (e) {
+    logError('Moving to Applications', e);
+    dialog.showErrorBox('Homecoming couldn’t be moved', 'Quit it, drag it into your Applications folder, and open it from there.');
+    return false;
+  }
+}
+
+// A new issue on GitHub, in the browser: opening it gives GitHub these versions (PRIVACY.md says so); the rest is what the person
+// writes and posts there.
+const PROBLEM = `https://github.com/benshi34/homecoming/issues/new?body=${encodeURIComponent(`What happened, and what you expected instead:
+
+
+
+Homecoming ${BUILD.version}, macOS ${process.getSystemVersion()}
+
+(Anyone can read this page. Leave out names, messages and anything else from your library, in screenshots too.)`)}`;
+
+// Whose work the app comes with, and their licenses (scripts/licenses.mjs puts the file in the app; from source, ours).
+function showLicenses() {
+  const file = app.isPackaged ? path.join(process.resourcesPath, 'licenses', 'Acknowledgements.txt') : path.join(app.getAppPath(), 'data', 'THIRD_PARTY.md');
+  if (process.env.UMP_EXTERNAL_LOG) fs.appendFileSync(process.env.UMP_EXTERNAL_LOG, `file: ${file}\n`); // tests
+  else if (!HIDDEN) void shell.openPath(file).then((e) => e && toast(TRY_AGAIN, 'error'));
 }
 
 function buildMenu() {
@@ -3169,20 +3526,31 @@ function buildMenu() {
     { label: app.name, submenu: [
       { role: 'about' }, { label: 'What\'s New in Homecoming', click: send('show-whats-new') },
       { label: 'Check for Updates…', click: () => void checkForUpdate(true) }, { type: 'separator' },
-      { label: 'Settings…', accelerator: 'Cmd+,', click: send('show-settings') },
+      { id: 'after-setup-1', label: 'Settings…', accelerator: 'Cmd+,', click: send('show-settings') },
       { label: 'Setup Assistant…', accelerator: 'Cmd+Shift+A', click: send('show-assistant') },
-      { label: 'Add More Sources', accelerator: 'Cmd+Shift+S', click: send('show-hub') },
-      { label: 'Add a Source…', accelerator: 'Cmd+Shift+N', click: send('add-service') },
+      { id: 'after-setup-2', label: 'Add More Sources', accelerator: 'Cmd+Shift+S', click: send('show-hub') },
+      { id: 'after-setup-3', label: 'Add a Source…', accelerator: 'Cmd+Shift+N', click: send('add-service') },
       { label: 'Export Your Library…', accelerator: 'Cmd+Shift+E', click: send('show-export') },
       { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' },
     ] },
+    { role: 'fileMenu' }, // Close Window
     { role: 'editMenu' },
     { label: 'View', submenu: [
-      { label: 'Home', accelerator: 'Cmd+1', click: send('show-home') },
-      { type: 'separator' }, { role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'togglefullscreen' },
+      { id: 'after-setup-4', label: 'Home', accelerator: 'Cmd+1', click: send('show-home') },
+      { type: 'separator' }, { role: 'reload' }, ...(RELEASED ? [] : [{ role: 'toggleDevTools' as const }]), { type: 'separator' }, { role: 'togglefullscreen' },
     ] },
     { role: 'windowMenu' },
+    { role: 'help', submenu: [{ id: 'after-setup-5', label: 'Tutorial', click: send('show-tutorial') }, { type: 'separator' }, { label: 'Report a Problem…', click: () => void openExternal(PROBLEM) }, { label: 'Acknowledgements', click: showLicenses }] },
   ]));
+}
+
+// What leaves the Setup Assistant waits until it's been gone through once.
+function menuFollows() {
+  const menu = Menu.getApplicationMenu();
+  for (const n of [1, 2, 3, 4, 5]) {
+    const item = menu?.getMenuItemById(`after-setup-${n}`);
+    if (item) item.enabled = !settingUp();
+  }
 }
 
 // ---------------------------------------------------------------- the menu bar
@@ -3266,26 +3634,70 @@ function syncLoginItem() {
   if (!app.isPackaged || HIDDEN || process.platform !== 'darwin') return;
   const want = loginItemWanted(store.state.settings, true);
   if (app.getLoginItemSettings().openAtLogin !== want) app.setLoginItemSettings({ openAtLogin: want });
+  lookAtLogin();
+}
+// Turned off in System Settings (Login Items), which wins over General's switch: General says so, with the way there.
+// Looked at again on coming back to the window (UMP_LOGIN_OFF: a file whose being there says so, for the tests).
+let loginOff = false;
+function lookAtLogin() {
+  const test = process.env.UMP_LOGIN_OFF;
+  loginOff = test ? fs.existsSync(test) : app.isPackaged && !HIDDEN && process.platform === 'darwin' && app.getLoginItemSettings().status === 'requires-approval';
 }
 
 // ---------------------------------------------------------------- window
+
+// The window's page crashed: loaded again, rather than left blank. One that keeps crashing is closed, to open anew from the
+// Dock or the menu bar.
+const pageCrashes: number[] = [];
+function pageGone(w: BrowserWindow, why: Electron.RenderProcessGoneDetails) {
+  if (quitting || why.reason === 'clean-exit') return;
+  logError('The window', `its page stopped: ${why.reason} (${why.exitCode})`);
+  const now = Date.now();
+  pageCrashes.push(now);
+  if (pageCrashes.filter((t) => now - t < 60_000).length > 3) return w.destroy();
+  setTimeout(() => !w.isDestroyed() && w.webContents.reload(), 200);
+}
+
+// The app's one page. It asks macOS for nothing but the clipboard (Copy) and a video's full screen, shows nothing else in
+// itself, and only it may ask the app for anything (handle).
+const PAGE = path.join(app.getAppPath(), 'dist', 'renderer', 'index.html');
+const PAGE_MAY = ['clipboard-sanitized-write', 'fullscreen'];
+app.on('web-contents-created', (_e, wc) => {
+  wc.on('will-navigate', (e) => e.preventDefault());
+  wc.on('will-frame-navigate', (e) => e.preventDefault());
+  wc.on('will-attach-webview', (e) => e.preventDefault());
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.session.setPermissionRequestHandler((_wc, what, answer) => answer(PAGE_MAY.includes(what)));
+  wc.session.setPermissionCheckHandler((_wc, what) => PAGE_MAY.includes(what));
+});
+function handle(channel: string, answer: Parameters<typeof ipcMain.handle>[1]) {
+  ipcMain.handle(channel, (e, ...args) => {
+    const from = e.senderFrame;
+    if (!from || from.parent || !from.url.startsWith('file://') || fileURLToPath(from.url.split(/[?#]/)[0]) !== PAGE) throw new Error('Not asked by the window');
+    return answer(e, ...args);
+  });
+}
 
 function createWindow() {
   win = new BrowserWindow({
     width: 1340, height: 900, minWidth: 1060, minHeight: 700, title: LABEL ? `Homecoming (${LABEL})` : 'Homecoming',
     titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 18 },
     vibrancy: 'sidebar', visualEffectState: 'followWindow', backgroundColor: '#00000000', show: false,
-    webPreferences: { preload: path.join(app.getAppPath(), 'dist', 'preload.cjs'), contextIsolation: true, sandbox: true, backgroundThrottling: !HIDDEN },
+    webPreferences: { preload: path.join(app.getAppPath(), 'dist', 'preload.cjs'), contextIsolation: true, sandbox: true, devTools: !RELEASED, backgroundThrottling: !HIDDEN },
   });
   if (!HIDDEN) win.once('ready-to-show', () => win?.show());
-  void win.loadFile(path.join(app.getAppPath(), 'dist', 'renderer', 'index.html'));
+  void win.loadFile(PAGE);
   win.webContents.setWindowOpenHandler(({ url }) => {
     void openExternal(url);
     return { action: 'deny' };
   });
-  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  const w = win;
+  w.webContents.on('render-process-gone', (_e, why) => pageGone(w, why));
   let lastFocus = 0;
   win.on('focus', () => {
+    const off = loginOff;
+    lookAtLogin();
+    if (loginOff !== off) push();
     if (Date.now() - lastFocus > 5000) {
       lastFocus = Date.now();
       void refresh();
@@ -3300,33 +3712,56 @@ function createWindow() {
 }
 
 function wireIpc() {
-  ipcMain.handle('snapshot', () => {
+  handle('snapshot', () => {
     // The window's first look after being closed has the banners for what came home meanwhile; then they're shown.
     const s = snapshot();
     arrivedAway.clear();
     return s;
   });
-  ipcMain.handle('onboarding', (_e, patch: Partial<AppState['onboarding']>) => {
-    const deferred = deferFolders();
-    if (READONLY && !DEMO) Object.assign(onboarding(), patch);
-    else store.update((s) => Object.assign(s.onboarding, patch));
-    // Past Full Disk Access: those folders are read now, and Downloads watched.
+  handle('onboarding', (_e, patch: Partial<AppState['onboarding']>) => {
+    const deferred = deferFolders(), held = !mayRead();
+    // Set up for the first time: the tutorial is next (not for someone who'd left setup, when they could, and used it since).
+    const o = onboarding();
+    const first = !!patch.done && !o.done && !o.skippedAt && !o.tutorial && !READONLY;
+    if (READONLY && !DEMO) Object.assign(o, patch);
+    else store.update((s) => Object.assign(s.onboarding, patch, first ? { tutorial: { done: [] } } : {}));
+    // Past Full Disk Access: those folders are looked in now, Downloads watched, and this Mac read.
     if (deferred && !deferFolders()) {
       applySetupEnv();
-      void refreshProbe().then(() => {
-        maybeStartWatcher();
-        push();
-      });
-    }
+      void refresh();
+    } else if (held && mayRead()) maybeAutoRefresh();
     push();
     return onboarding();
   });
-  ipcMain.handle('action', (_e, a: { sourceId: string; action: string; payload?: Payload }) => act(a.sourceId, a.action, a.payload));
-  ipcMain.handle('drop-files', (_e, a: { paths: string[]; sourceId: string | null }) => {
+  handle('action', (_e, a: { sourceId: string; action: string; payload?: Payload }) => act(a.sourceId, a.action, a.payload).catch((e: Error) => {
+    if (e instanceof BridgeError) return { ok: false, error: e.message };
+    logError(`Action ${a.action}`, e);
+    return { ok: false, error: whyFailed(e.message, TRY_AGAIN) };
+  }));
+  // The steps beside the browser: put away; as tall as the one they're on; or, from the last, that it's been asked for.
+  handle('guide', async (_e, a: { op: 'close' | 'asked' | 'fit'; id: string; height?: number }) => {
+    if (a.op === 'fit') return guide.fit(Number(a.height));
+    if (a.op === 'close' || !hasGuide(a.id)) return guide.close();
+    await act(a.id, 'mark-requested');
+    if (HIDDEN) return;
+    showWindow();
+    app.focus({ steal: true });
+  });
+  handle('drag-app', (e) => {
+    if (!HIDDEN && !process.env.UMP_EXTERNAL_LOG) return dragApp(e.sender);
+    if (process.env.UMP_EXTERNAL_LOG) fs.appendFileSync(process.env.UMP_EXTERNAL_LOG, `drag ${path.basename(appBundle() ?? '')}\n`);
+    return true;
+  });
+  handle('drop-files', (_e, a: { paths: string[]; sourceId: string | null }) => {
     if (READONLY) return { ok: false, error: 'read-only' };
     return importPaths(a.paths, a.sourceId, 'user').then((n) => ({ ok: n > 0 }));
   });
-  ipcMain.handle('settings', (_e, patch: Partial<Snapshot['settings']>) => {
+  handle('settings', (_e, { turn, ...patch }: SettingsPatch) => {
+    // One switch of a list (an inbox, a browser), set in the list as it is now: two turned at once are both turned.
+    if (turn && (turn.list === 'inboxesOff' || turn.list === 'historyOff') && typeof turn.id === 'string') {
+      const rest = (store.state.settings[turn.list] ?? []).filter((x) => x !== turn.id);
+      patch[turn.list] = turn.on ? rest : [...rest, turn.id];
+    }
     // Read-only mode changes nothing that's kept, as it says: only AI turned on, for Ask (which only reads). The state
     // file it uses is the real one.
     if (READONLY && !DEMO) for (const k of Object.keys(patch) as (keyof typeof patch)[]) if (k !== 'aiOn' && k !== 'aiAgreedAt') delete patch[k];
@@ -3336,6 +3771,7 @@ function wireIpc() {
     if ('introsSeen' in patch) patch.introsSeen = Array.isArray(patch.introsSeen) ? [...new Set(patch.introsSeen.filter((x) => typeof x === 'string'))].slice(0, 20) : [];
     // Added to, never taken from: each part of the window says what was just done (renderer/tried.ts) without knowing the rest.
     if ('tried' in patch) patch.tried = [...new Set([...(store.state.settings.tried ?? []), ...(Array.isArray(patch.tried) ? patch.tried : []).filter((x) => typeof x === 'string' && TRY_IDS.includes(x as TryId))])];
+    if ('unlocked' in patch) patch.unlocked = [...new Set([...(store.state.settings.unlocked ?? []), ...(Array.isArray(patch.unlocked) ? patch.unlocked : []).filter((x) => typeof x === 'string' && Object.hasOwn(QUIPS, x))])];
     store.update((s) => Object.assign(s.settings, patch));
     setupChanged(was, store.state.settings);
     if ('background' in patch || 'openAtLogin' in patch) syncLoginItem();
@@ -3346,6 +3782,7 @@ function wireIpc() {
     }
     // AI or Do It for Me turned off: nothing more goes to one, including what Claude is in the middle of in Chrome.
     if (patch.aiOn === false || patch.agentExports === false) stopAgents();
+    if (patch.inboxesOff) inboxesChanged();
     // Do It for Me turned on: it tells you in notifications when it needs you, so they're asked for now, while you're looking.
     if (patch.agentExports === true && !was.agentExports) void checkNotifications(true);
     // Its checks (or downloads, which they need) turned off: a look under way stops too; downloads off, a download it
@@ -3369,7 +3806,7 @@ function wireIpc() {
     return settingsView();
   });
   // What's new: this version's (to show from the menu), or seen (the sheet closed: it isn't shown again).
-  ipcMain.handle('whats-new', (_e, op: 'get' | 'seen') => {
+  handle('whats-new', (_e, op: 'get' | 'seen') => {
     if (op === 'get') return thisRelease();
     if (whatsNew.length) {
       whatsNew = [];
@@ -3379,21 +3816,21 @@ function wireIpc() {
     return [];
   });
   // A newer Homecoming: look now, update to it, or put away how an update ended.
-  ipcMain.handle('update', (_e, op: 'check' | 'start' | 'clear') => {
+  handle('update', (_e, op: 'check' | 'start' | 'clear') => {
     if (op === 'check') return checkForUpdate(true).then(() => ({ ok: true }));
     if (op === 'start') return startUpdate();
     if (updateRun?.state !== 'running') updateRun = undefined;
     push();
     return { ok: true };
   });
-  ipcMain.handle('directory', () => directory());
+  handle('directory', () => directory());
   // Is the Claude in Chrome extension there for Do It for Me? Claude Code says so as it starts, before asking the
   // model anything: read that, and stop it.
-  ipcMain.handle('ai-chrome', () => chromeStatus());
-  ipcMain.handle('ask', (_e, a: AskOp) => askOp(a));
-  ipcMain.handle('train', (_e, a: TrainOp) => train.op(a).catch((e: Error) => ({ error: e.message })));
-  ipcMain.handle('yourself', (_e, a: YourselfOp) => yourselfOp(a).catch((e: Error) => ({ error: e.message })));
-  explore = exploreRunner(P, app.getAppPath(), path.join(app.getPath('userData'), 'explore-cache'),
+  handle('ai-chrome', () => chromeStatus());
+  handle('ask', (_e, a: AskOp) => askOp(a));
+  handle('train', (_e, a: TrainOp) => train.op(a).catch((e: Error) => ({ error: e.message })));
+  handle('yourself', (_e, a: YourselfOp) => yourselfOp(a).catch((e: Error) => ({ error: e.message })));
+  explore = exploreRunner(P, app.getAppPath(), exploreCache(),
     (key, data) => win?.webContents.send('explore-progress', { key, ...data }));
   maybeWarmExplore();
   // A record's video, played in the window from its file on this Mac (explore.py media says which, if it's here).
@@ -3402,18 +3839,9 @@ function wireIpc() {
     return m && typeof m.file === 'string' ? m.file : null;
   });
   // Where everything Explore is building stands, for a window that opens it while they're under way.
-  ipcMain.handle('explore-status', () => explore?.status() ?? []);
-  ipcMain.handle('explore-first', (_e, key: string) => explore?.first(String(key)));
-  ipcMain.handle('explore', (_e, a: { op: string; args?: unknown[] }) => {
-    // The stream's files (corpus/stream/): show one in Finder, or write them now.
-    if (a.op === 'reveal-stream') {
-      const dir = path.join(P.corpus, 'stream');
-      const f = path.join(dir, `${String(a.args?.[0] ?? '').replace(/[^\d-]/g, '')}.jsonl`);
-      if (fs.existsSync(f)) shell.showItemInFolder(f);
-      else if (fs.existsSync(dir)) void shell.openPath(dir);
-      return Promise.resolve({ ok: true });
-    }
-    if (a.op === 'stream-build' && READONLY) return Promise.resolve({ error: 'read-only' });
+  handle('explore-status', () => explore?.status() ?? []);
+  handle('explore-first', (_e, key: string) => explore?.first(String(key)));
+  handle('explore', (_e, a: { op: string; args?: unknown[] }) => {
     // A photo or video, shown in Photos (which fetches it from iCloud when only its preview is on this Mac).
     if (a.op === 'open-in-photos') {
       return explore!('media', [String(a.args?.[0] ?? '')]).then(async (m) => {
@@ -3428,12 +3856,16 @@ function wireIpc() {
   });
   // Export Your Library (library_export.ts): what it would take, then one export at a time to where the save dialog says.
   // It only reads the library, so read-only mode and the demo can export too.
-  ipcMain.handle('library-export', async (_e, a: { op: string; parts?: ExportPart[] }) => {
+  handle('library-export', async (_e, a: { op: string; parts?: ExportPart[] }) => {
     switch (a.op) {
       case 'sizes':
-        return libExport.sizes().catch((e) => ({ error: (e as Error).message }));
+        return libExport.sizes().catch((e) => {
+          logError('Sizing the library', e);
+          return { error: 'Couldn\'t work out how big it is. Try again.' };
+        });
       case 'start': {
-        if (libExport.going()) return { error: 'An export is already going.' };
+        const no = () => (libExport.going() ? 'An export is already going.' : updateRun?.state === 'running' ? 'Homecoming is being updated. Export once that\'s done.' : null);
+        if (no()) return { error: no()! };
         let dest = process.env.UMP_EXPORT_TO; // tests: what the save dialog would say
         if (!dest) {
           const r = await dialog.showSaveDialog(win!, {
@@ -3445,7 +3877,7 @@ function wireIpc() {
         }
         if (!/\.zip$/i.test(dest)) dest += '.zip';
         const bad = badPlace(dest, P.corpus);
-        if (bad) return { error: bad };
+        if (bad || no()) return { error: bad ?? no()! }; // the dialog may have been open a while
         void libExport.start(a.parts ?? [], dest);
         return { ok: true };
       }
@@ -3461,24 +3893,32 @@ function wireIpc() {
         else shell.showItemInFolder(libExport.view.path);
         return { ok: true };
     }
-    return { error: `unknown ${a.op}` };
+    return { error: TRY_AGAIN };
   });
   // Share pictures (share.ts): an Explore page's picture out through the Share menu, the clipboard or a save dialog.
   // It only reads, so read-only mode and the demo can share too.
   const share = shareOps(() => win, P.corpus);
-  ipcMain.handle('share-image', (_e, a: ShareOp) => share(a));
-  ipcMain.handle('icons', () => {
+  handle('share-image', (_e, a: ShareOp) => share(a));
+  handle('icons', () => {
     try {
       return JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'data/service_icons.json'), 'utf8')) as Record<string, [string, string]>;
     } catch {
       return {};
     }
   });
-  ipcMain.handle('job-log', (_e, sourceId: string) => {
-    const job = queue.list().find((j) => j.sourceIds.includes(sourceId));
-    return job ? queue.get(job.id)?.log.slice(-200) ?? [] : [];
-  });
 }
+
+// Something nobody caught: kept in errors.log, and the app goes on. Before it has opened there's nothing to go on with, so
+// it says so and quits.
+let opened = false;
+function uncaught(where: string, e: unknown) {
+  logError(where, e);
+  if (opened) return;
+  if (!HIDDEN) dialog.showErrorBox('Homecoming couldn’t open', whyFailed(e instanceof Error ? e.message : String(e), 'Try opening it again.'));
+  app.exit(1);
+}
+process.on('uncaughtException', (e) => uncaught('Homecoming', e));
+process.on('unhandledRejection', (e) => logError('Homecoming (not caught)', e));
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -3496,8 +3936,10 @@ if (!app.requestSingleInstanceLock()) {
       }
     }
     setRunBase(path.join(app.getPath('userData'), 'runs'));
+    if (!READONLY) errorsGoTo(app.getPath('userData'));
     pruneRuns();
     store = new Store(path.join(app.getPath('userData'), 'state.json'));
+    if (!HIDDEN && (await wrongPlace())) return;
     lookAtVersion();
     // A newer version found before, until this is it; how this copy updates; and a look once a day, from a moment after
     // the launch's own work.
@@ -3507,7 +3949,7 @@ if (!app.requestSingleInstanceLock()) {
     setTimeout(() => void checkForUpdate(), HIDDEN ? 1000 : 30_000);
     setInterval(() => void checkForUpdate(), HOUR);
     // Your shell's PATH, before anything looks for Claude Code or Codex (an app opened from Finder has the system's).
-    const added = await addShellPath();
+    const added = await addShellPath(process.env, shellProfile(P, app.getPath('userData')));
     applySetupEnv(); // before anything runs Python
     ask = new Ask({
       paths: P, dir: app.getPath('userData'), settings: () => store.state.ask, log,
@@ -3534,6 +3976,7 @@ if (!app.requestSingleInstanceLock()) {
       send: (ch, payload) => win && !win.isDestroyed() && win.webContents.send(ch, payload),
     });
     train = makeTrain();
+    if (!store.state.lastVersion && !store.state.services.length) servicesInLibrary();
     const fresh = refreshServices(store.state.services, directory());
     if (fresh) store.update((s) => (s.services = fresh));
     wireIpc();
@@ -3556,12 +3999,13 @@ if (!app.requestSingleInstanceLock()) {
     // Opened at login: straight to the menu bar.
     if (inBackground() && app.getLoginItemSettings().wasOpenedAtLogin) toBackground();
     else createWindow();
+    opened = true;
     log(`Corpus: ${P.corpus}${READONLY ? ' (read-only)' : ''}`);
     if (added.length) log(`From your shell's PATH: ${added.join(':')}`);
     await refresh();
     importLeftovers();
-    // What's looked up in the whole library at launch goes one after the other, not all at once.
-    void refreshCandidates().then(() => refreshDiscovery());
+    launched = true;
+    maybeLook();
     for (const e of store.state.services) void useLibraryMapping(e, true);
     // With Watch Downloads off it waits (files aren't marked as seen), apart from what Claude is downloading.
     watcher = new FolderWatcher(P.downloads, (p, size) => void onDownloadsFile(p, size),
@@ -3583,7 +4027,7 @@ if (!app.requestSingleInstanceLock()) {
     train.open(); // a run a quit stopped carries on
     setInterval(() => maybeCheckExports(), Number(process.env.UMP_AGENT_TICK_MS || 10 * 60_000));
     // Which services the browser is signed in to: only Do It for Me uses it, so only with AI on (the demo's made up).
-    const signInsNow = () => (DEMO || !aiOff() ? void checkBrowserSignIns().then(push) : undefined);
+    const signInsNow = () => (DEMO || (!aiOff() && !deferFolders()) ? void checkBrowserSignIns().then(push) : undefined);
     setTimeout(signInsNow, 2_000);
     setInterval(signInsNow, 10 * 60_000);
     setInterval(() => void watchSignIns(), Number(process.env.UMP_SIGNIN_POLL_MS || 20_000));
@@ -3592,21 +4036,25 @@ if (!app.requestSingleInstanceLock()) {
       push(); // keeps "Requested 2 h ago" and waiting states current
     }, 60_000);
     checkReminders();
-  });
+  }).catch((e) => uncaught('Homecoming', e));
   app.on('window-all-closed', () => {
-    const kept = train.going && (!HIDDEN || process.env.UMP_BACKGROUND === '1'); // your model's training goes on, whatever the setting
+    if (replacing) return; // the updater quits it, once its windows are closed
+    // Your model's training and an export of your library go on, whatever the setting.
+    const doing = train.going ? 'training your model' : libExport.going() ? 'exporting your library' : null;
+    const kept = !!doing && (!HIDDEN || process.env.UMP_BACKGROUND === '1');
     if (!inBackground() && !kept) return app.quit();
     toBackground();
     // The first time, say where it went.
     if (!store.state.settings.backgroundNoticeAt) {
       store.update((s) => (s.settings.backgroundNoticeAt = new Date().toISOString()));
-      notify('Homecoming is still running', `It's in the menu bar, ${kept ? 'training your model' : 'watching for your exports'}. Quit it from the menu bar icon.`);
+      notify('Homecoming is still running', `It's in the menu bar, ${kept ? doing : 'watching for your exports'}. Quit it from the menu bar icon.`);
     }
   });
   // Told to stop with a signal (kill, or a logout's last resort): quit as from the menu, so what's running is stopped.
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(sig, () => app.quit());
   app.on('before-quit', () => {
     quitting = true;
+    allowing.stop();
     queue.cancelAll(); // don't leave a connector (or iLEAPP under it) running without the app
     // Nor Claude in Chrome: left running, it would go on in Chrome with nobody to hear from it. Its run is saved as it
     // was, so the next start says it was interrupted and offers to carry it on.
@@ -3614,8 +4062,13 @@ if (!app.requestSingleInstanceLock()) {
     visiting?.stop(true);
     for (const p of signInProcs.values()) p.kill(); // a sign-in, too: its page has nothing to come back to
     libExport.stop(); // nor an export, which removes what it had written
+    explore?.stop();
     train?.quit(); // nor your model's training, which carries on when it's open again
     ask?.close();
     store?.saveNow();
+  });
+  app.on('will-quit', () => {
+    session.defaultSession.flushStorageData(); // what the window remembers (localStorage), saved now too
+    quitForSure();
   });
 }

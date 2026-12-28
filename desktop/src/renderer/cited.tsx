@@ -6,6 +6,7 @@
 
 import { createContext, type ReactNode, useContext, useState } from 'react';
 import { eventNotes, eventSpan, type ExploreAt } from '../shared/explore.ts';
+import { byClock } from '../shared/format.ts';
 import type { AskRecord } from './api.ts';
 import { RecordDetails, RecordSheet } from './ask.tsx';
 import { Avatar, Conversation } from './explore.tsx';
@@ -40,8 +41,8 @@ export function EventDetails({ r, from }: { r: AskRecord; from: string }) {
   const m = r.meta;
   const str = (k: string) => (typeof m[k] === 'string' && m[k] ? m[k] as string : null);
   const span = eventSpan(r);
-  const day = (d: Date) => d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
-  const time = (d: Date) => d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const day = (ts: string) => byClock(ts, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  const time = (ts: string) => byClock(ts, { hour: 'numeric', minute: '2-digit' });
   const where = str('location');
   const people = (r.participants ?? '').split(',').map((p) => p.trim()).filter(Boolean);
   const organizer = str('organizer');

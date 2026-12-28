@@ -2,6 +2,7 @@
 CORPUS_DIR pointed at a sandbox), so nothing touches the real Library or corpus. The real-export tests only
 read files."""
 
+import contextlib
 import datetime as dt
 import json
 import os
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import zipfile
 from pathlib import Path
 
 DESKTOP = Path(__file__).resolve().parents[2]
@@ -71,7 +73,10 @@ class ProbeTests(Sandbox):
     def test_empty_home(self):
         p = self.probe()
         self.assertIsNone(p["fda"])
-        self.assertEqual(set(p["sources"].values()), {"absent"})
+        self.assertEqual({k for k, v in p["sources"].items() if v != "absent"}, {"devices"} if sys.platform == "darwin" else set(),
+                         "nothing but this Mac itself")
+        home_only = jsonout(bridge(["probe"], self.home, self.corpus, extra_env={"UMP_SETUP_SYSTEM": "0"}))
+        self.assertEqual(set(home_only["sources"].values()), {"absent"})
         self.assertEqual(p["backups"], [])
         self.assertIsNone(p["identity"])
         self.assertFalse(p["corpus"]["in_icloud"])
@@ -94,6 +99,29 @@ class ProbeTests(Sandbox):
         fda = jsonout(bridge(["probe"], self.home, self.corpus, extra_env={"UMP_DEFER_FOLDERS": "1"}))
         self.assertEqual((fda["fda"], fda["sources"]["documents"], fda["downloads"]), (True, "ok", "ok"))
 
+    def test_contacts_and_photos_wait_too(self):
+        """macOS asks about each of them by name: not over the welcome page, for the sources or for who you are."""
+        book = self.home / "Library/Application Support/AddressBook"
+        book.mkdir(parents=True)
+        (book / "AddressBook-v22.abcddb").write_bytes(b"x")
+        photos = self.home / "Pictures/Photos Library.photoslibrary/database"
+        photos.mkdir(parents=True)
+        (photos / "Photos.sqlite").write_bytes(b"x")
+        ids = ("contacts", "photos")
+        early = jsonout(bridge(["probe"], self.home, self.corpus, extra_env={"UMP_DEFER_FOLDERS": "1"}))
+        self.assertEqual([early["sources"][k] for k in ids], ["absent"] * 2)
+        self.assertIsNone(early["identity_suggestion"])
+        self.assertEqual([self.probe()["sources"][k] for k in ids], ["ok"] * 2)
+
+    def test_a_source_with_a_protected_folder_waits_whole(self):
+        """Git looks in ~/Code and in Documents and Desktop: read before macOS may be asked, it would bring up those
+        questions, so it waits even with a ~/Code there."""
+        (self.home / "Code").mkdir()
+        (self.home / "Documents").mkdir()
+        early = jsonout(bridge(["probe"], self.home, self.corpus, extra_env={"UMP_DEFER_FOLDERS": "1"}))
+        self.assertEqual(early["sources"]["git_commits"], "absent")
+        self.assertEqual(self.probe()["sources"]["git_commits"], "ok")
+
     def test_cloud_drives_and_other_apps_data_wait_too(self):
         """A cloud drive's folder alone makes Documents there, and WhatsApp's, Maps' and Books' own folders are other
         apps' data: none is looked in before the Setup Assistant is past Full Disk Access."""
@@ -109,6 +137,47 @@ class ProbeTests(Sandbox):
         early = jsonout(bridge(["probe"], self.home, self.corpus, extra_env={"UMP_DEFER_FOLDERS": "1"}))
         self.assertEqual([early["sources"][k] for k in ids], ["absent"] * 4)
         self.assertEqual([self.probe()["sources"][k] for k in ids], ["ok"] * 4)
+
+    def test_nothing_macos_would_ask_about_is_opened_without_full_disk_access(self):
+        """macOS asks about each other app's folder, your contacts and Photos, and whatever opened one waits for the answer.
+        Files that keep whoever opens them waiting stand in for that: nothing the app runs may open one while Full Disk
+        Access is off, before the Setup Assistant has said why it's needed or after."""
+        lib = self.home / "Library"
+        for f in ("Group Containers/group.com.apple.notes/NoteStore.sqlite", "Group Containers/group.com.apple.calendar/Calendar.sqlitedb",
+                  "Group Containers/group.com.apple.usernoted/db2/db", "Containers/com.apple.Safari/Data/Library/Preferences/com.apple.Safari.plist",
+                  "Group Containers/group.com.apple.usernoted/Library/Preferences/group.com.apple.usernoted.plist",
+                  "Group Containers/group.com.apple.photolibraryd.private/Library/Preferences/group.com.apple.photolibraryd.private.plist",
+                  "Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies", "Containers/com.apple.Maps/Data/Maps/MapsSync_0.0.1",
+                  "Application Support/AddressBook/AddressBook-v22.abcddb", "../Pictures/Photos Library.photoslibrary/database/Photos.sqlite"):
+            (lib / f).parent.mkdir(parents=True, exist_ok=True)
+            os.mkfifo(lib / f)
+        (self.home / "Documents").mkdir()
+        (lib / "Messages").mkdir()
+        (lib / "Messages/chat.db").write_bytes(b"x")
+        (lib / "Messages").chmod(0)  # Full Disk Access is off
+        ids = ("apple_notes", "calendar_events", "contacts", "photos", "apple_maps", "documents", "git_commits", "imessage")
+        for early, state in (({"UMP_DEFER_FOLDERS": "1"}, "absent"), ({}, "blocked")):
+            now = jsonout(bridge(["probe"], self.home, self.corpus, extra_env=early))
+            self.assertEqual((now["fda"], [now["sources"][k] for k in ids]), (False, [state] * len(ids)))
+            self.assertEqual(jsonout(bridge(["fda"], self.home, self.corpus, extra_env=early)), {"fda": False})
+            for cmd in (["stats"], ["identity-candidates"], ["discover-services"], ["notification-prefs", "org.homecoming.desktop"],
+                        ["run", "apple_notes", "calendar_events", "contacts", "photos", "--no-index"]):
+                self.assertEqual(bridge(cmd, self.home, self.corpus, extra_env=early).returncode, 0, cmd)
+        (lib / "Messages").chmod(0o700)
+
+    def test_zotero_wherever_its_settings_keep_it(self):
+        library = self.home / "Papers/zotero-library/zotero.sqlite"
+        library.parent.mkdir(parents=True)
+        library.write_bytes(b"x")
+        self.assertEqual(self.probe()["sources"]["zotero"], "absent", "nothing says it's Zotero's")
+        prefs = self.home / "Library/Application Support/Zotero/Profiles/ab12.default/prefs.js"
+        prefs.parent.mkdir(parents=True)
+        prefs.write_text(f'user_pref("extensions.zotero.dataDir", "{library.parent}");\n')
+        self.assertEqual(self.probe()["sources"]["zotero"], "ok")
+        prefs.unlink()
+        (self.home / "Zotero").mkdir()
+        (self.home / "Zotero/zotero.sqlite").write_bytes(b"x")
+        self.assertEqual(self.probe()["sources"]["zotero"], "ok", "the usual place")
 
     def test_terminal_history_settings_and_fix(self):
         env = {"SHELL": "/bin/zsh"}
@@ -168,7 +237,7 @@ class ProbeTests(Sandbox):
         self.assertTrue(b["finished"])
         self.assertFalse(b["in_progress"])
         self.assertEqual(b["device"], "Test iPhone")
-        self.assertEqual(b["date"], "2026-09-01T10:00:00+00:00")
+        self.assertEqual(b["date"], "2026-09-01T10:00:00Z")
 
     def test_backup_in_progress_and_unencrypted(self):
         make_fixtures.backup(self.home, encrypted=False, finished=False)
@@ -209,7 +278,7 @@ class IdentifyTests(Sandbox):
         "facebook": "facebook", "discord": "discord", "linkedin": "linkedin", "linkedin_nested": "linkedin",
         "notion": "notion", "x": "x", "chatgpt": "chatgpt", "claude_ai": "claude_ai", "spotify": "spotify",
         "reddit": "reddit", "whatsapp_chats": "whatsapp_chats", "slack": "slack", "iphone_vcard": "iphone_vcard",
-        "mailbox": "mailbox", "zoom": "zoom", "maps_timeline": "maps_timeline", "unknown": None,
+        "mailbox": "mailbox", "zoom": "zoom", "maps_timeline": "maps_timeline", "unknown": None, "apple_health": "apple_health",
         "google_takeout_folder": "google_takeout",
     }
 
@@ -247,6 +316,26 @@ class IdentifyTests(Sandbox):
         self.assertEqual(takeout["kind"], "google_takeout", takeout)
         self.assertEqual(chatgpt["kind"], "chatgpt", chatgpt)
         self.assertEqual((packed["kind"], packed["valid"], packed["export_id"]), ("google_takeout", True, "20250301"), packed)
+
+    def test_apple_healths_export_in_any_language_and_out_of_its_zip(self):
+        """Its xml has another name in other languages: told by what's in it. Unzipped, its folder is the zip's top."""
+        import zipfile
+        made = make_fixtures.exports(self.tmp / "exports")
+        out = self.tmp / "Downloads"
+        with zipfile.ZipFile(made["apple_health"]) as z:
+            z.extractall(out)
+            xml = z.read("apple_health_export/export.xml")
+        folder = out / "apple_health_export"
+        other = out / "Datos"
+        other.mkdir()
+        (other / "exportar.xml").write_bytes(xml)
+        (out / "导出.xml").write_bytes(xml[:3000])
+        with zipfile.ZipFile(out / "Exportieren.zip", "w") as z:
+            z.writestr("apple_health_export/Exportieren.xml", xml)
+        (out / "feed.xml").write_text("<?xml version='1.0'?><rss><channel><title>HealthData</title></channel></rss>")
+        res = jsonout(bridge(["identify", *map(str, (folder, folder / "export.xml", other, out / "导出.xml", out / "Exportieren.zip", out / "feed.xml", folder / "export_cda.xml"))],
+                             self.home, self.corpus))
+        self.assertEqual([r["kind"] for r in res], ["apple_health"] * 5 + [None, None])
 
     def test_already_imported_under_another_name(self):
         made = make_fixtures.exports(self.tmp / "exports")
@@ -303,6 +392,36 @@ class IdentifyTests(Sandbox):
                 if top in builtin or top.startswith("takeout"):
                     self.assertIsNotNone(r["kind"], r["reason"])
                 self.assertTrue(r["valid"], r["reason"])
+
+
+class RenamedAndNumberedTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        (self.tmp / "corpus").mkdir()
+
+    def kinds(self, *paths):
+        return [r["kind"] for r in jsonout(bridge(["identify", *map(str, paths)], self.tmp, self.tmp / "corpus"))]
+
+    def zipped(self, name, files):
+        with zipfile.ZipFile(self.tmp / name, "w") as z:
+            for n, d in files.items():
+                z.writestr(n, d)
+        return self.tmp / name
+
+    def test_by_what_is_in_them(self):
+        again = self.tmp / "Timeline (1).json"
+        again.write_text("{}")
+        letter = self.tmp / "Letter.eml"
+        letter.write_text("From: a@example.com\n\nhi")
+        i = "0123456789abcdef0123456789abcdef"
+        whole, cut = self.zipped("x.zip", {"a.txt": "a"}), self.tmp / "cut.zip"
+        cut.write_bytes(whole.read_bytes()[:30])
+        self.assertEqual(self.kinds(again, letter, self.zipped("c.zip", {"conversations-000.json": '[{"mapping": {}}]'}),
+                                    self.zipped("s.zip", {"MyData/endsong_0.json": "[]"}), self.zipped("n.zip", {f"A {i}.html": "", f"B {i}.html": ""})),
+                         ["maps_timeline", "mailbox", "chatgpt", "spotify", "notion"])
+        [r] = jsonout(bridge(["identify", str(self.zipped("beside.zip", {"notes.csv": "Date,Note\n", "broken.zip": cut.read_bytes()}))], self.tmp, self.tmp / "corpus"))
+        self.assertTrue(r["valid"], "a broken zip inside doesn't stop what's beside it")
 
 
 class TakeoutKindTests(unittest.TestCase):
@@ -600,6 +719,18 @@ class MappingTests(Sandbox):
         ex = self.run_bridge("describe-export", "wattpad", "--examples")
         self.assertIn('e.g. \\"Secret Title\\"', ex["prompt"])
 
+    def test_names_that_say_what_a_file_is_about_arent_sent(self):
+        d = self.corpus / "imports" / "diaryapp"
+        for name in ("Journal/Bankruptcy.json", "Journal/Divorce.json", "friends/Marin/chat.json", "friends/Priya/chat.json",
+                     "lists/followers.json", "lists/following.json"):
+            (d / name).parent.mkdir(parents=True, exist_ok=True)
+            (d / name).write_text(json.dumps([{"when": "2024-01-01", "body": "words"}]))
+        p = self.run_bridge("describe-export", "diaryapp")["prompt"]
+        for name in ("Bankruptcy", "Divorce", "Marin", "Priya"):
+            self.assertNotIn(name, p)
+        for said in ("Journal/*.json  (2 files", "friends/*/chat.json  (2 files", "lists/followers.json", "lists/following.json"):
+            self.assertIn(said, p)
+
     def test_names_in_paths_and_keys_never_reach_claude(self):
         # One folder per conversation, named after the people in it; pages named after their titles; a table
         # keyed by ids. None of those names or ids may appear in what would be sent.
@@ -612,7 +743,7 @@ class MappingTests(Sandbox):
         (d / "channels.json").write_text(json.dumps({"749054660769218631": "general", "225417092604755969": "random"}))
         p = self.run_bridge("describe-export", "wattpad")["prompt"]
         self.assertIn("inbox/*/message_*.json  (4 files, JSON", p)
-        self.assertIn("pages/*.md  (1 file", p)
+        self.assertIn("*.md  (1 file", p)
         self.assertIn('"map with keys": "2 numbers"', p)
         for leak in ("adalovelace", "babbage", "shelley", "Secret Plans", "749054660769218631", "general"):
             self.assertNotIn(leak, p)
@@ -755,15 +886,34 @@ class RunTests(Sandbox):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         ev = events(r)
         types = [e["type"] for e in ev]
-        self.assertEqual(types[0], "start")
+        self.assertEqual(types[:2], ["plan", "start"])
+        self.assertEqual(ev[0]["seconds"], {"fakeconn": 0.5, "build_index": 1.1})
         self.assertIn({"type": "log", "connector": "fakeconn", "line": "[fakeconn] reading"}, ev)
-        self.assertEqual([e for e in ev if e["type"] == "done"][0]["connector"], "fakeconn")
+        done = [e for e in ev if e["type"] == "done"][0]
+        self.assertEqual((done["connector"], done["records"]), ("fakeconn", 1))
         self.assertEqual(ev[-1], {"type": "finished", "failed": []})
         self.assertTrue((self.corpus / "corpus.db").exists())
         m = json.loads((self.corpus / "manifest.json").read_text())
         self.assertEqual(m["fakeconn"]["count"], 1)
         s = jsonout(bridge(["stats"], self.home, self.corpus))
         self.assertEqual(s["years"], {"fakeconn": {"2024": 1}})
+
+    def test_how_long_goes_by_how_much_there_is(self):
+        mail = self.home / "Library/Mail/V10/MailData"
+        mail.mkdir(parents=True, exist_ok=True)
+        with contextlib.closing(sqlite3.connect(mail / "Envelope Index")) as con:
+            con.execute("create table if not exists messages (ROWID integer primary key)")
+            con.execute("delete from messages")
+            con.executemany("insert into messages values (?)", ((i,) for i in range(20_000)))
+            con.commit()
+        chats = self.home / "Library/Messages/chat.db"
+        chats.parent.mkdir(parents=True, exist_ok=True)
+        os.truncate(chats, 1_000_000_000) if chats.exists() else chats.touch()
+        os.truncate(chats, 1_000_000_000)  # sparse: a size, not a gigabyte
+        r = subprocess.run([sys.executable, "-c", "import json, bridge; print(json.dumps(bridge.how_long(['imessage', 'mail_app', 'calls'])))"],
+                           cwd=DESKTOP / "py", env={**os.environ, "HOME": str(self.home), "CORPUS_DIR": str(self.corpus)}, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout.splitlines()[-1]), {"imessage": 11.5, "mail_app": 46.5, "calls": 0.5, "build_index": 8.0})
 
     def test_failures_keep_going(self):
         r = bridge(["run", "fakefail", "fakeexit", "fakeconn", "--no-index"], self.home, self.corpus, extra_env=self.env)
@@ -948,9 +1098,9 @@ class ResilientImportsTests(Sandbox):
                        "accumulate=False", 'avenue = AV.get(source, f"Mailbox export (.mbox) dropped into corpus/imports/{source}/. {DROP}")'):
             self.assertIn(needle, src)
         # Newer imports.py also lists unclaimed export files at the end, and looks up synced mail accounts and Mail's
-        # sorting first; the bridge calls each when it's there.
-        lines = [l for l in src.strip().splitlines() if "unclaimed_ledger" not in l and "look_up_mail" not in l]
-        self.assertEqual(len(lines), 19, "imports.main() changed: update bridge.resilient_imports to match")
+        # sorting first; the bridge calls each when it's there, and holds the library's lock for the whole run itself.
+        lines = [l for l in src.strip().splitlines() if not any(x in l for x in ("unclaimed_ledger", "look_up_mail", "library_lock"))]
+        self.assertEqual(len(lines), 20, "imports.main() changed: update bridge.resilient_imports to match")
         for name in ("unclaimed_ledger", "look_up_mail"):
             if name in src:
                 self.assertIn(f'getattr(im, "{name}"', BRIDGE.read_text())
@@ -1068,7 +1218,7 @@ class IdentityAndIcloudTests(Sandbox):
         (self.tmp / "corpus.nosync").mkdir()
         r = jsonout(bridge(["exclude-icloud"], self.home, self.corpus))
         self.assertFalse(r["ok"])
-        self.assertIn("already exists", r["error"])
+        self.assertIn("already a folder called corpus.nosync", r["error"])
 
 
 if __name__ == "__main__":
@@ -1128,3 +1278,29 @@ class PhoneNotYoursTests(Sandbox):
         self.assertFalse((norm / "phone_notes.jsonl").exists())
         self.assertTrue((self.corpus / "corpus.db").exists())
         self.assertNotIn("phone_notes", json.loads((self.corpus / "manifest.json").read_text()), "a manifest that can't be read starts over")
+
+    def test_forget_phone_without_room_for_a_new_index(self):
+        """It isn't said to have gone well, and what was the phone's isn't in the index, the stream or iLEAPP's results."""
+        norm = self.corpus / "normalized"
+        norm.mkdir()
+        rec = lambda i, copy: json.dumps({"id": i, "source": "imessage", "kind": "message", "ts": "2026-09-01T10:00:00Z", "text": f"{copy}'s own words",
+                                          "thread": "t", "thread_name": "Bea", "meta": {"copy": copy}}) + "\n"
+        (norm / "imessage.jsonl").write_text(rec("1", "mac") + rec("2", "iphone"))
+        (self.corpus / "manifest.json").write_text('{"imessage": {"count": 2}}')
+        mirror, runs = self.corpus / "raw/iphone", self.home / "Library/Application Support/q1_user_model/ileapp"
+        mirror.mkdir(parents=True)
+        (mirror / "backup.json").write_text('{"backup": "U-SAM", "udid": "U-SAM"}')
+        (runs / "U-SAM/latest").mkdir(parents=True)
+        self.assertEqual(bridge(["index"], self.home, self.corpus).returncode, 0)
+        kept = lambda: b"".join(p.read_bytes() for p in self.corpus.rglob("*") if p.is_file())
+        self.assertIn(b"iphone's own words", kept())
+        r = bridge(["index", "--forget-phone"], self.home, self.corpus, extra_env={"UMP_INDEX_MARGIN_MB": str(1 << 40)})
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(events(r)[-1], {"type": "finished", "failed": ["build_index"]})
+        self.assertNotIn(b"iphone's own words", kept())
+        self.assertFalse((runs / "U-SAM").exists())
+        self.assertIsNone(jsonout(bridge(["stats"], self.home, self.corpus))["db_mtime"], "nothing to search until there's room")
+        self.assertEqual(bridge(["index"], self.home, self.corpus).returncode, 0)
+        con = sqlite3.connect(self.corpus / "corpus.db")
+        self.assertEqual(con.execute("select rowid, text from records").fetchall(), [(1, "mac's own words")])
+        con.close()

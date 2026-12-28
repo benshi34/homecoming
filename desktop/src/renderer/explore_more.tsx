@@ -86,7 +86,7 @@ function namesOf({ i, also }: FirstCard): string[] {
   return i.kind === 'place' || i.kind === 'project' ? [what, ...also] : [what];
 }
 const leadOf = (c: FirstCard) => (c.also.length && c.i.kind === 'place' ? 'First photos in' : c.also.length && c.i.kind === 'project' ? 'First commits to' : FIRST_LEAD[c.i.kind](c.i));
-const OPEN: Record<FirstKind, string> = { person: 'Open the Conversation', place: 'Open the Photo', country: 'Open the Photo', project: 'Open the Commit', app: 'Open the Record', milestone: 'Open the Record' };
+const OPEN: Record<FirstKind, string> = { person: 'Open the Conversation', place: 'Open the Photo', country: 'Open the Photo', project: 'Open the Commit', app: 'Open', milestone: 'Open' };
 // The source an app's first came from, by the name explore.py gives it, for its icon.
 const APP_SOURCE: Record<string, string> = {
   Messages: 'imessage', Instagram: 'instagram', Discord: 'discord', WhatsApp: 'whatsapp', Calls: 'calls', Gmail: 'gmail', Mail: 'apple_mail', X: 'x', Reddit: 'reddit',
@@ -132,7 +132,7 @@ function Award({ c, n, flipped, onFlip, ctx }: { c: FirstCard; n: number; flippe
     : i.kind === 'country' ? (c.also.length ? `Also ${andList(c.also.slice(0, 3))}${c.also.length > 3 ? ` and ${count(c.also.length - 3)} more` : ''}` : i.detail)
     : i.kind === 'place' ? (homeOrWork(i) ? null : i.detail)
     : i.kind === 'project' ? (c.also.length ? null : i.detail)
-    : i.kind === 'app' ? 'The earliest thing from it in your data' : null;
+    : i.kind === 'app' ? 'The first thing from it' : null;
   const tilt = (e: ReactMouseEvent<HTMLButtonElement>) => {
     const el = front.current?.querySelector<HTMLElement>('.fx-medal');
     if (!el || reducedMotion()) return;
@@ -149,7 +149,7 @@ function Award({ c, n, flipped, onFlip, ctx }: { c: FirstCard; n: number; flippe
     el?.style.removeProperty('--mx');
   };
   const open = () => (i.kind === 'person' ? ctx.onConversation(i.rowid) : ctx.onRecord(i.rowid));
-  const openSays = i.kind === 'milestone' ? `Open the ${/photo/.test(i.what) ? 'Photo' : /note/.test(i.what) ? 'Note' : /commit/.test(i.what) ? 'Commit' : 'Record'}` : OPEN[i.kind];
+  const openSays = i.kind !== 'milestone' ? OPEN[i.kind] : /photo/.test(i.what) ? 'Open the Photo' : /note/.test(i.what) ? 'Open the Note' : /commit/.test(i.what) ? 'Open the Commit' : OPEN.milestone;
   return (
     <div className={`fx-award ${flipped ? 'flipped' : ''}`} data-testid="first" data-kind={i.kind} id={`fx-${firstKey(i)}`}
       style={{ ...tone(i.kind === 'person' ? toneOf(i.what) : FIRST_TONE[i.kind]), animationDelay: `${Math.min(n, 16) * 32}ms` } as CSSProperties}>
@@ -160,7 +160,7 @@ function Award({ c, n, flipped, onFlip, ctx }: { c: FirstCard; n: number; flippe
           <span className="fx-name">{title}</span>
           <span className="fx-day">{shortDay(i.ts)}</span>
         </button>
-        <div className="fx-face fx-back" onClick={(e) => e.target === e.currentTarget && onFlip(false)} aria-hidden={!flipped} data-testid="first-back">
+        <div className="fx-face fx-back" onClick={(e) => !(e.target as HTMLElement).closest('button') && onFlip(false)} aria-hidden={!flipped} data-testid="first-back">
           <span className="fx-lead">{leadOf(c)}</span>
           <b className={`fx-what ${names.length > 2 ? 'many' : ''}`} title={names.join(', ')}>{names.length > 2 ? names.join(', ') : andList(names)}</b>
           <span className="fx-when">{longDay(i.ts)}</span>
@@ -199,7 +199,9 @@ export function FirstShelves({ cards, ctx, flipped, setFlipped }: { cards: First
         const kinds = new Map<FirstKind, number>();
         for (const c of cs) {
           const k = c.i.kind === 'milestone' ? 'app' : c.i.kind;
-          kinds.set(k, (kinds.get(k) ?? 0) + 1 + (c.i.kind === 'place' || c.i.kind === 'project' ? c.also.length : 0));
+          kinds.set(k, (kinds.get(k) ?? 0) + 1);
+          // What shares its card counts too: projects with a project, places with a place or their new country.
+          if (c.also.length) kinds.set(k === 'project' ? k : 'place', (kinds.get(k === 'project' ? k : 'place') ?? 0) + c.also.length);
         }
         const total = [...kinds.values()].reduce((a, b) => a + b, 0);
         return (
@@ -453,7 +455,13 @@ export function DayRiver({ date, events, today, onPick }: { date: string; events
   return (
     <div className="sx-river" ref={ref} data-testid="stream-river" tabIndex={0} aria-label={`${count(events.length)} ${events.length === 1 ? 'event' : 'events'} across the day. Left and right arrows step through them; Return opens one.`}
       onMouseMove={(ev) => setAt(minuteAt(ev.clientX))} onMouseLeave={() => setAt(null)}
-      onClick={(ev) => { const m = minuteAt(ev.clientX); const t = under(m)[0] ?? nearest(m); if (t) onPick(t.e); }}
+      onClick={(ev) => {
+        const m = minuteAt(ev.clientX), hits = under(m);
+        // Of several at that time, the one in the lane clicked.
+        const inLane = lanes[Math.floor((ev.clientY - (ref.current!.querySelector('svg') ?? ref.current!).getBoundingClientRect().top + gap / 2) / (lane + gap))]?.es;
+        const t = hits.find((h) => inLane?.includes(h.e)) ?? hits[0] ?? nearest(m);
+        if (t) onPick(t.e);
+      }}
       onKeyDown={(ev) => {
         if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
           ev.preventDefault();
@@ -551,7 +559,8 @@ type ServiceRow = { service: string; advertisers: number; how: Partial<Record<st
 
 // A card for each service, as a file it keeps on you: what's in it, each part as large as how much there is, since
 // when, and when it was busiest. A part takes you to where the page shows it.
-export function Dossiers({ services }: { services: ServiceRow[] }) {
+// onOnly: a list that mixes services is cut to this one's, so the ones you pressed for are there to see.
+export function Dossiers({ services, onOnly }: { services: ServiceRow[]; onOnly?: (part: 'advertisers' | 'told', service: string) => void }) {
   const max = Math.max(1, ...services.flatMap((s) => [s.advertisers, s.decided, s.told, s.ads]));
   const dated = services.flatMap((s) => Object.keys(s.months ?? {})).sort();
   const range = dated.length ? monthsBetween(dated[0], dated[dated.length - 1]) : [];
@@ -560,6 +569,7 @@ export function Dossiers({ services }: { services: ServiceRow[] }) {
       ? [...document.querySelectorAll<HTMLElement>('[data-testid=tk-card]')].find((c) => (c.dataset.services ?? '').split(',').includes(service))
       : document.querySelector<HTMLElement>(`[data-testid=${h.go}]`);
     if (!el) return;
+    if (h.id === 'advertisers' || h.id === 'told') onOnly?.(h.id, service);
     el.scrollIntoView({ block: 'start', behavior: reducedMotion() ? 'auto' : 'smooth' });
     el.classList.remove('tx-flash');
     requestAnimationFrame(() => el.classList.add('tx-flash'));
@@ -575,7 +585,7 @@ export function Dossiers({ services }: { services: ServiceRow[] }) {
             <header>
               <SourceIcon id={serviceIcon(s.service)} name={s.service} size={24} />
               <b className="truncate">{s.service}</b>
-              {s.since && <span className="tx-since" title={`Its earliest record with a date: ${longDay(s.since)}`}>Since {monthName(s.since.slice(0, 7))}</span>}
+              {s.since && <span className="tx-since">Since {monthName(s.since.slice(0, 7))}</span>}
             </header>
             <div className="tx-holds">
               {parts.map((h, j) => {
@@ -594,7 +604,7 @@ export function Dossiers({ services }: { services: ServiceRow[] }) {
                 <span style={{ flexGrow: list, background: 'var(--tk-list)' }} /><span style={{ flexGrow: seen, background: 'var(--tk-activity)' }} />
               </div>
             )}
-            {range.length > 1 && s.months && Object.keys(s.months).length > 0 && <MonthBars months={s.months} range={range} unit={['dated record', 'dated records']} tone="graphite" />}
+            {range.length > 1 && s.months && Object.keys(s.months).length > 0 && <MonthBars months={s.months} range={range} unit={['item', 'items']} tone="graphite" />}
           </section>
         );
       })}

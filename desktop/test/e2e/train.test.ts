@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { DESKTOP, launch, readJson, type Running, type Sandbox, sandbox, sandboxEnv, snap, undraggable, until } from './harness.ts';
+import { act, DESKTOP, launch, readJson, type Running, type Sandbox, sandbox, sandboxEnv, shot, snap, undraggable, until } from './harness.ts';
 import { sidesOf } from '../../src/shared/training.ts';
 
 const KEY = 'tml-test-key';
@@ -63,7 +63,7 @@ before(async () => {
   codex();
   env = sandboxEnv(sb, {
     UMP_NO_AUTORUN: '1', UMP_BACKGROUND: '1', UMP_CLAUDE_CMD: path.join(DESKTOP, 'test/fakes/fake_claude.py'), UMP_CODEX_CMD: path.join(DESKTOP, 'test/fakes/fake_codex.py'),
-    FAKE_CODEX_PLAN: path.join(sb.root, 'codex-plan.json'), FAKE_CALLS: path.join(sb.root, 'calls.jsonl'), UMP_CODEX_GAP_MS: '10',
+    FAKE_CODEX_PLAN: path.join(sb.root, 'codex-plan.json'), FAKE_CALLS: path.join(sb.root, 'calls.jsonl'), UMP_CODEX_GAP_MS: '10', UMP_CODEX_MINUTE: '6000',
     UMP_TRAIN_SCRIPT: path.join(DESKTOP, 'test/fixtures/fake_train.py'), FAKE_TRAIN_PLAN: path.join(sb.root, 'train-plan.json'), FAKE_TRAIN_LOG: path.join(sb.root, 'train.log'), UMP_TRAIN_WAIT_MS: '2500',
   });
   await start();
@@ -98,6 +98,13 @@ test('the card: an AI or your own, one or the other; on Codex nothing is about t
   await A('tinker-key-add').click();
   await T('tinker-key-sheet').locator('.link').click();
   await gone('its console opened', () => opened().includes('https://tinker-console.thinkingmachines.ai/'));
+  // Query a Past You says why it's still Codex.
+  await p.keyboard.press('Escape');
+  await T('nav-yourself').click();
+  await shows('yourself-provider', /Codex, until yours is trained/);
+  await T('yourself-provider').click();
+  await A('tinker-key-add').click();
+  await T('tinker-key-sheet').waitFor();
 });
 
 test('a wrong key is said in the sheet and isn\'t kept; one that works is, and nothing shows it', async () => {
@@ -129,9 +136,9 @@ test('the settings: years, people, size and speed, and an estimate that follows 
   assert.deepEqual(years.slice(0, 3), ['From the start', 'Last 3 years', 'From 2018']);
   await shows('train-people', /22 people have enough messages\. Leave anyone out\./);
   const estimate = () => T('train-estimate').innerText();
-  assert.equal(await estimate(), 'About 4–9 hours · about $4–5 at Tinker · about 7,000 Codex messages');
+  assert.equal(await estimate(), 'About 5–11 hours · about $5–7 at Tinker');
   await T('train-size').selectOption('full');
-  assert.match(await estimate(), /^A day or more · about \$8–9 at Tinker · about 12,000/);
+  assert.equal(await estimate(), 'A day or more · about $9–12 at Tinker');
   await T('train-speed').selectOption('free');
   assert.match(await estimate(), /free at Tinker/);
   await shows('train-page', /Tinker still asks for a balance above zero/);
@@ -195,8 +202,8 @@ test('nothing starts until the box is ticked and Codex\'s data settings are chec
   await T('train-steps').waitFor();
   const s = await until(p, 'writing', (x) => (x.training.run?.steps[2].done ?? 0) >= 3);
   assert.deepEqual([s.training.run!.settings.from, s.training.run!.settings.leaveOut], [2019, ['person-4']]);
-  await shows('train-step-gather', /Gather your messages\s+Done\s+On this Mac/);
-  await shows('train-step-write', /Write examples\s+\d+ of 30\s+Codex\s+Answers each moment as you/);
+  await shows('train-step-gather', /^(?:\d\s+)?Gather your messages\s+Done$/);
+  await shows('train-step-write', /^(?:\d\s+)?Write examples\s+\d+ of 30(?:\s+(?:About|Almost) .* this step)?$/); // the title and how far, nothing of how
   assert.equal(await T('train-step-write').getAttribute('aria-current'), 'step');
   await shows('train-page', /You can close the window: it keeps going in the menu bar/);
   const job = readJson(yours('run/job.json'));
@@ -241,12 +248,21 @@ test('picking another AI while yours is being trained: it asks, then pauses it, 
   assert.equal((await snap(p)).training.run!.status, 'running');
   const pid = said().at(-1)!.pid;
   await pick.selectOption('claude-code');
+  // Every choice the menu shows as it changes: never the AI it ran on before your own.
+  await pick.evaluate((el: HTMLSelectElement) => {
+    const w = window as unknown as { shown: string[] };
+    w.shown = [];
+    const look = () => { if (w.shown.at(-1) !== el.value) w.shown.push(el.value); if (el.isConnected && w.shown.length < 50) setTimeout(look, 4); };
+    look();
+  });
   await A('confirm').click();
   const s = await until(p, 'on Claude Code', (x) => !x.training.own && x.ask.settings.yours === 'claude-code');
   assert.deepEqual([s.training.run!.status, s.training.run!.pause!.why], ['paused', 'you']);
   await gone('its process', () => !alive(pid));
   await T('train-row').waitFor({ state: 'detached' });
   assert.equal(await pick.inputValue(), 'claude-code');
+  await p.waitForFunction(() => (window as unknown as { shown: string[] }).shown.at(-1) === 'claude-code'); // its last look can come a moment after ours
+  assert.deepEqual(await p.evaluate(() => (window as unknown as { shown: string[] }).shown), ['own', 'claude-code']);
   await pick.selectOption('own');
   await shows('ai-your-model-status', /Query a Past You uses Claude Code until yours is trained/);
   await shows('train-row-status', /^Paused · Step 3 of 6/);
@@ -306,14 +322,14 @@ test('Codex signed out, and AI turned off: each says so, with what carries it on
   await until(p, 'carried on', (x) => x.training.run?.status === 'running');
 });
 
-test('training: the curve, and what it cost so far; then the result, with Codex beside it', async () => {
+test('training: how long, and what it cost so far; then the result, with Codex beside it', async () => {
   const p = run.page;
-  await until(p, 'training', (x) => (x.training.run?.curve.length ?? 0) >= 4);
-  await T('train-curve').waitFor();
-  await shows('train-curve', /How far off its guesses are/);
-  await shows('train-so-far', /Codex messages · \$\d\.\d\d at Tinker/);
+  await until(p, 'training', (x) => (x.training.run?.steps[4].done ?? 0) >= 4);
+  await shows('train-so-far', /so far · \$\d\.\d\d at Tinker$/);
+  assert.equal(await T('train-steps').locator('figure, polyline').count(), 0, 'no chart');
   await T('train-scores').waitFor({ timeout: 40_000 });
-  await shows('train-verdict', 'They’re about even: 16 of 40 replies for yours, 11 for Codex. A gap that small can be luck.');
+  await shows('train-verdict', 'Too close to call.');
+  assert.doesNotMatch(await T('train-page').innerText(), /luck|graded|grader|moments|training steps|Inkling|examples/i, 'nothing of how it was made or checked');
   const score = (of: string) => Promise.all([T(`score-${of}-yours`).innerText(), T(`score-${of}-codex`).innerText()]);
   assert.deepEqual([await score('both'), await score('call'), await score('voice')], [['40%', '28%'], ['63%', '65%'], ['58%', '35%']]);
   const t = (await snap(p)).training;
@@ -330,23 +346,27 @@ test('training: the curve, and what it cost so far; then the result, with Codex 
   const words = { yours: 'lake for sure', codex: 'I would love to go' };
   await shows('compare-a', new RegExp(`^A\\s+${words[a]}`));
   await shows('compare-b', new RegExp(`^B\\s+${words[b]}`));
-  assert.doesNotMatch(await T('train-compare').innerText(), /Yours|Codex|grader/);
+  assert.doesNotMatch(await T('train-compare').innerText(), /Yours|Codex/);
   await T(a === 'codex' ? 'compare-a' : 'compare-b').click();
   await shows(a === 'codex' ? 'compare-a' : 'compare-b', /^Codex\s*Your pick\s+I would love/);
   await shows(a === 'codex' ? 'compare-b' : 'compare-a', /^Yours\s+lake for sure/);
-  await shows('compare-say', 'The grader picked the other one. Your picks so far: 0 for yours, 1 for Codex.');
+  await shows('compare-say', 'Your picks so far: 0 for yours, 1 for Codex.');
   await T('compare-next').click();
   await shows('compare-a', /^A\s/);
   await T(sidesOf('m1')[0] === 'codex' ? 'compare-a' : 'compare-b').click();
-  await shows('compare-say', 'The grader agreed. Your picks so far: 0 for yours, 2 for Codex.');
+  await shows('compare-say', 'Your picks so far: 0 for yours, 2 for Codex.');
   await T('compare-previous').click();
-  await shows('compare-say', 'The grader picked the other one. Your picks so far: 0 for yours, 2 for Codex.'); // picked already: still said
+  await shows('compare-a', /^(?:Yours|Codex)/); // picked already: still said
   await T('compare-previous').click();
   await shows('compare-at', '6 of 6');
 });
 
 test('Use mine, and back: here, on the card, and past a relaunch', async () => {
   const p = run.page;
+  await T('nav-yourself').click();
+  await shows('yourself-provider', /Claude Code, until you pick yours/);
+  await T('yourself-provider').click();
+  await T('train-row').click();
   await T('use-mine').click();
   const s = await until(p, 'yours', (x) => !!x.training.using);
   assert.deepEqual([s.mine?.id, s.mine?.key], [s.training.using, true], 'Query a Past You answers on it');
@@ -431,6 +451,59 @@ test('something that keeps going wrong: said, with Try again', async () => {
   plan({ slowAt: { write: 0.5 } });
   await A('train-resume').click();
   await until(p, 'going', (x) => x.training.run?.status === 'running' && x.training.run.steps[1].status === 'done');
+  await A('train-stop').click();
+  await A('confirm').click();
+  await until(p, 'stopped', (x) => x.training.run === null);
+});
+
+test('a phone taken out of the library takes an unfinished training that learned from it along', async () => {
+  const p = run.page;
+  plan({ slowAt: { write: 0.25 }, items: { write: 30 } });
+  await A('train-again').click();
+  await T('train-agree').click();
+  await A('train-start').click();
+  await until(p, 'writing', (x) => (x.training.run?.steps[2].done ?? 0) >= 2);
+  const models = (await snap(p)).training.models.length;
+  assert.equal((await act(p, 'iphone_backup', 'forget-phone', { confirmed: true })).ok, true);
+  await until(p, 'dropped', (x) => x.training.run === null);
+  assert.equal(fs.existsSync(yours('run')), false, 'its copy of the library is gone');
+  assert.equal((await snap(p)).training.models.length, models, 'one already trained stays');
+  await until(p, 'done', (x) => !x.jobs.length, 60_000);
+});
+
+test('a deleted training that\'s still at Tinker: said, until it\'s deleted there too', async () => {
+  const p = run.page;
+  plan({ slow: 0, slowAt: { train: 0.05 } });
+  await A('train-again').click();
+  await T('train-agree').click();
+  await A('train-start').click();
+  await until(p, 'a saved state', (x) => (x.training.run?.steps[4].done ?? 0) >= 10);
+  plan({ delete_fails: true });
+  await A('train-stop').click();
+  await A('confirm').click();
+  await shows('train-undeleted', /What a deleted training saved is still at Tinker\. Homecoming keeps trying to delete it\./);
+  plan({});
+  await until(p, 'deleted', (x) => !x.training.undeleted);
+  await T('train-undeleted').waitFor({ state: 'detached' });
+});
+
+test('waiting its turn on the free model: the paid one instead, with everything made so far', async () => {
+  const p = run.page;
+  plan({ slowAt: { train: 30 } });
+  await A('train-again').click();
+  await T('train-speed').selectOption('free');
+  await T('train-agree').click();
+  await A('train-start').click();
+  await until(p, 'waiting its turn', (x) => x.training.run?.steps[3].status === 'done');
+  await A('train-pay').click();
+  await shows('train-pay-confirm', /It comes to about \$\d+–\d+ at Tinker, from your balance there\. Everything it made so far is kept\./);
+  await shot(p, 'train-pay');
+  plan({ slowAt: { train: 0.3 } });
+  await A('confirm').click();
+  await until(p, 'training', (x) => (x.training.run?.steps[4].done ?? 0) >= 2);
+  const now = (await snap(p)).training.run!;
+  assert.deepEqual([now.settings.speed, now.steps[3].status, now.cost > 0], ['paid', 'done', true]);
+  await T('train-free').waitFor({ state: 'detached' });
   await A('train-stop').click();
   await A('confirm').click();
   await until(p, 'stopped', (x) => x.training.run === null);

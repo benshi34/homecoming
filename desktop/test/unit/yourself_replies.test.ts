@@ -8,6 +8,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import type { AskFix } from '../../src/shared/ask.ts';
 import { selfPerson, type YConversation, type YMine, type YPerson, type YPush } from '../../src/shared/yourself.ts';
+import { errorsGoTo } from '../../src/main/errors.ts';
 import { NO_TINKER_KEY, Yourself } from '../../src/main/yourself.ts';
 import { resolvePaths } from '../../src/main/paths.ts';
 
@@ -119,7 +120,7 @@ test('asked again, a you is given what it looked up before (not what failed); so
 });
 
 test('what goes wrong at Tinker: said as it is, with where to put it right', async () => {
-  const said: [string, AskFix | undefined][] = [['key', 'key'], ['gone', 'model'], ['balance', undefined]];
+  const said: [string, AskFix | undefined][] = [['key', 'key'], ['refused', 'key'], ['gone', 'model'], ['balance', undefined]];
   for (const [why, fix] of said) {
     const { y, ended } = set([{ type: 'stage', stage: 'writing' }, { type: 'error', text: `Something about the ${why}.`, why, detail: 'Error code: 4xx' }]);
     y.send(GRACE, 'now', { text: 'hi' });
@@ -131,6 +132,21 @@ test('what goes wrong at Tinker: said as it is, with where to put it right', asy
   const turn = (await ended).turns[0];
   assert.deepEqual([turn.error, turn.fix], [NO_TINKER_KEY, 'key']);
   assert.equal(fs.existsSync(path.join(root, 'given.jsonl')), false, 'nothing was started');
+});
+
+test('what Python said when a reply broke is in the log, not in the window', async () => {
+  errorsGoTo(root);
+  const log = () => fs.readFileSync(path.join(root, 'errors.log'), 'utf8');
+  const plain = 'The reply couldn\'t be made. Try Again.';
+  const one = set([{ type: 'error', text: plain, raw: 'Traceback (most recent call last):\nKeyError: \'made up\'' }]);
+  one.y.send(GRACE, 'now', { text: 'hi' });
+  const said = (await one.ended).turns[0];
+  assert.deepEqual([said.error, said.errorDetail], [plain, undefined]);
+  assert.match(log(), /Query a Past You \(reply\): Traceback[\s\S]*KeyError: 'made up'/);
+  const two = set([-1]); // no such sleep: it crashes
+  two.y.send(GRACE, 'now', { text: 'hi' });
+  assert.equal((await two.ended).turns[0].error, plain);
+  assert.match(log(), /ValueError: sleep length/);
 });
 
 test('another model picked meanwhile, or Stop: the program is stopped there', async () => {

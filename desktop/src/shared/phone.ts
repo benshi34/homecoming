@@ -81,8 +81,8 @@ export const PHONE_SOURCES: Record<string, [string, PhoneGroup]> = {
   phone_chatgpt: ['ChatGPT app settings', O],
 
   phone_filesapp: ['Files in iCloud Drive: names, folders and dates', D],
-  phone_mmkvcarved: ['App settings and records recovered from app storage', D],
-  phone_walstrings: ['Text recovered from app databases', D],
+  phone_mmkvcarved: ['Settings and records your apps saved', D],
+  phone_walstrings: ['Text your apps saved', D],
   phone_cloudkitsharing: ['iCloud items you share, and who with', D],
   phone_applewifiplist: ['Wi-Fi networks joined and seen', D],
   phone_bluetoothpairedreg: ['Bluetooth devices paired with the phone', D],
@@ -93,13 +93,13 @@ export const PHONE_SOURCES: Record<string, [string, PhoneGroup]> = {
   phone_locservicesconfig: ['Location Services and Significant Locations settings', D],
   phone_applelocationd: ['Apps that use your location', D],
   phone_timezoneinfo: ['Time zones the phone has been in', D],
-  phone_c2paprovenance: ['Where images came from (C2PA labels, including AI-made)', D],
-  phone_photosmigration: ['Photos library upgrades', D],
+  phone_c2paprovenance: ['Where images came from, and which are AI-made', D],
+  phone_photosmigration: ['When your photo library was updated', D],
   phone_backupsettings: ['Backup settings', D],
   phone_findmy: ['Find My settings', D],
   phone_messageretention: ['How long Messages keeps messages', D],
   phone_preferencesplist: ['System settings', D],
-  phone_apple_atx_images: ['Images cached by the system', D],
+  phone_apple_atx_images: ['Images the iPhone saved', D],
   phone_lastbuild: ['iOS versions', D],
 };
 

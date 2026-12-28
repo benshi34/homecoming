@@ -268,7 +268,7 @@ class CalendarTests(Base):
         alarm = got["With a reminder"]
         self.assertNotIn("event reminder", alarm["text"], "the alarm's text isn't the event's")
         self.assertEqual(alarm.get("participants"), ["Hopper: Grace"], "the alarm's address isn't a guest")
-        self.assertEqual(got["From Outlook"]["ts"], "2024-05-01T13:00:00Z")
+        self.assertEqual(got["From Outlook"]["ts"], "2024-05-01T16:00:00Z")
 
 
 # ---------------------------------------------------------------- Contacts
@@ -784,6 +784,21 @@ class ActivityPageTests(Base):
         self.assertIn("And the sun's.", turn["text"])
         self.assertNotIn("imported_documents", self.recs, "the pages aren't documents of their own")
 
+    def test_the_time_to_the_millisecond_is_kept_from_the_json(self):
+        search = 'https://www.google.com/search?q=tide+tables'
+        self.files({"My Activity/Search/MyActivity.html": page(cell("Search", f'Searched for&nbsp;<a href="{search}">tide tables</a><br>Jan 13, 2024, 6:57:09 PM PST',
+                                                                   "<b>Products:</b><br>&emsp;Search<br>"))})
+        self.files({"My Activity/Search/MyActivity.json": [act("Search", "Searched for tide tables", "2024-01-14T02:57:09.315Z", search)]}, root="takeout-20261002T000000Z/Takeout/")
+        self.run_import()
+        self.assertEqual([r["ts"] for r in self.of("google_activity")], ["2024-01-14T02:57:09.315000Z"])
+
+    def test_pages_dated_in_arabic_russian_and_polish(self):
+        for n, when in enumerate(("\u0661\u0663\u200f/\u0660\u0661\u200f/\u0662\u0660\u0662\u0664\u060c \u0666:\u0665\u0667:\u0660\u0669 \u0645 GMT+03:00", "13 янв. 2024 г., 18:57:09 MSK", "13 sty 2024, 16:57:09 CET")):
+            self.files({f"Account {n}/Search/Page.html": page(cell("Search", f'x&nbsp;<a href="https://www.google.com/search?q=tide+{n}">tide {n}</a><br>{when}',
+                                                                  "<b>Products:</b><br>&emsp;Search<br>"))})
+        self.run_import()
+        self.assertEqual(sorted((r["title"], r["ts"]) for r in self.of("google_activity")), [(f"tide {n}", "2024-01-13T15:57:09Z") for n in range(3)])
+
     def test_pages_in_other_languages(self):
         self.files({
             "Meine Aktivitäten/Google Suche/MeineAktivitäten.html": page(
@@ -870,6 +885,23 @@ class OtherLanguageTests(Base):
         self.assertEqual(photo["thread"], "Urlaub", "its album, not the year's folder")
         self.assertTrue(photo["meta"].get("files"))
         self.assertNotIn("imported_documents", self.recs, "Takeout's index page isn't a document")
+
+    def test_photos_in_polish_and_japanese(self):
+        for folder, name in (("Google Zdjęcia/Zdjęcia z 2024", "Rain.png"), ("Google フォト/2024 年の写真", "Pier.png")):
+            self.files({f"{folder}/{name}": b"one", f"{folder}/{name}.supplemental-metadata.json": {
+                "title": name, "photoTakenTime": {"timestamp": "1704067200"}, "people": [{"name": "Riley Park"}], "url": f"https://photos.google.com/photo/{name}"}})
+        self.run_import()
+        self.assertEqual(sorted((r["title"], r["ts"], bool(r["meta"].get("files"))) for r in self.of("google_photos")),
+                         [("Pier.png", "2024-01-01T00:00:00Z", True), ("Rain.png", "2024-01-01T00:00:00Z", True)])
+        self.assertNotIn("takeout_files", self.recs)
+
+    def test_a_damaged_history_is_named_though_others_of_its_name_are_read(self):
+        self.files({"My Activity/Search/MyActivity.json": '[{"header": "Sea', "My Activity/Maps/MyActivity.json": [act("Maps", "Viewed a pier", "2024-01-14T02:57:09Z")],
+                    "Keep/Garden.json": '{"title": "Gar', "Keep/Garden.html": '<div class="note"><div class="title">Garden</div><div class="content">Seeds</div></div>'})
+        self.run_import()
+        self.assertEqual([r["title"] for r in self.of("google_keep")], ["Garden"])
+        unread = json.loads((self.corpus / "manifest.json").read_text())["_imports_unclaimed"]
+        self.assertEqual([x for g in unread for x in g.get("damaged", [])], ["Search/MyActivity.json"], "the note's page is read")
 
     def test_saved_lists_in_german(self):
         self.files({"Gespeichert/Favoriten.csv": "Titel,Notiz,URL,Tags,Kommentar\nBäckerei,lecker,https://www.google.com/maps/place/B%C3%A4ckerei,,\n"})

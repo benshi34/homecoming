@@ -8,10 +8,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { DESKTOP, launch, type Running, type Sandbox, sandbox, sandboxEnv, shot } from './harness.ts';
+import { PY } from '../python.ts';
 
 let sb: Sandbox;
 let run: Running;
-const PY = process.env.UMP_PYTHON || '/usr/local/bin/python3';
 
 before(async () => {
   sb = sandbox();
@@ -79,7 +79,7 @@ test('the tiles say what each artifact holds', async () => {
   assert.match(await card('people').innerText(), /Grace Hopper/);
   assert.match(await card('places').innerText(), /2\s+countries[\s\S]*1\s+trip\b/);
   assert.match(await card('made').innerText(), /3\s+days in a row, your longest/);
-  assert.match(await card('stream').innerText(), /March 2026, as it happened[\s\S]*3\s+events from/, 'the latest month');
+  assert.match(await card('stream').innerText(), /March 2026, as it happened[\s\S]*3\s+events$/m, 'the latest month');
   assert.match(await card('firsts').innerText(), /\d+\s+firsts/);
   assert.doesNotMatch(await run.page.locator('[data-testid=explore-home]').innerText(), /corpus/i, 'plain words');
 });
@@ -240,6 +240,15 @@ test('your people as a picture to share: a story, a circle or ribbons, years on 
   assert.match(await picture.textContent() ?? '', /My circle[\s\S]*I talked to most/);
   const sizes = await picture.locator('.pp-bubble').evaluateAll((bs) => bs.map((b) => b.getBoundingClientRect().width));
   assert.ok(sizes.length >= 2 && sizes.every((w) => w <= sizes[0]), 'the closest biggest');
+  // Someone with no picture: their initials stay clear of their name.
+  const clear = await picture.locator('.pp-bubble').evaluateAll((bs) => bs.flatMap((b) => {
+    const face = b.querySelector('.avatar:not(.pictured)'), tag = b.querySelector('.pp-tag');
+    if (!face || !tag) return [];
+    const r = document.createRange();
+    r.selectNodeContents(face);
+    return [tag.getBoundingClientRect().top - r.getBoundingClientRect().bottom];
+  }));
+  assert.ok(clear.length >= 1 && clear.every((gap) => gap >= 0), `initials clear of the names: ${clear}`);
   // The years: every year on the timeline to start; the arrow keys move a knob, and a knob dragged to the other's year
   // takes it along.
   const years = sheet.locator('[data-testid=share-years]');
@@ -298,6 +307,10 @@ test('your people as a picture to share: a story, a circle or ribbons, years on 
   await p.click('[data-testid=share-style-story]');
   await p.click('button[data-action=share-copy]');
   await sheet.locator('[data-testid=share-said]', { hasText: 'Copied' }).waitFor();
+  // The Mac goes dark, and so does the picture: it isn't the one copied.
+  await p.emulateMedia({ colorScheme: 'dark' });
+  await sheet.locator('[data-testid=share-said]').waitFor({ state: 'detached' });
+  await p.emulateMedia({ colorScheme: 'light' });
   await p.click('button[data-action=share-share]');
   const opened = path.join(sb.userData, 'opened.txt');
   let log = '';
@@ -466,12 +479,12 @@ test('rhythms: a clock of the day, the week as a punch card with its table, ever
   await p.locator('[data-testid=shift-row]').first().waitFor();
   assert.equal(await p.locator('[data-testid=shift-row]').count(), 3, '2024, 2025 and 2026');
   await p.selectOption('[data-testid=rhythm-year]', '2025');
-  assert.match(await page.innerText(), /\d+ in 2025, in UTC/);
+  assert.match(await page.innerText(), /\d+ in 2025\n/, 'by the clock where you were: Tokyo for some of it, so no one zone is said');
   assert.equal(await p.locator('[data-testid=punch-card] circle.punch-dot').count(), 7 * 24);
   await p.locator('[data-testid=shift-row]').nth(0).click();
-  assert.equal(await p.inputValue('[data-testid=rhythm-year]'), '2024');
+  await p.waitForFunction(() => document.querySelector<HTMLSelectElement>('[data-testid=rhythm-year]')?.value === '2024');
   await p.locator('[data-testid=shift-row]').nth(0).click();
-  assert.equal(await p.inputValue('[data-testid=rhythm-year]'), 'all');
+  await p.waitForFunction(() => document.querySelector<HTMLSelectElement>('[data-testid=rhythm-year]')?.value === 'all');
   // Coding has only 2025: from there, its years are all there is.
   await p.click('[data-testid=rhythm-coding]');
   assert.equal(await p.locator('[data-testid=rhythm-year]').count(), 0, 'one year: no year picker');
@@ -589,6 +602,14 @@ test('your year: a story to step through, and the year as widgets', async () => 
   await run.page.locator('[data-testid=explore-movement]').waitFor({ timeout: 30_000 });
   await back();
   await run.page.locator('[data-testid=year-numbers]').waitFor();
+  // To share: a cover from its one month of photos, too few for the twelve. A year without any has only its board.
+  const styles = async () => {
+    await run.page.click('button[data-action=share-year]');
+    await run.page.locator('[data-testid=share-picture]').waitFor();
+    return run.page.locator('[data-testid^=share-style-]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')!.slice(12)));
+  };
+  assert.deepEqual(await styles(), ['cover', 'board']);
+  await run.page.keyboard.press('Escape');
   // Another year, and back: one story and one set of numbers each time, not one more on top.
   for (const y of ['2024', '2025', '2024', '2025']) {
     await run.page.selectOption('[data-testid=year-picker]', y);
@@ -597,6 +618,12 @@ test('your year: a story to step through, and the year as widgets', async () => 
     assert.equal(await run.page.locator('[data-testid=year-numbers]').count(), 1, `one set of widgets after switching to ${y}`);
     assert.ok(await run.page.locator('[data-testid=year-numbers] .yw').count() > 0);
     assert.equal(await slide.getAttribute('data-slide'), 'intro', 'a new year starts at its beginning');
+    if (y === '2024') {
+      assert.deepEqual(await styles(), ['board']);
+      const tiles = await run.page.locator('[data-testid=share-picture] .ys-tile').evaluateAll((els) => els.map((e) => e.getAttribute('data-tile')!));
+      assert.ok(tiles.length > 0 && !tiles.some((t) => t === 'trips' || t.startsWith('photo')), tiles.join(' '));
+      await run.page.keyboard.press('Escape');
+    }
   }
   await back();
 });
@@ -736,6 +763,8 @@ test('Back returns to a page as you left it: its search, sort, year and scroll; 
   await p.locator('[data-testid=explore-made]').waitFor();
   assert.equal(await p.inputValue('[data-testid=made-year]'), '2025');
   assert.match(await p.locator('[data-testid=explore-made]').innerText(), /Days in 2025\s+3[\s\S]*with commits/);
+  // Put back over a few frames, once there's enough of the page to scroll.
+  await p.waitForFunction((y) => document.querySelector('.explore-scroll')!.scrollTop === y, top, { timeout: 5000 }).catch(() => {});
   assert.equal(await p.locator('.explore-scroll').evaluate((el) => el.scrollTop), top, 'scrolled where it was');
 
   // Leaving Explore for the rest of the window and coming back: the same page, the same year.
@@ -823,8 +852,7 @@ test('your stream: a month in order, by kind, searched, a day at a time, and eve
   assert.equal(await p.locator('[data-testid=stream-day-jump]').count(), 31, 'every day of March');
   assert.equal(await p.locator('[data-testid=stream-day-jump]:not([disabled])').count(), 2);
   assert.match(await p.locator('[data-testid=stream-day]').first().textContent() ?? '', /Thursday, March 12[\s\S]*2 events[\s\S]*Took 1 photo in Princeton[\s\S]*Texted with Grace H \(2 messages\)/);
-  assert.match(await p.locator('[data-testid=stream-file]').innerText(), /Saved on this Mac as a file Ask can read/);
-  assert.doesNotMatch(await p.locator('[data-testid=explore-stream]').innerText(), /corpus|jsonl|\b0 records/, 'plain words, and no "0 records aren\'t events"');
+  assert.doesNotMatch(await p.locator('[data-testid=explore-stream]').innerText(), /corpus|jsonl|\brecords?\b|left out|Saved|file/, 'nothing about how it\'s counted or kept');
 
   // The month by kind, as one bar: a part shows only that kind, and again everything.
   assert.match(await p.locator('[data-testid=stream-kinds-bar]').innerText(), /Messages\s*2[\s\S]*Photos\s*1/);
@@ -902,14 +930,6 @@ test('your stream: a month in order, by kind, searched, a day at a time, and eve
   await p.waitForFunction(() => document.querySelector('.explore-hero')?.textContent?.includes('June 2025'), null, { timeout: 60_000 });
   await pick('2026-03', 3);
   assert.equal(await p.locator('[data-testid=stream-day-jump]').count(), 31);
-
-  // A month that isn't saved as a file yet can be, from here.
-  fs.rmSync(path.join(sb.corpus, 'stream'), { recursive: true, force: true });
-  await pick('2024-06', 20);
-  assert.match(await p.locator('[data-testid=stream-file]').innerText(), /isn't saved as a file yet/);
-  await p.click('[data-testid=stream-file] button[data-action=stream-save]');
-  await p.locator('[data-testid=stream-file]', { hasText: 'Saved on this Mac' }).waitFor({ timeout: 60_000 });
-  assert.equal(fs.readFileSync(path.join(sb.corpus, 'stream', '2024-06.jsonl'), 'utf8').trim().split('\n').length, 20);
   assert.deepEqual(run.errors, []);
 });
 

@@ -9,12 +9,15 @@ import sys
 import time
 import traceback
 
+from common import library_lock
+
 CONNECTORS = ["contacts", "imessage", "whatsapp", "signal_desktop", "mail_app", "apple_notes", "calendar_events", "reminders", "calls",
               "browser_history", "app_usage", "ai_coding", "editor_history", "shell_history", "setup", "podcasts", "books", "photos",
-              "apple_maps", "voice_memos", "notion_local", "zotero", "documents", "git_commits", "health", "imports"]  # health, the phone half of contacts/imessage/calls and iLEAPP's phone_*
+              "apple_maps", "voice_memos", "notion_local", "zotero", "documents", "devices", "git_commits", "health", "imports"]  # health, the phone half of contacts/imessage/calls and iLEAPP's phone_*
                                      # sources come from connectors/iphone.py (decrypt + iLEAPP)
 
 
+@library_lock()
 def main(only):
     failed = []
     for name in CONNECTORS:
@@ -23,7 +26,7 @@ def main(only):
         t = time.time()
         try:
             importlib.import_module(name).main()
-        except Exception:
+        except (Exception, SystemExit):  # a source that stops itself, saying why: the others still go on
             failed.append(name)
             traceback.print_exc()
         print(f"  ({name}: {time.time() - t:.1f}s)")

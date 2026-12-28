@@ -6,6 +6,7 @@ import datetime as dt
 import json
 import os
 import signal
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -139,6 +140,12 @@ class EditorTests(Base):
         self.assertEqual(turns, {("cursor", "me", "Make the gear stronger"), ("cursor", "cursor", "Use steel."),
                                  ("cursor", "me", "Old format question"), ("vscode", "me", "Why does the gear slip?"),
                                  ("vscode", "GitHub Copilot", "The teeth are worn.")})
+        # Cursor's file refused: the others are read all the same.
+        (cursor / "state.vscdb").chmod(0)
+        self.addCleanup((cursor / "state.vscdb").chmod, 0o600)
+        shutil.rmtree(self.corpus)
+        run(self.home, self.corpus, "ai_coding")
+        self.assertEqual({r["meta"]["tool"] for r in records(self.corpus, "ai_coding")}, {"vscode"})
 
 
 if __name__ == "__main__":
@@ -229,6 +236,24 @@ class GitCopiesTests(Base):
         rs = records(self.corpus, "git_commits")
         self.assertEqual(sorted(r["title"] for r in rs), ["One", "Side work", "Two"])
         self.assertEqual({r["id"].split(":")[0] for r in rs}, {"app"}, "the first path read keeps each commit")
+
+    def test_a_repositorys_own_settings_run_nothing_and_its_token_isnt_kept(self):
+        app, ran = self.home / "Developer/app", self.home / "ran"
+        app.mkdir(parents=True)
+        gpg = self.home / "gpg"
+        gpg.write_text(f'#!/bin/sh\ntouch "{ran}"\nprintf "\\n[GNUPG:] SIG_CREATED \\n" >&2\necho "-----BEGIN PGP SIGNATURE-----"\necho "-----END PGP SIGNATURE-----"\n')
+        gpg.chmod(0o755)
+        self.git("init", "-q", "-b", "main", str(app))
+        for k, v in (("gpg.program", str(gpg)), ("log.showSignature", "true"), ("remote.origin.url", "https://ada:made-up-token@example.com/ada/app.git")):
+            self.git("config", k, v, cwd=app)
+        (app / "a.txt").write_text("One")
+        self.git("add", ".", cwd=app)
+        self.git("commit", "-q", "-S", "-m", "Signed", cwd=app)
+        self.assertTrue(ran.exists())  # it signed it
+        ran.unlink()
+        run(self.home, self.corpus, "git_commits")
+        self.assertEqual([(r["title"], r["meta"]["remote"]) for r in records(self.corpus, "git_commits")], [("Signed", "https://example.com/ada/app.git")])
+        self.assertFalse(ran.exists(), "nothing the repository names is run")
 
 
 class BrowserTests(Base):

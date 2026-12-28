@@ -119,6 +119,53 @@ class XTests(Base):
         self.assertEqual({k: v["text"] for k, v in posts.items()}, {"1": "part zero", "2": "part one", "3": "from 2019"})
         self.assertEqual(posts["3"]["ts"], "2019-05-01T10:00:00Z")
 
+    def dms(self, *chats, name="direct_messages"):
+        return ytd(name, [{"dmConversation": {"conversationId": cid, "messages": [
+            {"messageCreate": {"id": i, "senderId": who, "recipientId": "22", "createdAt": at, "text": text}} for i, who, at, text in msgs]}} for cid, msgs in chats])
+
+    def test_two_accounts_and_an_archive_cut_short(self):
+        # Each archive's messages are its own account's; one whose account.js is cut short stops nothing, and is yours by
+        # the one-on-one chats it has. One that could be anyone's isn't read as someone's.
+        account = lambda i: ytd("account", [{"account": {"accountId": i}}])  # noqa: E731
+        at = "2024-01-15T00:00:0{}.000Z".format
+        self.zip("x/twitter-2024.zip", {"data/account.js": account("11"), "data/tweets.js": ytd("tweets", [tweet("1", "one")]),
+                                        "data/direct-messages.js": self.dms(("11-22", [("901", "11", at(1), "from the first"), ("902", "22", at(2), "to the first")]))})
+        self.zip("x/twitter-2025.zip", {"data/account.js": account("44"), "data/direct-messages.js": self.dms(("22-44", [("903", "44", at(3), "from the second")]))})
+        self.zip("x/twitter-2023.zip", {"data/account.js": 'window.YTD.account.part0 = [ { "account":', "data/tweets.js": ytd("tweets", [tweet("2", "two")]),
+                                        "data/direct-messages.js": self.dms(("11-33", [("904", "11", at(4), "before that")])),
+                                        "data/direct-messages-group.js": self.dms(("9988", [("905", "11", at(5), "to a group")]))})
+        self.zip("x/twitter-2022.zip", {"data/account.js": "window.YTD", "data/direct-messages.js": self.dms(("55-66", [("906", "55", at(6), "whose?")]))})
+        self.run_import()
+        self.assertEqual({r["text"]: r["is_me"] for r in self.by_id("x", "message").values()}, {
+            "from the first": True, "to the first": False, "from the second": True, "before that": True, "to a group": True})
+        self.assertEqual(set(self.by_id("x", "post")), {"1", "2"})
+        self.assertEqual(self.manifest["x"]["notes"], {"unread_files": 1})
+
+    def test_a_later_archive_has_the_last_word(self):
+        first = tweet("1", "Kites", favorite_count="1")
+        self.zip("x/twitter-2024-01-05-abc.zip", {"data/account.js": ACCOUNT, "data/tweets.js": ytd("tweets", [first, tweet("2", "Boats")]),
+                                                  "data/tweets_media/1-a.jpg": b"jpg"})
+        self.zip("x/twitter-2025-01-05-abc.zip", {"data/account.js": ACCOUNT, "data/tweets.js": ytd("tweets", [{"tweet": {**first["tweet"], "favorite_count": "9"}}]),
+                                                  "data/deleted-tweets.js": ytd("deleted_tweets", [tweet("2", "Boats", deleted_at="Wed Dec 04 10:00:00 +0000 2024")]),
+                                                  "data/tweets_media/1-a.jpg": b"jpg"})
+        self.run_import()
+        posts = self.by_id("x", "post")
+        self.assertEqual((posts["1"]["meta"]["likes"], posts["1"]["meta"]["files"]), ("9", ["media/x/1-a.jpg"]))
+        self.assertEqual((posts["2"]["text"], posts["2"]["meta"]["tier"]), ("Boats", "deleted"))
+
+    def test_a_big_archives_parts(self):
+        self.zip("x/twitter-2026.zip", {
+            "data/account.js": ytd("account", [{"account": {"accountId": "11"}}]),
+            "data/direct-messages.js": self.dms(("11-22", [("901", "11", "2024-01-15T00:00:00.250Z", "Newest")])),
+            "data/direct-messages-part1.js": self.dms(("11-22", [("900", "22", "2024-01-14T00:00:00.100Z", "after"), ("899", "11", "2024-01-14T00:00:00.000Z", "before")])),
+            "data/like-part1.js": ytd("like", [{"like": {"tweetId": "7", "fullText": "Kites"}}]),
+            "data/follower-part1.js": ytd("follower", [{"follower": {"accountId": "33"}}])})
+        self.run_import()
+        msgs = sorted(self.by_id("x", "message").values(), key=lambda r: r["ts"])
+        self.assertEqual([(m["text"], m["is_me"]) for m in msgs], [("before", True), ("after", False), ("Newest", True)])
+        self.assertTrue({"like:7", "follower:33"} <= {r["id"] for r in self.recs["x"]})
+        self.assertEqual({r["title"] for r in self.recs["x_other"]}, {"account"}, "each part is read, none left over")
+
     def test_an_archive_from_before_2018(self):
         # "Grailbird": a file a month in data/js/tweets/, "text" not "full_text", times written another way, the
         # same tweets again in tweets.csv, and a retweet with the whole of what it retweeted.
@@ -286,6 +333,14 @@ class LinkedInTests(Base):
         self.assertEqual((got["Grace Hopper"]["ts"], got["Alan Turing"]["ts"]), ("2024-01-01T00:00:00", "2024-01-15T00:00:00"))
         self.assertNotIn("linkedin_other", self.recs)
 
+    def test_no_connections_yet_is_read_as_nothing(self):
+        # a new member's export: the notes and a header, no rows; and an empty messages.csv beside it
+        self.zip(LI, {"Connections.csv": "\ufeff" + NOTES + "First Name,Last Name,URL,Email Address,Company,Position,Connected On\r\n",
+                      "messages.csv": "CONVERSATION ID,CONVERSATION TITLE,FROM,TO,DATE,SUBJECT,CONTENT\n"})
+        self.run_import()
+        self.assertNotIn("linkedin_other", self.recs)
+        self.assertFalse({"Connections.csv", "messages.csv"} & self.unclaimed(), self.unclaimed())
+
     def test_connections_of_an_older_export_without_notes_or_links(self):
         self.zip("linkedin/Basic_LinkedInDataExport_2021.zip", {"Connections.csv": csv_text(
             ["First Name", "Last Name", "Email Address", "Company", "Position", "Connected On"], [["Grace", "Hopper", "", "Navy", "Admiral", "15 Mar 2021"]])})
@@ -306,6 +361,36 @@ class LinkedInTests(Base):
                          [("2024-01-01T10:00:00Z", "Grace Hopper", False), ("2024-01-01T11:00:00Z", "me", True)])
         self.assertIn('Lunch on "Friday"?\nSay yes.', msgs[0]["text"])
         self.assertIn("See you 🎉", msgs[1]["text"])
+
+    def test_a_conversation_is_named_after_the_others_and_attachments_are_kept(self):
+        head = ["CONVERSATION ID", "CONVERSATION TITLE", "FROM", "SENDER PROFILE URL", "TO", "RECIPIENT PROFILE URLS", "DATE", "SUBJECT", "CONTENT", "FOLDER", "ATTACHMENTS"]
+        me, at = "Ada Lovelace", "2024-01-15 00:0{}:00 UTC".format
+        row = lambda c, who, to, when, text, title="", files="", pages="": [c, title, who, "", to, pages, when, "", text, "INBOX", files]  # noqa: E731
+        rows = [row("c1", "Jin Reed", me, at(1), "Yes"), row("c1", me, "Jin Reed", at(0), "Ready?"),
+                row("c1", "Jin Reed", me, at(2), "", files="https://example.com/plan.pdf, https://example.com/map.pdf"),
+                row("c2", "Bea Quill", me, at(3), "Never answered"),
+                row("c3", "Bea Quill", f"{me},Cal Rowan", at(4), "All of us?", pages="https://l.test/ada,https://l.test/cal"),
+                row("c4", "Bea Quill", f"{me},Cal Rowan", at(5), "Hi both", title="Kites"), row("c4", me, "Bea Quill, PhD,Cal Rowan", at(6), "Hello"),
+                row("c5", me, "Bea Quill, PhD,Cal Rowan", at(7), "No title"), row("c6", "Bea Quill", me, at(8), "")]
+        self.zip("linkedin/Basic_LinkedInDataExport_01-20-2024.zip", {"messages.csv": csv_text(head, rows)})
+        # The next one: Jin has another name now, and said one thing more.
+        later = [[*(x.replace("Jin Reed", "Jin Moss") for x in r)] for r in rows]
+        self.zip("linkedin/Basic_LinkedInDataExport_02-20-2024.zip", {"messages.csv": csv_text(head, [*later, row("c1", "Jin Moss", me, "2024-02-15 00:00:00 UTC", "New")])})
+        self.run_import()
+        msgs = sorted(self.of("linkedin", "message"), key=lambda r: r["ts"])
+        self.assertEqual([(r["thread"], r["thread_name"], r["author"]) for r in msgs], [
+            ("c1", "Jin Moss", "me"), ("c1", "Jin Moss", "Jin Moss"), ("c1", "Jin Moss", "Jin Moss"), ("c2", "Bea Quill", "Bea Quill"),
+            ("c3", "Bea Quill, Cal Rowan", "Bea Quill"), ("c4", "Kites", "Bea Quill"), ("c4", "Kites", "me"), ("c5", "Bea Quill, PhD,Cal Rowan", "me"),
+            ("c1", "Jin Moss", "Jin Moss")])
+        self.assertEqual(msgs[2]["text"], "[attachment: https://example.com/plan.pdf]\n[attachment: https://example.com/map.pdf]")
+
+    def test_a_connection_with_another_name_and_job_since(self):
+        head = ["First Name", "Last Name", "URL", "Email Address", "Company", "Position", "Connected On"]
+        page = "https://www.linkedin.com/in/jin"
+        self.zip("linkedin/Basic_LinkedInDataExport_12-20-2023.zip", {"Connections.csv": csv_text(head, [["Jin", "Reed", page, "", "Kites", "Maker", "01 Jan 2023"]])})
+        self.zip("linkedin/Basic_LinkedInDataExport_02-20-2024.zip", {"Connections_123456.csv": csv_text(head, [["Jin", "Moss", page, "", "Boats", "Founder", "01 Jan 2023"]])})
+        self.run_import()
+        self.assertEqual([r["text"] for r in self.of("linkedin", "contact")], ["Jin Moss\nFounder\nBoats"])
 
     def test_the_basic_and_the_complete_archive_together(self):
         # The basic archive arrives first and the complete one later: what's in both is kept once.
@@ -423,6 +508,18 @@ class DiscordTests(Base):
         self.run_import()
         self.assertEqual([r["text"] for r in self.of("discord", "message")], ["still here", "5"])
         self.assertIn("messages.json", self.unclaimed())
+        self.assertEqual(self.manifest["discord"]["notes"], {"unread_files": 1})
+
+    def test_a_later_package_has_the_last_word(self):
+        c = "444444444444444444"
+        old = {"ID": 5, "Timestamp": "2024-01-01 10:00:00", "Contents": "helo", "Attachments": ""}
+        base = lambda name, *msgs: {"Messages/index.json": {c: name}, "Account/user.json": {"id": "42"},  # noqa: E731
+                                    f"Messages/c{c}/channel.json": {"id": c, "type": "GUILD_TEXT"}, f"Messages/c{c}/messages.json": list(msgs)}
+        self.zip("discord/package.zip", base("general in Book Club", old, {**old, "ID": 6, "Contents": "gone since"}))
+        self.zip("discord/package (1).zip", base("chat in Book Club", {**old, "Contents": "hello"}))
+        os.utime(self.imports / "discord/package.zip", (T, T))
+        self.run_import()
+        self.assertEqual(sorted((r["text"], r["thread_name"]) for r in self.of("discord")), [("gone since", "chat in Book Club"), ("hello", "chat in Book Club")])
 
 
 # ---------------------------------------------------------------- Spotify

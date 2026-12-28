@@ -16,9 +16,9 @@ import { Ask, findClaude, findCodex } from '../../src/main/ask.ts';
 import { resolvePaths } from '../../src/main/paths.ts';
 import { type AskConversation, type AskEvent, type AskSettings, DEFAULT_ASK } from '../../src/shared/ask.ts';
 import { fakeAnthropic } from '../fakes/model_servers.ts';
+import { PY } from '../python.ts';
 
 const DESKTOP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const PY = process.env.UMP_PYTHON || '/usr/local/bin/python3';
 
 let root: string;
 let ask: Ask;
@@ -77,7 +77,7 @@ test('Claude Code with an API key: bare, its own tools off, the corpus tools thr
 
     const reqs = srv.requests as Record<string, any>[];
     assert.ok(reqs.every((r) => r._key === 'sk-ant-test'), 'the key, and only the key');
-    assert.equal(reqs[0].model, 'claude-sonnet-5-5');
+    assert.equal(reqs[0].model, 'claude-opus-5-6');
     const offered = reqs[0].tools.map((t: { name: string }) => t.name).sort();
     assert.deepEqual(offered, ['mcp__corpus__python', 'mcp__corpus__read_file', 'mcp__corpus__search', 'mcp__corpus__sql', 'mcp__corpus__view_image']);
     assert.match(JSON.stringify(reqs[0].system), /Ada Lovelace/);

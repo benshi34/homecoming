@@ -17,9 +17,9 @@ from contextlib import closing
 from pathlib import Path
 
 import build_sft
+import index
 
 DATA = Path(__file__).resolve().parents[1] / "data" / "training"
-MATCH = {"same": 1.0, "nearly": 0.8, "partly": 0.5, "none": 0.0, "opposite": -0.5}  # what a call is worth, to compare two replies
 FITS = {"same": (4, 5), "nearly": (4,), "partly": (3,), "none": (1, 2), "opposite": (1,)}  # the alignment scores each match can have
 CHECKS = ("energy", "content", "words", "form", "register")
 SAME_CALL = ("same", "nearly")
@@ -160,8 +160,8 @@ def said(msgs, name, last=None):
 
 def own_messages(con, source, thread, at, context, name, n=25):
     """Your last messages in this chat before the moment that the context doesn't already show, oldest first."""
-    rows = con.execute("select text from records where kind = 'message' and source = ? and thread = ? and lower(is_me) in ('1', 'true') and ts < ? "
+    rows = con.execute("select text, meta from records where kind = 'message' and source = ? and thread = ? and lower(is_me) in ('1', 'true') and ts < ? "
                        "order by ts desc limit ?", (source, thread, at, n + 60)).fetchall()
-    texts = [build_sft.mask(build_sft.clean_text(t))[0].strip() for (t,) in rows if t and t.strip()]
+    texts = [build_sft.mask(build_sft.clean_text(index.as_of(t, meta, index.canon(at))))[0].strip() for t, meta in rows if t and t.strip()]
     out = [t for t in texts if t and t[:60] not in context][:n]
     return "\n".join(f"{name}: {t[:300]}" for t in reversed(out)) or "(none found)"

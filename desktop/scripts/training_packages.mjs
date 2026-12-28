@@ -59,7 +59,7 @@ export function trainingPackages(python, out, py = path.join(DESKTOP, 'py')) {
   // Loaded by its path before anything asks for it (inkling.py), so the name inside it needn't lead anywhere.
   run('cc', ['-dynamiclib', '-O2', '-arch', 'arm64', '-mmacosx-version-min=13.0', '-install_name', '@rpath/libtorch_cpu.dylib', '-o', path.join(part, 'libtorch_cpu.dylib'), path.join(DESKTOP, 'native', 'no_torch.c')]);
   // Compiled here, checked by hash: the app never writes into itself, and loading them uncompiled takes seconds a reply.
-  run(python, ['-I', '-m', 'compileall', '-q', '-j', '0', '--invalidation-mode', 'unchecked-hash', part]);
+  run(python, ['-I', '-m', 'compileall', '-q', '-f', '-j', '0', '--invalidation-mode', 'unchecked-hash', '-s', path.dirname(part), part]);
   checkPackages(python, part, py);
   fs.rmSync(out, { recursive: true, force: true });
   fs.renameSync(part, out);

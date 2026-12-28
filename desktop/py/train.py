@@ -6,8 +6,8 @@
     python3 py/train.py check-key              whether Tinker takes TINKER_API_KEY: {"ok": true} or {"ok": false, "text"}
     python3 py/train.py delete                 stdin {"paths": ["tinker://…"]}, prints {"deleted", "failed"}
 
-  1 gather    a copy of the library and its lookup file, without the people left out; whole weeks held out for the check; the
-              replies it could learn from
+  1 gather    a copy of the library, without the people left out and what's from before the first year, and its lookup file;
+              whole weeks held out for the check; the replies it could learn from
   2 pick      Codex reads them and keeps the ones where you decided something
   3 write     Codex answers each as you, from your library and your real messages; the ones that make your call in your
               voice become examples
@@ -30,6 +30,7 @@ import collections
 import ctypes
 import datetime as dt
 import fcntl
+import functools
 import hashlib
 import json
 import math
@@ -55,10 +56,9 @@ import inkling  # it and train_tune load Tinker's package only when it's asked f
 import train_grade
 import train_tune
 import you_model
-from train_run import Codex, Fail, Lines, Pause, Progress, each, emit, full, leave, load, log, no_space, save, where
+from train_run import LEAVING, SAVING, Codex, Fail, Lines, Pause, Progress, each, emit, full, leave, load, log, no_space, save, where
 
 STEPS = ("gather", "pick", "write", "practice", "train", "check")
-TITLES = dict(gather="gathering your messages", pick="picking moments", write="writing examples", practice="practicing", train="training", check="checking it")
 SETTINGS = {"from": None, "leaveOut": [], "size": "standard", "speed": "paid", "rank": 32, "rate": 0.0003, "passes": 1}
 SEED = "train-1"
 
@@ -174,8 +174,8 @@ def held_weeks(pool, want, share=HELD_SHARE):
 # ---------------------------------------------------------------- the run
 
 class Run:
-    def __init__(self, folder, job):
-        self.dir, self.job = folder, job
+    def __init__(self, folder, job, most=math.inf):
+        self.dir, self.job, self.most = folder, job, most  # most: dollars at Tinker the person agreed to
         self.name, self.zone = job["name"], job["zone"]
         self.settings, self.targets = {**SETTINGS, **job["settings"]}, job["targets"]
         self.at_once = int(job.get("atOnce") or 4)
@@ -184,6 +184,7 @@ class Run:
         self.progress = Progress(STEPS)
         self.step = "gather"
         yourself.DB, yourself.CORPUS = self.library, folder
+        yourself.status = lambda known: "ready"  # both are the run's own, and stay as they are, whatever a newer Homecoming would make of them
         build_sft.zones_by_day = zones_by_day
 
     def go(self):
@@ -294,75 +295,78 @@ class Run:
         if shutil.disk_usage(self.dir).free < need: raise Pause("space", f"It needs about {max(1, round(need / 1e9))} GB of free space to work in.")
 
     def copy_library(self):
-        """The library as it is now, so that reading sources meanwhile changes nothing here."""
+        """The library as it is now, so that reading sources meanwhile changes nothing here; and without what this run isn't to use."""
         src = Path(os.environ.get("CORPUS_DIR") or yourself.REPO / "corpus") / "corpus.db"
         if self.library.exists(): return
         if not src.is_file(): raise Fail("There's no library yet: read some sources first.")
         self.progress.set("gather", note="Copying your library")
         size, tmp = src.stat().st_size, self.dir / "library.db.tmp"
-        if clone(src, tmp): self.room(size * 0.3 + 5e8)  # the two lookup files, and what the steps write
-        else:
-            self.room(size * 1.3 + 5e8)
-            tmp.unlink(missing_ok=True)
-            shutil.copyfile(src, tmp)
+        cloned = clone(src, tmp)
+        self.room(size * (0.3 if cloned and not (self.settings["from"] or self.settings["leaveOut"]) else 1.3) + 5e8)  # the two lookup files, and what the steps write
+        if not cloned: shutil.copyfile(src, tmp)
         os.chmod(tmp, 0o600)
+        self.take_out(tmp)
         os.replace(tmp, self.library)
 
+    def take_out(self, library):
+        """Takes out of the run's copy of the library what's not to be used, so that no step can come to it: everything with the
+        people left out, and everything from before the first year."""
+        with closing(quick(library)) as db:
+            theirs = self.forget(db)
+            old = 0
+            if self.settings["from"]:
+                db.create_function("canon", 1, yourself.index.canon, deterministic=True)
+                old = db.execute("delete from records where coalesce(canon(ts), '') < ?", (f"{self.settings['from']}-01-01T12",)).rowcount  # noon in UTC: by then it's the new year everywhere
+            db.commit()
+        if theirs or old: log(f"Left out {theirs:,} records with the people left out, and {old:,} from before the first year.")
+
     def find_known(self):
-        """The lookup file (sqlview.build), and nothing in it of the people left out."""
+        """The lookup file (sqlview.build)."""
         if self.known.exists(): return
-        self.progress.set("gather", note="Making it quick to look things up in")
         new = self.dir / "known_new.db"
         yourself.build(new)
-        gone = self.forget(new)
-        if gone: log(f"Left out {gone:,} records of the people you left out.")
         os.replace(f"{new}.json", f"{self.known}.json")  # which library it's for: yourself.reply checks
         os.replace(new, self.known)
 
-    def everyone(self):
-        """The people you text one to one (yourself.people), and the ones of them left out: by their ids, and any other chat with
-        someone of the same name, which is most likely them on another app."""
-        people = yourself.people(iso(dt.datetime.now(dt.timezone.utc)))
+    def forget(self, db):
+        """Deletes every record with the people left out: each chat they're in, whole, a group's too; and whatever else they
+        wrote or are in: their mail, calls, events, photos, contact cards. They're known by the names and addresses their chats
+        with you have, and by what's on their cards, so on another app they're most likely found as well. Returns how many."""
         left = set(self.settings["leaveOut"])
-        names = {p["name"].casefold() for p in people if p["id"] in left}
-        out = [p for p in people if p["id"] in left or p["name"].casefold() in names]
-        gone = {p["id"] for p in out}
-        return [p for p in people if p["id"] not in gone], out
+        if not left: return 0
+        plain = lambda s: " ".join(build_sft.BIDI.sub("", s or "").casefold().split())
+        digits = lambda s: re.sub(r"\D", "", s)[-10:]
+        names, handles, chats = set(), set(), set()
+        for source, thread, author, title in db.execute("select source, thread, max(case when lower(is_me) in ('0', 'false') then author end), max(thread_name) from records "
+                                                        "where kind = 'message' and thread != '' group by source, thread"):
+            if yourself.person_id(source, thread) in left:
+                chats.add((source, thread))
+                names |= {plain(y) for x in (author, title) if build_sft.is_name(x) for y in (x, build_sft.label(x))} - {"", plain(self.name)}
+                handles |= {h for h in (author, title, yourself.handle_of(source, thread)) if h}
+        for title, text in db.execute("select title, text from records where kind = 'contact'"):
+            if plain(title) in names: handles |= set(re.findall(r"[^\s@:]+@[^\s@]+\.\w+|\+?\d[\d ().-]{6,}\d", text or ""))
+        phones = {digits(h) for h in handles if "@" not in h and len(digits(h)) >= 7}
+        written = {n for n in names if " " in n} | {plain(h) for h in handles if "@" in h}  # found inside other words too
+        about = re.compile("|".join(rf"(?<!\w){re.escape(x)}(?!\w)" for x in sorted(written))) if written else None
 
-    def forget(self, known):
-        """Takes every record of the people left out out of a lookup file: their chats with you, and whatever else they wrote or
-        is with them: their messages in groups, their mail, calls, events with them, their contact cards. Returns how many."""
-        _, out = self.everyone()
-        if not out: return 0
-        plain = lambda s: " ".join((s or "").casefold().split())
-        digits = lambda s: re.sub(r"\D", "", s or "")[-10:]
-        threads = {(p["source"], p["thread"]) for p in out}
-        names = {plain(x) for p in out for x in (p["name"], p["chat"])} - {""}
-        handles = {h for p in out for h in [yourself.handle_of(p["source"], p["thread"])] if h}
-        with closing(yourself.ro(self.library)) as con:  # their other numbers and addresses, from their contact cards
-            for title, text in con.execute("select title, text from records where kind = 'contact'"):
-                if plain(title) in names: handles |= set(re.findall(r"[^\s@:]+@[^\s@]+\.\w+|\+?\d[\d ().-]{6,}\d", text or ""))
-            mails, phones = {plain(h) for h in handles if "@" in h}, {digits(h) for h in handles if "@" not in h and len(digits(h)) >= 7}
-            full_names = {n for n in names if " " in n}
-            theirs = lambda s: plain(s) in names or any(m in plain(s) for m in mails) or len(digits(s)) >= 7 and digits(s) in phones
-            about = re.compile("|".join(rf"(?<!\w){re.escape(n)}(?!\w)" for n in sorted(full_names | mails))) if full_names | mails else None
-
-            def is_theirs(source, kind, author, participants, title, thread, thread_name):
-                if (source, thread) in threads or theirs(author) or about and about.search(plain(author)): return True
-                if kind in ("message", "reaction"): return False  # what others wrote in a group they're in stays
-                return any(theirs(x) or about and about.search(plain(x)) for x in (participants, title, thread, thread_name)) or any(theirs(x) for x in (participants or "").split(","))
-            rows = [(i,) for i, *r in con.execute("select rowid, source, kind, author, participants, title, thread, thread_name from records") if is_theirs(*r)]
-        with closing(quick(known)) as db:
-            db.executemany("delete from known where rowid = ?", rows)
-            db.commit()
-            return db.total_changes
+        @functools.cache
+        def has(s):
+            s = plain(s)
+            return any(x.strip() in names or digits(x) in phones for x in s.split(",")) or bool(about and about.search(s))
+        rows = []
+        for i, source, kind, thread, sent, *said in db.execute("select rowid, source, kind, thread, case when kind in ('email', 'event') then meta end, author, participants, title, thread_name from records"):
+            if any(map(has, filter(None, (*said, thread)))) or sent and about and about.search(plain(sent)):
+                rows.append((i,))
+                if thread and kind in ("message", "reaction", "email"): chats.add((source, thread))
+        db.executemany("delete from records where rowid = ?", rows)
+        db.executemany("delete from records where source = ? and thread = ? and kind in ('message', 'reaction', 'email')", chats)
+        return db.total_changes
 
     def replies(self, con, person):
         """Your typed replies in one chat, by the research's rules for what's typed and what's a reply (build_sft.decide):
         not a link, a paste, a photo's caption, a tapback, a code. Each with its time as the library has it, and its day there."""
-        since = f"{self.settings['from'] - 1}-12-01" if self.settings["from"] else ""  # a little before: a reply's chat has to show
         rows = con.execute("select id, source, thread, thread_name, participants, author, case lower(is_me) when 'true' then '1' when 'false' then '0' else is_me end, ts, text, meta from records "
-                           "where kind = 'message' and source = ? and thread = ? and ts >= ? order by ts", (person["source"], person["thread"], since)).fetchall()
+                           "where kind = 'message' and source = ? and thread = ? order by ts", (person["source"], person["thread"])).fetchall()
         times = {r[0]: r[7] for r in rows}
         days, starts = zones_by_day(con)
         zones = build_sft.Zones(days, self.zone, starts)
@@ -375,7 +379,7 @@ class Run:
                 if b["target"] is None or b["k"] < KNOWN: continue
                 words = len([w for w in re.sub(r"https?://\S+|\[[^\]]*\]", " ", b["target"]).split() if re.search(r"\w", w)])
                 day = local(b["start"])
-                if words < 3 or self.settings["from"] and int(day[:4]) < self.settings["from"]: continue
+                if words < 3: continue
                 first = b["burst"][len(b["lead"])]["id"]
                 out.append(dict(id=short_id(person["source"], person["thread"], first), at=times[first], day=day, zone=zones.zone(b["start"]).key, words=words, reply=b["target"],
                                 before=sorted({local(m["at"]) for m in msgs[max(0, b["k"] - BEFORE):b["k"]]}), person={k: person[k] for k in ("id", "name", "source", "thread", "chat")}))
@@ -383,8 +387,7 @@ class Run:
 
     def choose(self):
         """The held-out weeks, the replies to pick from, the lookups without those weeks, and who practices with you when."""
-        people, _ = self.everyone()
-        people = [p for p in people if p["count"]]
+        people = [p for p in yourself.people(iso(dt.datetime.now(dt.timezone.utc))) if p["count"]]
         pool = []
         with closing(yourself.ro(self.library)) as con:
             for i, p in enumerate(people):
@@ -397,7 +400,6 @@ class Run:
         self.near = near
         inside = spread([x for x in pool if x["day"] in held], t["check"] * HELD_POOL, share)
         outside = spread([x for x in pool if x["day"] not in near and not near.intersection(x["before"])], t["moments"] * POOL, share)
-        self.progress.set("gather", note="Setting some weeks aside for the check")
         tmp = self.dir / "known_train.db.tmp"
         if not clone(self.known, tmp): shutil.copyfile(self.known, tmp)
         with closing(quick(tmp)) as db:
@@ -446,7 +448,7 @@ class Run:
         days = []
         if people:
             last = min(max(every[-1] for every, _ in times.values() if every)[:10], dt.date.today().isoformat())
-            day, end = dt.date.fromisoformat(max(first, f"{self.settings['from'] or 1}-01-01".zfill(10))), dt.date.fromisoformat(last)
+            day, end = dt.date.fromisoformat(first), dt.date.fromisoformat(last)
             step = max(1, (end - day).days // 700)
             while day < end:
                 if not any((day - i * DAY).isoformat() in self.near for i in range(4)): days.append(dt.datetime(day.year, day.month, day.day, 19, tzinfo=here))
@@ -576,14 +578,20 @@ class Run:
             lines.add(row)
             return in_order(turns)
         want, chats = self.targets["practice"], self.plan["practice"]["chats"]
-        out = self.each(chats, lambda c: in_order(self.converse(c, lines, done[c["id"]])), found, failed,
-                        worth=lambda turns: sum(t["kept"] for t in turns), need=want, tell=self.counted(len(chats), want, likely=1 / 5))
+        told, at = self.counted(len(chats), want, likely=1 / 5), [0, 0]
+
+        def tell(*finished):
+            """A conversation takes minutes, so its replies count as they come, not only once it's over."""
+            if finished: at[:] = finished
+            told(at[0], max(at[1], min(want - 1, sum(t["kept"] for turns in list(done.values()) for t in list(turns.values())))))
+        for c in chats: done[c["id"]]  # there before several look at once
+        out = self.each(chats, lambda c: in_order(self.converse(c, lines, done[c["id"]], tell)), found, failed, worth=lambda turns: sum(t["kept"] for t in turns), need=want, tell=tell)
         kept = [t for turns in out for t in turns if t["kept"]][:want]
         log(f"{len(kept):,} replies from {len(out)} practice conversations.")
         return kept
 
-    def converse(self, c, lines, turns):
-        """One practice conversation, a line a turn, going on after the turns there are. Fills in `turns`."""
+    def converse(self, c, lines, turns, tell):
+        """One practice conversation, a line a turn, going on after the turns there are. Fills in `turns`, telling after each."""
         person, clock = c["person"], build_sft.instant(c["clock"])
         with closing(self.open(True)) as con:
             _, _, zones = yourself.history(con, person, c["clock"], self.zone, self.name)
@@ -610,6 +618,7 @@ class Run:
                 if over or not reply or k == TURNS - 1: row["end"] = "over" if over else "no reply" if not reply else "long enough"
                 lines.add(row)
                 turns[k], so_far[-1]["reply"] = row, reply
+                tell()
                 if "end" in row: break
         return turns
 
@@ -640,18 +649,22 @@ class Run:
             if not (self.dir / "train.jsonl").exists(): self.build(decisions, talks, inkling.Format())
             rows = Lines(self.dir / "train.jsonl").read()
             if not rows: raise Fail("There weren't enough good examples to learn from. A longer span of years, or fewer people left out, gives it more.")
-            told = lambda k, of, loss, cost: (emit(type="train", k=k, of=of, loss=loss, cost=round(cost, 4)), self.progress.set("train", done=k, total=of))
+            told = lambda k, of, cost: (emit(type="train", k=k, cost=round(cost, 4)), self.progress.set("train", done=k, total=of))
+            self.codex.training = True
             path, steps, cost = train_tune.Tune(self.job["id"], {r["id"]: (r["messages"], r["train_from"]) for r in rows}, self.settings, Lines(self.dir / "train_log.jsonl"),
-                                                told, lambda note: self.progress.set("train", note=note)).go()
+                                                told, lambda note: self.progress.set("train", note=note), self.most).go()
+            self.codex.training = False
+            if LEAVING.is_set(): raise Pause("you", "")
         except inkling.Trouble as t:
-            raise Fail({"gone": "Tinker doesn't let this key train Inkling 2 Mini.", "packages": "This copy of Homecoming can't train: its Python packages aren't here."}.get(t.kind, "Tinker refused the training.")) from t
+            raise Fail({"gone": "Your Tinker key can't train this model.", "refused": "Your Tinker key can't train this model.", "packages": "This copy of Homecoming can't train."}.get(t.kind, "Tinker refused the training."), raw=t.detail) from t
         self.progress.set("train", done=steps, total=steps)
         return path, steps, cost, {kind: sum(r["id"].startswith(kind) for r in rows) for kind in ("decision", "practice")}
 
     def build(self, decisions, talks, form):
         """train.jsonl and val.jsonl. The held-out weeks were never in sight, but an example is dropped all the same if a reply
-        it will be checked on is in it, word for word, and so is any line of your real messages from those weeks."""
-        secret = {x.strip() for m in self.checks for x in [m["reply"], *m["reply"].split("\n")] if len(x.strip()) >= 20}
+        it will be checked on is in it, word for word, and so is any line of your real messages from those weeks. Not for what
+        you also said at other times, though."""
+        secret = self.said_only_then({x.strip() for m in self.checks for x in m["reply"].split("\n") if len(x.strip()) >= 20})
         rows, why = [], collections.Counter()
         for i, r in [(f"decision:{r['id']}", r) for r in decisions] + [(f"practice:{r['chat']}:{r['k']}", r) for r in talks]:
             messages = [dict(m, content=build_sft.mask(m["content"])[0]) for m in r["messages"]]
@@ -665,6 +678,15 @@ class Run:
         save(self.dir / "val.jsonl", whole(True))
         save(self.dir / "train.jsonl", whole(False))
         log(f"{len(rows) - sum(aside):,} examples to train on, {sum(aside)} set aside." + "".join(f" Dropped {n} {w}." for w, n in why.items()))
+
+    def said_only_then(self, lines):
+        """The lines nobody wrote outside the held-out weeks. What you say all the time ("don't send it tonight") is in many
+        examples, and gives nothing away."""
+        lines = set(lines)
+        with closing(self.open(True)) as con:
+            for (text,) in con.execute("select text from records where kind = 'message' and length(text) >= 20"):
+                lines -= {x for x in lines if x in text}
+        return lines
 
     def without_held(self, system):
         """The instructions without your real messages' lines from the held-out weeks, and the count over them put right."""
@@ -683,7 +705,8 @@ class Run:
         lines = Lines(self.dir / "check.jsonl")
         done = {r["id"]: r for r in lines.read()}
         price = {k: 0 if self.settings["speed"] == "free" else v for k, v in inkling.PRICE.items()}
-        writer = Trained(path, price)
+        spent = Lines(self.dir / "train_log.jsonl")  # each reply's cost, as it's made: it's paid for, whatever comes of the moment
+        writer = Trained(path, price, lambda cost: spent.add(dict(sampled=cost)))
         here = threading.local()
         yourself.asker = lambda: (here.call, ["reply"])
         yourself.emit = lambda **_: None
@@ -692,11 +715,11 @@ class Run:
             job = dict(name=self.name, zone=m["zone"], person=m["person"], since=m["at"], at=m["at"], turns=[], revise=True)
             with closing(self.open(False)) as con:
                 msgs, _, _ = self.chat(con, m["person"], m["at"], m["at"], m["zone"])
-                key, spent = Codex.key("check", m["id"], "yours", path), [0.0]
+                key = Codex.key("check", m["id"], "yours", path)
                 yours = self.codex.kept.get(key)
                 if yours is None:
                     lib = self.lookups(m["at"], False)
-                    try: yours = you_model.answer(self.name, msgs, lib, lambda x: writer(x, spent), yourself.SETUP, observe=lambda *_, **__: None)
+                    try: yours = you_model.answer(self.name, msgs, lib, writer, yourself.SETUP, observe=lambda *_, **__: None)
                     finally: lib.con.close()
                     self.codex.keep(key, yours)
                 here.call = lambda system, user: (self.codex.ask("check", m["id"], system, user), 0)
@@ -706,7 +729,7 @@ class Run:
                     if not text.strip(): grades[who] = dict(match="none", style=1)  # nothing sent: not your call, nor your voice
                     else: grades[who] = {k: v for which in ("judge_call", "judge_style") for k, v in (self.graded(which, "check", f"{m['id']}:{who}", m, text, msgs, con) or {}).items()}
                 hist, _, _ = yourself.history(con, m["person"], m["at"], m["zone"], self.name)
-            row = dict(id=m["id"], at=m["at"], cost=spent[0], good=all({"match", "style"} <= set(g) for g in grades.values()), grades=grades,
+            row = dict(id=m["id"], at=m["at"], good=all({"match", "style"} <= set(g) for g in grades.values()), grades=grades,
                        chat=[dict(who=h["who"], text=h["text"]) for h in hist[-6:]], real=m["reply"], yours=yours, codex=codex)
             lines.add(row)
             return row
@@ -717,7 +740,7 @@ class Run:
         want = self.targets["check"]
         out = self.each(self.checks, do, lambda m: done.get(m["id"]), failed, worth=lambda r: r["good"], need=want, tell=self.counted(len(self.checks), want))
         rows = [r for r in out if r["good"]]
-        return self.finish(rows, path, steps, cost + sum(r.get("cost", 0) for r in out), counts)
+        return self.finish(rows, path, steps, cost + sum(r.get("sampled", 0) for r in spent.read()), counts)
 
     def finish(self, rows, path, steps, cost, counts):
         def marks(g): return g["match"] in train_grade.SAME_CALL, g["style"] >= train_grade.YOUR_VOICE["judge_style"]
@@ -725,14 +748,11 @@ class Run:
             got = [marks(r["grades"][who]) for r in rows]
             share = lambda xs: round(sum(xs) / len(got), 4)
             return dict(both=share([c and v for c, v in got]), call=share([c for c, _ in got]), voice=share([v for _, v in got]))
-        def better(r):
-            a, b = (train_grade.MATCH[g["match"]] + (g["style"] - 1) / 9 for g in (r["grades"]["yours"], r["grades"]["codex"]))
-            return "same" if abs(a - b) < 0.15 else "yours" if a > b else "codex"
         people = {m["id"]: m["person"] for m in self.checks}
         compare = []
         for r in rows:
             plain = them(people[r["id"]])
-            compare.append(dict(id=r["id"], at=r["at"], chat=[dict(x, text=plain(x["text"])) for x in r["chat"]], real=plain(r["real"]), yours=plain(r["yours"]), codex=plain(r["codex"]), better=better(r)))
+            compare.append(dict(id=r["id"], at=r["at"], chat=[dict(x, text=plain(x["text"])) for x in r["chat"]], real=plain(r["real"]), yours=plain(r["yours"]), codex=plain(r["codex"])))
         save(self.dir / "compare.json", compare)
         model = dict(id=self.job["id"], trainedAt=iso(dt.datetime.now(dt.timezone.utc)), path=path, settings=self.settings, examples=dict(decisions=counts["decision"], practice=counts["practice"]),
                      steps=steps, cost=round(cost, 2), checked=len(rows), **(dict(scores=dict(yours=score("yours"), codex=score("codex"))) if rows else {}))
@@ -741,22 +761,23 @@ class Run:
 
 
 class Trained:
-    """The trained model, for the check: write(messages, spent) -> text, adding what it cost. Trouble at Tinker is waited out,
+    """The trained model, for the check: write(messages) -> text, telling paid() what it cost. Trouble at Tinker is waited out,
     or pauses the run, as in training."""
 
-    def __init__(self, path, price):
-        self.path, self.price, self.made, self.lock = path, price, None, threading.Lock()
+    def __init__(self, path, price, paid):
+        self.path, self.price, self.paid, self.made, self.lock = path, price, paid, None, threading.Lock()
 
-    def __call__(self, messages, spent):
+    def __call__(self, messages):
         messages = [dict(m, content=build_sft.mask(m["content"])[0]) for m in messages]  # as yourself.py sends them
         def do():
             with self.lock: self.made = self.made or inkling.Writer(self.path, seconds=600)
             return self.made(messages)
         try: text = train_tune.steady("a reply from your model", do)
         except inkling.Trouble as t:
+            if t.kind == "refused": raise Pause(*train_tune.PAUSES["key"]) from t
             if t.kind != "gone": raise
-            raise Fail("The model it trained isn't at Tinker any more.") from t
-        spent[0] += (self.made.format.prompt(messages).length * self.price["prefill"] + (len(text) / 3 + 5) * self.price["sample"]) / 1e6
+            raise Fail("The model it trained isn't at Tinker any more. Delete this training and start again.") from t
+        self.paid((self.made.format.prompt(messages).length * self.price["prefill"] + (len(text) / 3 + 5) * self.price["sample"]) / 1e6)
         return text
 
 
@@ -776,13 +797,19 @@ def them(person):
 
 # ---------------------------------------------------------------- the commands
 
-def run(folder):
+def failed(e, step):
+    """Says why it can't go on: in words to show when it's something to act on, and what broke, for the app's errors.log."""
+    text, raw = (str(e), e.raw) if isinstance(e, Fail) else ("", where(e))
+    emit(type="error", text=text, **(dict(raw=f"{step}: {raw}") if raw else {}))
+
+
+def run(folder, most=math.inf):
     folder = Path(folder).resolve()
     os.umask(0o077)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(folder, 0o700)
     only = os.open(folder / "lock", os.O_RDWR | os.O_CREAT, 0o600)
-    for i in range(50):  # the one before may still be on its way out
+    for i in range((SAVING + 10) * 5):  # the one before may still be on its way out, saving its place
         try: fcntl.flock(only, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError: time.sleep(0.2)
         else: break
@@ -794,7 +821,7 @@ def run(folder):
         job = json.loads(line)
         if not (job.get("name") or "").strip(): raise Fail("It doesn't know your name yet, and everything it learns starts with who you are. Add your name in General first.")
         save(folder / "job.json", job)
-    r = Run(folder, job)
+    r = Run(folder, job, most)
     r.codex.listen()
     code = 1
     try:
@@ -809,44 +836,51 @@ def run(folder):
             r.codex.settle()  # what was already asked may still come back
             code = 0
         r.progress.flush()
-        if pause: emit(type="pause", why=pause.why, text=pause.text)
-        else: emit(type="error", text=str(e) if isinstance(e, Fail) else f"Something went wrong while {TITLES[r.step]}: {where(e)}.")
+        if pause: emit(type="pause", why=pause.why, text=pause.text, **pause.more)
+        else: failed(e, r.step)
     leave(code)
 
 
 def survey():
     """How much there is to learn from: the replies you typed a year, and the people you text, most first. One pass over the
-    messages, with nothing read of them but how they begin: a reply is a run of your messages no more than two minutes apart,
-    with something typed in it."""
+    messages, with nothing read of them but how they begin: a reply is a run of your messages no more than two minutes apart
+    and with none of theirs between, with something typed in it."""
     out = dict(years=[], people=[], updatedAt=iso(dt.datetime.now(dt.timezone.utc)))
     if not yourself.DB.is_file(): return out
     src = yourself.chat_sources()
-    chats = {}  # (source, thread) → [someone else in it, whether there are more, title, messages, when you wrote (twice the second, one more when it was typed)]
+    chats = {}  # (source, thread) → [someone else in it, whether there are more, title, messages, each one's second times four (two more when it's yours, one more when it was typed)]
     with closing(yourself.ro(yourself.DB)) as con:
         for source, thread, author, at, title in con.execute(
                 "select source, thread, case when lower(is_me) in ('1', 'true') then null else coalesce(author, '') end, "
-                "case when lower(is_me) in ('1', 'true') then unixepoch(ts) * 2 + (text != '' and substr(text, 1, 1) != '[' and substr(text, 1, 4) != 'http') end, thread_name from records "
+                "unixepoch(ts) * 4 + case when lower(is_me) in ('1', 'true') then 2 + (text != '' and substr(text, 1, 1) != '[' and substr(text, 1, 4) != 'http') else 0 end, thread_name from records "
                 f"where kind = 'message' and source in ({','.join('?' * len(src))}) and thread != ''", src):
             c = chats.get((source, thread))
             if c is None: c = chats[source, thread] = [None, False, "", 0, []]
             c[3] += 1
             if title and title > c[2]: c[2] = title
-            if author is None: c[4].append(at or 0)
-            elif c[0] is None: c[0] = author
+            c[4].append(at or (2 if author is None else 0))
+            if author is None: continue
+            if c[0] is None: c[0] = author
             elif author != c[0]: c[1] = True
     starts = [int(dt.datetime(y, 1, 1, tzinfo=dt.timezone.utc).timestamp()) for y in range(1971, dt.date.today().year + 2)]
     years, people = collections.Counter(), []
-    for (source, thread), (author, more, title, n, mine) in chats.items():
+    for (source, thread), (author, more, title, n, said) in chats.items():
         if author is None or more or thread.endswith(("@g.us", "@chatroom")) or author in build_sft.BOTS: continue
         name = author if build_sft.is_name(author) else title
         if not build_sft.is_name(name): continue  # as yourself.people has it
-        last, counted = -build_sft.BURST_GAP * 9, False
-        for at in sorted(mine):
-            if at // 2 - last > build_sft.BURST_GAP: counted = False
-            last = at // 2
-            if at & 1 and not counted: counted, years[bisect.bisect_right(starts, last)] = True, years[bisect.bisect_right(starts, last)] + 1
-        people.append(dict(id=yourself.person_id(source, thread), name=build_sft.label(name), messages=n, yours=len(mine), practice=n >= HISTORY[0][0] and len(mine) >= HISTORY[0][1]))
-    out["years"] = [dict(year=1970 + y, replies=years[y]) for y in sorted(years)]
+        last, counted, theirs, mine = -build_sft.BURST_GAP * 9, False, collections.Counter(), 0
+        for at in sorted(said, key=lambda x: x // 4):
+            if not at & 2:
+                counted = False
+                continue
+            mine += 1
+            if at // 4 - last > build_sft.BURST_GAP: counted = False
+            last = at // 4
+            if at & 1 and not counted: counted, theirs[1970 + bisect.bisect_right(starts, last)] = True, theirs[1970 + bisect.bisect_right(starts, last)] + 1
+        years += theirs
+        people.append(dict(id=yourself.person_id(source, thread), name=build_sft.label(name), messages=n, yours=mine, replies=dict(sorted(theirs.items())),
+                           practice=n >= HISTORY[0][0] and mine >= HISTORY[0][1]))
+    out["years"] = [dict(year=y, replies=years[y]) for y in sorted(years)]
     out["people"] = sorted(people, key=lambda p: (-p["messages"], p["name"].casefold()))
     return out
 
@@ -855,18 +889,19 @@ def check_key():
     try: train_tune.settled(lambda: train_tune.result(inkling.service().create_rest_client().get_server_capabilities()), 30)
     except inkling.Trouble as t:
         texts = {"key": "Tinker didn't accept this key. Copy it again from Tinker's page.", "balance": "This key works, but the account has no balance. Add some at Tinker first.",
-                 "packages": "This copy of Homecoming can't train: its Python packages aren't here.", "busy": "Tinker isn't answering. Try again in a few minutes."}
-        return dict(ok=False, text=texts.get(t.kind) or str(t))
+                 "packages": "This copy of Homecoming can't train.", "busy": "Tinker isn't answering. Try again in a few minutes.", "network": str(t)}
+        return dict(ok=False, text=texts.get(t.kind, "The key couldn't be checked. Try again in a few minutes."))
     return dict(ok=True)
 
 
 def delete(paths):
-    out = dict(deleted=0, failed=0)
+    out = dict(deleted=0, failed=0, refused=0)  # refused: of the failed, those this key may not delete
     for path in paths:
         try: train_tune.settled(lambda: train_tune.result(inkling.service().create_rest_client().delete_checkpoint_from_tinker_path(path)), 60)
         except inkling.Trouble as t:
             if t.kind != "gone":  # gone already is what was wanted
                 out["failed"] += 1
+                out["refused"] += t.kind == "refused"
                 continue
         out["deleted"] += 1
     return out
@@ -876,20 +911,19 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("command", choices=("run", "survey", "check-key", "delete"))
     p.add_argument("--dir")
+    p.add_argument("--most", type=float, default=math.inf, help="dollars at Tinker agreed to: it asks before training for more")
     a = p.parse_args()
     warnings.simplefilter("ignore")
     sys.excepthook = lambda kind, e, tb: print(where(e), file=sys.stderr)  # never the words of an error: they could quote a message
     threading.excepthook = lambda x: print(where(x.exc_value), file=sys.stderr)
     if a.command == "run":
         if not a.dir: p.error("run needs --dir")
-        try: return run(a.dir)
-        except Fail as e: text = str(e)
+        try: return run(a.dir, a.most)
         except Exception as e:  # noqa: BLE001
             if full(e):
                 emit(type="pause", why="space", text=no_space().text)
                 leave(0)
-            text = f"It couldn't start: {where(e)}."
-        emit(type="error", text=text)
+            failed(e, "start")
         leave(1)
     print(json.dumps(survey() if a.command == "survey" else check_key() if a.command == "check-key" else delete(json.loads(sys.stdin.read()).get("paths") or [])), flush=True)
     leave(0)

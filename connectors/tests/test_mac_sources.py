@@ -214,6 +214,24 @@ class WhatsAppTests(Base):
         self.assertEqual((recs["S7"]["text"], recs["S7"]["meta"]["tier"]), ("[deleted message]", "deleted"))
         self.assertEqual(manifest(self.corpus, "whatsapp")["notes"], {"others_status_updates": 1})
 
+    def test_a_message_the_mac_app_marks_with_a_group_event_type_is_still_a_message(self):
+        group, T = "120363000000000001@g.us", self.T
+        self.mac([(1, 2, 0, T, "Who has the shed key?", "S1", 0, 2, 2, group, None, 0),
+                  (2, 2, 1, T + 60, "I do", "S2", 0, None, 2, None, group, 0),
+                  (3, 1, 0, T + 120, "Are the leeks up yet?", "S3", 0, None, 2, "15550001111@s.whatsapp.net", None, 0),
+                  (4, 2, 0, T + 180, "Look at these", "S4", 1, 1, 2, group, None, 0),
+                  (5, 2, 0, T + 240, None, "S5", 14, 1, 2, group, None, 0),
+                  (6, 2, 0, T + 300, None, "S6", 6, 1, 2, group, None, 0),
+                  (7, 2, 0, T + 360, "Allotment crew", "S7", 6, 1, 1, group, None, 0)])
+        run(self.home, self.corpus, "whatsapp")
+        recs = {r["id"]: r for r in records(self.corpus, "whatsapp")}
+        self.assertEqual({i: r["kind"] for i, r in recs.items()},
+                         {**dict.fromkeys(("S1", "S2", "S3", "S4", "S5"), "message"), "S6": "event", "S7": "event"})
+        self.assertEqual((recs["S1"]["author"], recs["S1"]["text"]), ("Dee", "Who has the shed key?"))
+        self.assertEqual((recs["S4"]["text"], recs["S5"]["text"]), ("[photo] Look at these", "[deleted message]"))
+        self.assertNotIn("group_event", recs["S1"]["meta"])
+        self.assertEqual(recs["S6"]["meta"]["group_event"], 2)
+
     def test_messages_the_iphone_backup_has_are_counted_there(self):
         self.mac(self.ROWS[:3])
         phone = self.corpus / "raw/iphone/files/AppDomainGroup-group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite"

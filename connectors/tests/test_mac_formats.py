@@ -730,6 +730,25 @@ class BrowserTests(Home):
         self.assertEqual(got["chrome:Default:2"]["meta"]["other_device"], True)
         self.assertNotIn("other_device", got["chrome:Default:1"]["meta"])
 
+    def test_a_new_profile_in_the_same_folder_keeps_the_old_ones_visits(self):
+        path = self.lib(f"{self.SUPPORT}/Google/Chrome/Default/History")
+        search = "https://www.google.com/search?q="
+        chromium_history(path, "https://old.example/", other_device="9f1c0a")
+        self.assertEqual(sorted(self.run_browsers()), ["chrome:Default:1", "chrome:Default:2"])
+        self.assertEqual(len(self.run_browsers()), 2, "read again: the same visits, by the same ids")
+        path.unlink()  # a new profile, or all history cleared: Chrome counts from 1 again
+        chromium_history(path, "https://new.example/", webkit(1750000000))
+        for _ in range(2):  # and once more, with nothing new
+            got = self.run_browsers()
+            self.assertEqual(sorted((r["id"], r["url"]) for r in got.values()), [
+                ("chrome:Default:1", "https://old.example/"), ("chrome:Default:1@2025-06-15T15:06:40Z", "https://new.example/"),
+                ("chrome:Default:2", "https://old.example/")])
+        for when, words in ((1760000000, "bread"), (1770000000, "soup")):  # searches too
+            path.unlink()
+            chromium_history(path, search + words, webkit(when))
+            got = self.run_browsers()
+        self.assertEqual(sorted(r["title"] for r in got.values() if r["kind"] == "search"), ["bread", "soup"])
+
     def test_a_profile_that_cant_be_read_doesnt_stop_the_rest(self):
         s = self.SUPPORT
         chromium_history(self.lib(f"{s}/Google/Chrome/Default/History"))
@@ -790,6 +809,32 @@ class BrowserTests(Home):
         self.assertEqual(self.notes("browser_history")["not_read"], ["safari"])
         self.assertEqual(list((self.corpus / "raw/browser").glob("safari*")), [],
                          "turning Safari off must also prevent copies of its profile databases")
+
+    def test_without_full_disk_access_the_other_browsers_are_still_read(self):
+        # What macOS does then: Safari's files can be seen, not opened, and its own folder not even looked into.
+        safari_history(self.lib("Safari/History.db"))
+        container = "Containers/com.apple.Safari/Data/Library/Safari"
+        safari_history(self.lib(f"{container}/Profiles/work/History.db"), "https://work.example/")
+        tabs = make_db(self.lib(f"{container}/SafariTabs.db"), "create table bookmarks (title text, server_id text, external_uuid text)",
+                       [("insert into bookmarks values ('Work', 'work', null)", ())])
+        self.run_module("browser_history")  # once with it on
+        before = {k for k in self.records("browser_history") if k.startswith("safari")}
+        self.assertEqual(before, {"safari:1", "safari:work:1"})
+        chromium_history(self.lib(f"{self.SUPPORT}/Google/Chrome/Default/History"))
+        for f, mode in ((tabs, 0o600), (self.lib(f"{container}/Profiles/work/History.db"), 0o600), (self.lib("Safari/History.db").parent, 0o700)):
+            f.chmod(0)
+            self.addCleanup(f.chmod, mode)
+        self.run_module("browser_history")
+        self.assertEqual(set(self.records("browser_history")), before | {"chrome:Default:1"}, "Chrome read, and what Safari gave before kept")
+        self.assertIn("safari history", (self.corpus / "left_out/browser_history.jsonl").read_text(), "and it's said")
+
+    def test_a_safari_profile_is_read_without_its_name(self):
+        container = "Containers/com.apple.Safari/Data/Library/Safari"
+        safari_history(self.lib(f"{container}/Profiles/work/History.db"), "https://work.example/")
+        tabs = make_db(self.lib(f"{container}/SafariTabs.db"), "create table bookmarks (title text, server_id text, external_uuid text)")
+        tabs.chmod(0)
+        self.addCleanup(tabs.chmod, 0o600)
+        self.assertEqual(self.run_browsers()["safari:work:1"]["thread_name"], "Safari (work)")
 
     def test_safari_profiles(self):
         safari_history(self.lib("Safari/History.db"))
@@ -1159,6 +1204,50 @@ class DocumentsTests(Home):
         self.run_module("documents")
         got = {Path(k).name: v for k, v in self.records("documents").items()}
         self.assertEqual((got["grace.docx"].get("is_me"), got["grace.docx"]["author"]), (True, "me"))
+
+    def test_comments_and_tracked_changes_in_a_word_file(self):
+        docs = self.home / "Documents"
+        docs.mkdir()
+        w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        with zipfile.ZipFile(docs / "draft.docx", "w") as z:
+            z.writestr("word/document.xml", f'<w:document {w}><w:body><w:p><w:commentRangeStart w:id="1"/><w:r><w:t>The tide turns at six.</w:t></w:r>'
+                                            f'<w:commentRangeEnd w:id="1"/><w:ins w:id="5" w:author="Mo Reyes"><w:r><w:t> Bring boots.</w:t></w:r></w:ins></w:p></w:body></w:document>')
+            z.writestr("word/comments.xml", f'<w:comments {w}><w:comment w:id="1" w:author="Mo Reyes" w:date="2026-03-02T12:00:00Z">'
+                                            '<w:p><w:r><w:t>Six in the morning?</w:t></w:r></w:p></w:comment></w:comments>')
+        self.run_module("documents")
+        [doc] = self.records("documents").values()
+        self.assertIn('Comment, Mo Reyes (on "The tide turns at six."): Six in the morning?', doc["text"])
+        self.assertIn("Inserted by Mo Reyes:  Bring boots.", doc["text"])
+        self.assertEqual((doc["meta"]["comments"], doc["meta"]["tracked_changes"]), (1, 1))
+
+    def test_comments_that_cant_be_read_stop_nothing(self):
+        docs = self.home / "Documents"
+        docs.mkdir()
+        w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        body = f'<w:document {w}><w:body><w:p><w:r><w:t>The tide turns at six.</w:t></w:r></w:p></w:body></w:document>'
+        deep = "<w:x>" * 5000 + "</w:x>" * 5000  # nested past what can be walked
+        with zipfile.ZipFile(docs / "deep.docx", "w") as z:
+            z.writestr("word/document.xml", body.replace("</w:body>", f"{deep}</w:body>"))
+        with zipfile.ZipFile(docs / "part.docx", "w") as z:
+            z.writestr("word/document.xml", body)
+            z.writestr("word/comments.xml", "<w:comments")
+        (docs / "after.md").write_text("Still read")
+        self.run_module("documents")
+        got = {Path(k).name: v for k, v in self.records("documents").items()}
+        self.assertEqual(set(got), {"deep.docx", "part.docx", "after.md"})
+        self.assertNotIn("comments", got["deep.docx"]["meta"])
+        left = (self.corpus / "left_out/documents.jsonl").read_text()
+        self.assertIn("deep.docx", "".join(l for l in left.splitlines() if "comments_could_not_be_read" in l))
+
+    def test_comments_in_files_with_macros_too(self):
+        docs = self.home / "Documents"
+        docs.mkdir()
+        w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        with zipfile.ZipFile(docs / "form.docm", "w") as z:
+            z.writestr("word/document.xml", f'<w:document {w}><w:body><w:p><w:r><w:t>A form</w:t></w:r></w:p></w:body></w:document>')
+            z.writestr("word/comments.xml", f'<w:comments {w}><w:comment w:id="1" w:author="Mo Reyes"><w:p><w:r><w:t>Sign here?</w:t></w:r></w:p></w:comment></w:comments>')
+        import office_notes
+        self.assertEqual(office_notes.notes(docs / "form.docm")["comments"][0]["text"], "Sign here?")
 
 
 # ---------------------------------------------------------------- empty and missing databases

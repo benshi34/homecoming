@@ -8,8 +8,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { DESKTOP, launch, type Running, type Sandbox, sandbox, sandboxEnv, shot, until } from './harness.ts';
+import { PY } from '../python.ts';
 
-const PY = process.env.UMP_PYTHON || '/usr/local/bin/python3';
 const SHOTS = process.env.UMP_SHOTS;
 let sb: Sandbox;
 let env: Record<string, string>;
@@ -130,14 +130,20 @@ test('Ask\'s back button brings its start page from a conversation; Continue goe
   await p.locator('[data-testid=ask-intro]').waitFor();
   assert.equal(await p.locator('[data-testid=ask-list]').count(), 0);
   assert.equal(await p.getByTestId('ask-intro-back').count(), 0, 'no back button on the start page itself');
-  // The demo shows what Ask shows: the photo of the place in the chat, then the beach photos. No line says who
-  // answered (no one did).
+  // The demo shows what Ask shows: the photo of the place in the chat, then the beach photos.
   await p.locator('[data-testid=ask-intro-demo] [data-testid=ask-photos]').waitFor();
-  assert.equal(await p.locator('[data-testid=ask-intro-demo] .turn-meta').count(), 0);
   // Real photos (demo_photos), in the app: the apartment in the chat and three by the lake.
   const srcs = await p.locator('[data-testid=ask-intro-demo] img').evaluateAll((els) => els.map((e) => e.getAttribute('src') ?? ''));
   assert.equal(srcs.length, 4);
   assert.ok(srcs.every((s) => s.startsWith('data:image/jpeg')), 'photos, not drawings, and nothing fetched');
+  // It opens nothing, so Tab doesn't stop at any of it on the way to Continue.
+  for (let i = 0; i < 30; i++) {
+    await p.keyboard.press('Tab');
+    const at = await p.evaluate(() => ({ inDemo: !!document.activeElement?.closest('[data-testid=ask-intro-demo] button, [data-testid=ask-intro-demo] a'), action: (document.activeElement as HTMLElement | null)?.dataset.action }));
+    assert.equal(at.inDemo, false);
+    if (at.action === 'ask-intro-continue') break;
+    assert.ok(i < 29, 'Continue is reached');
+  }
   await p.locator('button[data-action=ask-intro-continue]').click();
   await p.locator('[data-testid=ask-chat]').waitFor();
   assert.equal(await p.locator('[data-testid=ask-row].selected .n').innerText(), 'Who did I have dinner with?');

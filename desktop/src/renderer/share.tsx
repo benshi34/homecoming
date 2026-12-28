@@ -11,6 +11,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { fitRange } from '../shared/share.ts';
 import { api } from './api.ts';
+import { photosComing } from './explore.tsx';
 import { markTried } from './tried.ts';
 import { Glyph } from './icons.tsx';
 import { Button, Sheet, Spinner } from './ui.tsx';
@@ -46,12 +47,13 @@ export function pictureCss(look: Look): string {
   return css;
 }
 
-// The picture as an SVG: its markup (XHTML) with the stylesheet, `scale` pixels to a point.
+// The picture as an SVG: its markup (XHTML) with the stylesheet, `scale` pixels to a point. A part of a point at the foot
+// (a story's 711.1) is drawn whole, so the last line of pixels isn't see-through.
 export function pictureSvg(markup: string, size: PictureSize, look: Look, scale = 1): string {
   const css = pictureCss(look).replace(/&/g, '&amp;').replace(/</g, '&lt;');
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size.w * scale}" height="${size.h * scale}" viewBox="0 0 ${size.w} ${size.h}">`
-    + `<foreignObject x="0" y="0" width="${size.w}" height="${size.h}"><div xmlns="http://www.w3.org/1999/xhtml" style="width:${size.w}px;height:${size.h}px">`
-    + `<style>${css}</style>${markup}</div></foreignObject></svg>`;
+    + `<foreignObject x="0" y="0" width="${size.w}" height="${Math.ceil(size.h)}"><div xmlns="http://www.w3.org/1999/xhtml" style="width:${size.w}px;height:${size.h}px">`
+    + `<style>${css} .pic { min-height: ${Math.ceil(size.h)}px; }</style>${markup}</div></foreignObject></svg>`;
 }
 const dataUrl = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 
@@ -81,6 +83,16 @@ function useLook(): Look {
   return dark ? 'dark' : 'light';
 }
 
+// The picture's markup once the photos asked for are here and on it, so one sent the moment the sheet opens has them all.
+// Up to ten seconds: a photo that never comes doesn't hold it.
+async function settled(latest: () => string): Promise<string> {
+  for (let end = Date.now() + 10_000, before = ''; Date.now() < end && (photosComing() || latest() !== before);) {
+    before = latest();
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return latest();
+}
+
 // The sheet. `picture` is the picture's React tree (laid out at `size`); `controls` its choices (a StylePicker and a
 // YearTimeline); `name` the file's; `note` says something about the choices under them.
 const BOX = 340;
@@ -90,9 +102,12 @@ export function ShareSheet({ title, intro, size, picture, name, controls, note, 
   const look = useLook();
   const offstage = useRef<HTMLDivElement>(null);
   const [markup, setMarkup] = useState('');
+  const latest = useRef(markup);
+  latest.current = markup;
   const [busy, setBusy] = useState<'share' | 'copy' | 'save' | null>(null);
   const [said, setSaid] = useState<{ text: string; saved?: boolean; error?: boolean } | null>(null);
   const [did, setDid] = useState(false);
+  useEffect(() => setSaid(null), [look]); // light or dark, it's another picture than the one copied
   // The picture's markup, each time it's drawn again.
   useLayoutEffect(() => {
     const el = offstage.current?.firstElementChild;
@@ -107,7 +122,7 @@ export function ShareSheet({ title, intro, size, picture, name, controls, note, 
     setBusy(op);
     setSaid(null);
     try {
-      const png = await pictureToPng(markup, size, look);
+      const png = await pictureToPng(await settled(() => latest.current), size, look);
       const res = await api.shareImage({ op, png, name, at: at ? { x: Math.round(at.left), y: Math.round(at.bottom + 4) } : undefined });
       if (res.error) setSaid({ text: res.error, error: true });
       else if (op === 'copy') setSaid({ text: 'Copied. Paste it into a message.' });

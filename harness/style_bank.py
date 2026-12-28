@@ -29,10 +29,10 @@ def exchanges(con, zones, person, since, before, name='Ben'):
     """One chat's exchanges between `since` and `before`: the other person's last texts, then his reply (his texts in a row,
     each within ten minutes of the one before), when he answered within twelve hours."""
     import build_sft, index
-    rows = con.execute("select ts, is_me, text from records where kind='message' and source=? and thread=? and ts >= ? and ts < ? order by ts", (person['source'], person['thread'], since, before)).fetchall()
+    rows = con.execute("select ts, is_me, text, meta from records where kind='message' and source=? and thread=? and ts >= ? and ts < ? order by ts", (person['source'], person['thread'], since, before)).fetchall()
     msgs = []
-    for ts, is_me, text in rows:
-        said = build_sft.mask(build_sft.clean_text(text or ''))[0].replace('\n', ' / ').strip()
+    for ts, is_me, text, meta in rows:
+        said = build_sft.mask(build_sft.clean_text(index.as_of(text, meta, index.canon(before)) or ''))[0].replace('\n', ' / ').strip()
         if said: msgs.append((datetime.fromisoformat(index.canon(ts)).replace(tzinfo=timezone.utc), str(is_me) in ('1', 'True', 'true'), said[:600]))
     out, i = [], 0
     while i < len(msgs):

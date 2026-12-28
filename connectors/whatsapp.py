@@ -2,8 +2,8 @@
 Both sides of every chat it has, who wrote each message in a group, and what kind of attachment a message had.
 
 The iPhone backup's WhatsApp comes in through iLEAPP as phone_whatsapp. A message both copies have (same stanza id,
-WhatsApp's own message id) is kept there and skipped here, so it's counted once; the Mac adds only what the phone's
-copy doesn't have. iLEAPP names a group message's sender after the group (ILEAPP.md #25): ileapp.py takes who wrote it
+WhatsApp's own message id) is kept there and set aside here (Writer.set_aside), so it's counted once; the Mac adds only
+what the phone's copy doesn't have. iLEAPP names a group message's sender after the group (ILEAPP.md #25): ileapp.py takes who wrote it
 from these databases instead (group_senders)."""
 
 import datetime as dt
@@ -161,14 +161,16 @@ def main():
             rid = r["ZSTANZAID"] or f"pk:{r['Z_PK']}"
             if w.has(rid):
                 rid = f"{rid}:{r['Z_PK']}"
-            if r["ZSTANZAID"] and r["ZSTANZAID"] in on_phone:
-                w.skip(rid)  # the iPhone backup's copy has it (phone_whatsapp)
+            phone_has = r["ZSTANZAID"] and r["ZSTANZAID"] in on_phone
+            if phone_has:
+                w.skip(rid)  # the iPhone backup's copy has it (phone_whatsapp); this one is set aside
                 w.notes["in_the_iphone_backup"] = w.notes.get("in_the_iphone_backup", 0) + 1
                 w.left_out("same_as_another", "ZWAMESSAGE", tally=True, detail="also in the iPhone backup's WhatsApp: kept there")
-                continue
             chat = chats.get(r["ZCHATSESSION"]) or {"jid": None, "group": False, "name": None, "people": []}
             me = bool(r["ZISFROMME"])
             if chat["jid"] == STATUS and not me:
+                if phone_has:
+                    continue
                 w.notes["others_status_updates"] = w.notes.get("others_status_updates", 0) + 1
                 w.left_out("other_peoples_status_updates", "ZWAMESSAGE", tally=True)
                 continue
@@ -186,10 +188,13 @@ def main():
                 text = f"[{attachment}] {caption}".strip()
             files = [str(f) for f in (CONTAINER / "Message" / m["ZMEDIALOCALPATH"], CONTAINER / m["ZMEDIALOCALPATH"])
                      if f.is_file()][:1] if m and m["ZMEDIALOCALPATH"] else []
-            if m and (m["ZMEDIALOCALPATH"] or attachment):  # named in the message; the file itself isn't read
+            if m and (m["ZMEDIALOCALPATH"] or attachment) and not phone_has:  # named in the message; the file itself isn't read
                 w.left_out("attachment_named_not_read", "ZWAMEDIAITEM", cut=True, tally=True, bytes=m["ZFILESIZE"] or 0,
                            detail=attachment or f"type {kind_no}")
-            if r["ZGROUPEVENTTYPE"] or kind_no == SYSTEM:
+            # A change to the group is a row of its own type. WhatsApp for Mac sets ZGROUPEVENTTYPE on ordinary messages
+            # too, so by itself it only says so for a row of another type with nothing in it.
+            event = kind_no == SYSTEM or bool(r["ZGROUPEVENTTYPE"] and not text and kind_no not in (0, DELETED))
+            if event:
                 kind, text = "event", text or "A change to the group: who is in it, its name or its picture"
             elif chat["jid"] == STATUS:
                 kind, text = "post", text or "[status update]"
@@ -200,10 +205,11 @@ def main():
                     "starred": bool(r["ZSTARRED"]) or None, "chat": chat["jid"],
                     "lat": m["ZLATITUDE"] if m and kind_no == 5 else None, "lon": m["ZLONGITUDE"] if m and kind_no == 5 else None,
                     "attachment": m["ZMEDIALOCALPATH"] if m else None, "bytes": m["ZFILESIZE"] if m else None,
-                    "files": files or None, "group_event": r["ZGROUPEVENTTYPE"] or None}
-            w.add(id=rid, kind=kind, ts=from_apple(r["ZMESSAGEDATE"]), author=author, is_me=me, thread=chat["jid"],
-                  thread_name=chat["name"], participants=chat["people"], text=text,
-                  meta={k: v for k, v in meta.items() if v is not None})
+                    "files": files or None, "group_event": (r["ZGROUPEVENTTYPE"] or None) if event else None}
+            (w.set_aside if phone_has else w.add)(
+                id=rid, kind=kind, ts=from_apple(r["ZMESSAGEDATE"]), author=author, is_me=me, thread=chat["jid"],
+                thread_name=chat["name"], participants=chat["people"], text=text,
+                meta={k: v for k, v in meta.items() if v is not None})
 
 
 if __name__ == "__main__":

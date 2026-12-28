@@ -37,6 +37,28 @@ SPAM_LABELS = {"Spam", "迷惑メール"}
 QUOTE_START = re.compile(r"^(On .{5,200} wrote:|-----Original Message-----|From: .+\nSent: |_{20,})", re.M)
 
 
+DIVIDER = re.compile(r"_{20,}\s*\n\s*\W{0,2}(?:From|Von|De|Da|Van):", re.M)  # Outlook's line over the mail it answers; else a line of your own
+
+
+def own_words(text):
+    """A mail's text without the earlier mail in it: from "-----Original Message-----" (or a header block) on, and the lines quoted
+    with ">". Answers written between or under the lines quoted are its own."""
+    out, at = [], 0
+    for m in QUOTE_START.finditer(text):
+        if m.start() < at or m.start() == 0 and not m[0].startswith("On "):
+            continue
+        if m[0].startswith("_") and not DIVIDER.match(text, m.start()):
+            continue
+        out.append(text[at:m.start()])
+        at = m.end()
+        if m[0].startswith("On ") and re.match(r"\s*\n(?:[ \t]*\n)*[ \t]*>", text[at:at + 400]):
+            continue  # what it quotes is marked, line by line: what isn't is new
+        at = len(text)
+        break
+    whole = "".join(out) + text[at:]
+    return "\n".join(x for x in whole.splitlines() if not x.startswith(">")).strip()
+
+
 def html_to_text(s):
     s = re.sub(r"(?is)<(script|style|head).*?</\1>", " ", s)
     s = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</tr>|</li>", "\n", s)
@@ -57,12 +79,26 @@ def body_text(msg, what=None, record=None):
     """A mail's own words: its plain text (else its HTML's), without what it quotes of earlier mail. what: the mail's
     id, for the record of what was cut (record(reason, what, ...), common.left_out when not given; no id, no record)."""
     record = (record or common.left_out) if what else (lambda *a, **k: None)
-    try:
-        part = msg.get_body(preferencelist=("plain", "html"))
-        if part is None:
-            return ""
-    except (KeyError, LookupError, ValueError, AssertionError):
-        part = msg
+    text = ""
+    for kind in ("plain", "html"):
+        try:
+            part = msg.get_body(preferencelist=(kind,))
+        except (KeyError, LookupError, ValueError, AssertionError):
+            part = msg
+        text = part_text(part) if part is not None else ""
+        if text.strip():  # some mail's plain part is blank, and all it says is in the HTML
+            break
+    whole = len(text.strip())
+    text = own_words(text)
+    if len(text) < whole:  # the earlier mail it quotes ("On ... wrote:" and after, lines starting ">"): not kept with this one
+        record("quoted_earlier_mail_cut", what, cut=True, chars=whole - len(text))
+    if len(text) > MAX_BODY:
+        record("text_cut", what, cut=True, chars=len(text) - MAX_BODY, detail="body")
+    return text[:MAX_BODY]
+
+
+def part_text(part):
+    """One part's text: its words, when it's HTML."""
     try:
         text = part.get_content()
         if part.get_content_charset() in (None, "us-ascii") and "\ufffd" in text:
@@ -72,18 +108,7 @@ def body_text(msg, what=None, record=None):
     except (KeyError, LookupError, ValueError, AssertionError):  # a charset Python doesn't know: the part's own bytes
         payload = part.get_payload(decode=True) or b""
         text = decode(payload) if isinstance(payload, bytes) else str(payload)
-    if part.get_content_type() == "text/html":
-        text = html_to_text(text)
-    whole = len(text.strip())
-    m = QUOTE_START.search(text)
-    if m and m.start() > 0:
-        text = text[:m.start()]
-    text = "\n".join(l for l in text.splitlines() if not l.startswith(">")).strip()
-    if len(text) < whole:  # the earlier mail it quotes ("On ... wrote:" and after, lines starting ">"): not kept with this one
-        record("quoted_earlier_mail_cut", what, cut=True, chars=whole - len(text))
-    if len(text) > MAX_BODY:
-        record("text_cut", what, cut=True, chars=len(text) - MAX_BODY, detail="body")
-    return text[:MAX_BODY]
+    return html_to_text(text) if part.get_content_type() == "text/html" else text
 
 
 def forwarded(msg, what=None, record=None):
@@ -181,6 +206,26 @@ def unrecorded(*a, **k):
     """parse's record, for a caller that reads a mail only to know which it is and isn't writing it: nothing is recorded."""
 
 
+def made_id(raw, msg):
+    """An id for a mail with none: its start and, when it's a long one, its words too (two can begin alike and end otherwise).
+    Not its attachments, which a synced mail's store empties."""
+    try:
+        words = (msg.get_body(preferencelist=("plain", "html")) or msg).get_payload(decode=True) or b""
+    except (KeyError, LookupError, ValueError, AssertionError, AttributeError):
+        words = b""
+    return hashlib.sha1(raw[:4096] + (words if len(words) > 2048 else b"")).hexdigest()
+
+
+def conversation(msg, mid, subject):
+    """The conversation a mail is in, when its service gave it no id: the first mail it answers (References names them all, oldest
+    first; else In-Reply-To), or itself when it starts one. A reply that names none goes by its subject."""
+    named = re.findall(r"<[^<>\s]+>", f"{msg.get('References') or ''} {msg.get('In-Reply-To') or ''}")
+    if named:
+        return named[0]
+    bare = re.sub(r"^((re|fwd?|aw):\s*)+", "", subject, flags=re.I).lower()
+    return bare if bare != subject.lower() or not msg.get("Message-ID") else mid
+
+
 def mail_time(msg):
     """When a mail was sent, in UTC: its Date, else when it arrived (the first Received line). A Date at -0000 is UTC
     (RFC 5322); one with no zone at all stays as written."""
@@ -208,7 +253,7 @@ def parse(raw, record=None):
     its own and keeps what it's told until it knows."""
     record = record or common.left_out
     msg = email.message_from_bytes(eight_bit_headers(raw), policy=email.policy.default)
-    mid = str(msg.get("Message-ID", "") or "").strip() or hashlib.sha1(raw[:4096]).hexdigest()
+    mid = str(msg.get("Message-ID", "") or "").strip() or made_id(raw, msg)
     try:
         frm = email.utils.getaddresses([str(msg.get("From", ""))])
         to = email.utils.getaddresses([str(msg.get("To", "")), str(msg.get("Cc", ""))])
@@ -219,7 +264,7 @@ def parse(raw, record=None):
     ts = mail_time(msg)
     subject = str(msg.get("Subject", "") or "").strip()
     labels = str(msg.get("X-Gmail-Labels", "") or "")
-    thread = str(msg.get("X-GM-THRID", "") or "") or re.sub(r"^(re|fwd?|aw):\s*", "", subject, flags=re.I).lower()
+    thread = str(msg.get("X-GM-THRID", "") or "") or conversation(msg, mid, subject)
     me = is_me_email(sender) or bool(SENT_LABELS & set(gmail_labels(labels)))
     to = [(n, a) for n, a in to if a]
     people = [n or a for n, a in to]

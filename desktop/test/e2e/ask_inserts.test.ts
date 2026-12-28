@@ -10,10 +10,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { claudeChecked, DESKTOP, launch, type Running, type Sandbox, sandbox, sandboxEnv, shot } from './harness.ts';
+import { PY } from '../python.ts';
 
 let sb: Sandbox;
 let run: Running;
-const PY = process.env.UMP_PYTHON || '/usr/local/bin/python3';
 const SHOTS = process.env.UMP_SHOTS; // also save the screens looked at here, to this folder
 const look = async (name: string) => {
   await shot(run.page, name);
@@ -81,6 +81,7 @@ test('an answer shows a map, a day, a chart, a person, an email, songs, a trip, 
   const trip = card('ask-trip');
   await trip.locator('img').first().waitFor();
   assert.match(await trip.locator('.embed-chat-who').innerText(), /🇯🇵 Shinjuku, Japan\s*Mar 20 to 22, 2025 · 3 days · 3 photos/);
+  await trip.locator('svg .dot').first().waitFor(); // its map can come after its photos
   assert.equal(await trip.locator('svg .dot').count(), 1, 'one spot on its map');
   assert.match(await trip.locator('.viz.map svg').innerHTML(), /class="map-label"[^>]*>Shinjuku</, 'named on the map');
 

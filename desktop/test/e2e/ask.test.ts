@@ -1,4 +1,4 @@
-// The Ask page, driven like a person would: pick who does the work, ask, read the lookups, open a cited message, confirm
+// The Ask page, driven like a person would: pick who does the work, ask, read the answer, open a cited message, confirm
 // a cloud provider's data settings first, stop an answer, and find the conversation again after a restart. What the
 // agent still needs (a key, a local model's server) is said by the box, and sending waits for it; an agent's errors
 // come in plain words with Try Again. Claude Code and Codex are stand-ins (test/fakes) scripted per question; their
@@ -9,8 +9,10 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
+import { VERBS } from '../../src/shared/yourself.ts';
 import { type FakeServer, fakeModelServer } from '../fakes/model_servers.ts';
 import { DESKTOP, launch, type Running, type Sandbox, sandbox, sandboxEnv, shot, snap } from './harness.ts';
+import { PY } from '../python.ts';
 
 let sb: Sandbox;
 let run: Running;
@@ -25,18 +27,18 @@ const look = async (name: string) => {
 };
 const opened = () => (fs.existsSync(path.join(sb.userData, 'opened.txt')) ? fs.readFileSync(path.join(sb.userData, 'opened.txt'), 'utf8') : '');
 const askApi = (x: object) => run.page.evaluate((v) => (window as unknown as { api: { ask(x: object): Promise<unknown> } }).api.ask(v), x);
-const PY = process.env.UMP_PYTHON || '/usr/local/bin/python3';
 const plan = (who: 'claude' | 'codex', p: unknown) => fs.writeFileSync(path.join(sb.root, `${who}-plan.json`), JSON.stringify(p));
 
 before(async () => {
   sb = sandbox({ identity: true });
   models = await fakeModelServer(['qwen-test', 'gpt-oss:20b']);
   execFileSync(PY, [path.join(DESKTOP, 'test/fixtures/make_fixtures.py'), 'ask-corpus', sb.corpus]);
+  fs.writeFileSync(path.join(sb.corpus, 'manifest.json'), JSON.stringify({ imessage: { count: 3 }, calendar: { count: 2 } })); // what's in it, as a read leaves it
   const rowid = (where: string) => Number(execFileSync(PY, ['-c', `import sqlite3; print(sqlite3.connect(${JSON.stringify(path.join(sb.corpus, 'corpus.db'))}).execute("select rowid from records where ${where}").fetchone()[0])`]).toString());
   dinner = rowid("text like '%Tasca%'");
   photo = rowid("source = 'photos'");
   env = sandboxEnv(sb, {
-    UMP_NO_AUTORUN: '1', UMP_ASK_ANTHROPIC_KEY: 'sk-ant-test',
+    UMP_NO_AUTORUN: '1', UMP_TZ: 'America/Los_Angeles', UMP_ASK_ANTHROPIC_KEY: 'sk-ant-test',
     UMP_CLAUDE_CMD: path.join(DESKTOP, 'test/fakes/fake_claude.py'), FAKE_CLAUDE_PLAN: path.join(sb.root, 'claude-plan.json'), FAKE_CLAUDE_LOG: path.join(sb.root, 'claude.json'),
     UMP_CODEX_CMD: path.join(DESKTOP, 'test/fakes/fake_codex.py'), FAKE_CODEX_PLAN: path.join(sb.root, 'codex-plan.json'),
   });
@@ -67,19 +69,18 @@ test('Ask starts empty, and says the default (Claude Code) needs its data settin
   await shot(p, 'ask-empty');
 });
 
-test('Codex on a local model answers with no confirmation, shows its lookups, and cites a record you can open', async () => {
+test('Codex on a local model answers with no confirmation, and cites a record you can open', async () => {
   const p = run.page;
   await p.locator('[data-testid=ask-provider]').click();
   const sheet = p.locator('[data-testid=ask-provider-sheet]');
   assert.equal(await sheet.locator('h2').innerText(), 'Your assistant', 'the same name as on AI Settings');
   await p.locator('[data-testid=provider-local]').click();
   // Everything AI does uses it: Do It for Me isn't there with Codex yet, and it says so.
-  await p.locator('[data-testid=agent-not-yet]', { hasText: /doesn't work with Codex harness \(a model on this Mac\) yet: it's coming soon/ }).waitFor();
+  await p.locator('[data-testid=agent-not-yet]', { hasText: /doesn't work with a model on this Mac yet/ }).waitFor();
   await p.locator('[data-testid=agent-not-yet] button[data-action=agent-not-yet-ok]').click();
   // What it needs is right under it: the server, its address, whether it answers, and the model.
   const detail = sheet.locator('[data-testid=provider-detail]');
-  // Codex only as the harness: said so, with no account.
-  assert.match(await sheet.locator('[data-testid=local-harness-note]').innerText(), /^Codex is only the harness here: it runs the lookups, and the model answering is the one in .* on this Mac\. No ChatGPT account or OpenAI key is used, and nothing leaves this Mac\.$/);
+  assert.doesNotMatch(await detail.innerText(), /harness|Codex|ChatGPT/, 'what it needs, not how it runs');
   await p.locator('[data-testid=ask-local-server]').selectOption('lmstudio');
   await p.waitForFunction(() => (document.querySelector('[data-testid=ask-local-url]') as HTMLInputElement | null)?.value.includes(':1234'));
   assert.equal((await askState()).settings.localUrl, 'http://localhost:1234/v1', 'its usual address');
@@ -90,11 +91,11 @@ test('Codex on a local model answers with no confirmation, shows its lookups, an
   assert.equal((await askState()).settings.localUrl, 'http://localhost:1234/v1');
   await p.locator('[data-testid=ask-local-url]').fill(`${models.url}/v1`);
   await p.locator('[data-testid=ask-local-url]').press('Enter');
-  await p.locator('[data-testid=ask-local-status]', { hasText: 'LM Studio is answering here.' }).waitFor();
-  await p.locator('[data-testid=provider-local]', { hasText: /LM Studio is running at 127\.0\.0\.1:\d+/ }).waitFor();
+  await p.locator('[data-testid=ask-local-status]', { hasText: 'LM Studio is running.' }).waitFor();
+  await p.locator('[data-testid=provider-local]', { hasText: 'LM Studio is running' }).waitFor();
   // One it has, picked: with none, Codex would download its own (gpt-oss, ~13 GB), so the box waits for one.
   assert.equal(await p.locator('[data-testid=ask-model] option:checked').innerText(), 'Pick one LM Studio has');
-  await p.locator('[data-testid=agent-need]', { hasText: /Pick one of the models LM Studio has \((qwen-test|gpt-oss:20b), (qwen-test|gpt-oss:20b)\)\. With none picked, Codex would download its own/ }).waitFor();
+  await p.locator('[data-testid=agent-need]', { hasText: /Pick one of the models LM Studio has: (qwen-test|gpt-oss:20b), (qwen-test|gpt-oss:20b)\./ }).waitFor();
   await p.locator('[data-testid=ask-model]').selectOption('qwen-test');
   await look('ask-provider-sheet');
   await p.locator('[data-testid=ask-provider-sheet] button', { hasText: 'Done' }).click();
@@ -104,7 +105,7 @@ test('Codex on a local model answers with no confirmation, shows its lookups, an
   assert.equal(s.settings.localUrl, `${models.url}/v1`);
   assert.equal(s.settings.models.local, 'qwen-test');
   assert.match(await p.locator('[data-testid=ask-privacy]').innerText(), /nothing leaves it/);
-  assert.match(await p.locator('[data-testid=ask-provider]').innerText(), /Codex harness\s*local model · qwen-test/);
+  assert.match(await p.locator('[data-testid=ask-provider]').innerText(), /^A model on this Mac\s*qwen-test$/);
 
   plan('codex', { notes: false, steps: [{ tool: 'search', input: { query: 'dinner', source: 'imessage' } }],
     answer: `## Dinner\nYou had dinner with **Grace** at Tasca.\n\n**How I know**\n- She asked about it [in your chat](record:${dinner}).` });
@@ -115,12 +116,8 @@ test('Codex on a local model answers with no confirmation, shows its lookups, an
   assert.equal(await p.locator('[data-testid=ask-input]').inputValue(), '');
   assert.equal(await p.locator('[data-testid=ask-answer] h4').innerText(), 'Dinner');
   assert.equal(await p.locator('[data-testid=ask-answer] strong').first().innerText(), 'Grace');
-  assert.match(await p.locator('[data-testid=ask-lookups]').innerText(), /Looked up 1 thing/);
-  await p.locator('.lookups-head').click();
-  assert.match(await p.locator('[data-testid=ask-lookup]').first().innerText(), /Search\s+"dinner" · source imessage/);
-  await p.locator('.lookup-row').first().click();
-  assert.match(await p.locator('.lookup-detail').innerText(), /Tasca/);
-  assert.match(await p.locator('.turn-meta').innerText(), /Codex harness \(local model\) · qwen-test/);
+  assert.doesNotMatch(await p.locator('[data-testid=ask-turn]').innerText(), /Looked up|search|imessage|qwen|harness|\d s\b/i, 'the question and the answer: not its lookups, its model or its time');
+  assert.equal(await p.locator('[data-testid=ask-unsure]').count(), 0, 'it looked');
   await look('ask-answer');
 
   // A cited message opens in its conversation, marked; its details are a click away.
@@ -177,7 +174,7 @@ test('Claude Code with an API key waits for its data settings to be confirmed, t
   assert.match(await p.locator('[data-testid=provider-anthropic]').innerText(), /An Anthropic API key\s*Key saved/);
 
   // Saved: the inline key field says so, and asks before taking it out.
-  assert.match(await p.locator('[data-testid=ask-provider-sheet] [data-testid=key-anthropic]').innerText(), /Saved, encrypted with your Keychain/);
+  assert.match(await p.locator('[data-testid=ask-provider-sheet] [data-testid=key-anthropic]').innerText(), /Saved in your Keychain/);
   await p.locator('[data-testid=ask-provider-sheet] button[data-action=key-remove]').click();
   await p.locator('[data-testid=key-remove-confirm]').getByText('Remove your Anthropic API key?').waitFor();
   await look('ask-key-remove-confirm');
@@ -203,15 +200,12 @@ test('Claude Code with an API key waits for its data settings to be confirmed, t
   assert.ok((await askState()).settings.retention.anthropic);
   // Checked: the line under the box reads as done.
   await p.locator('[data-testid=ask-privacy]', { hasText: /^Checked \w+ \d+: Anthropic keeps API requests 30 days at most\. Details$/ }).waitFor();
-  assert.match(await p.locator('.turn-meta').innerText(), /Claude Code \(API key\) · Sonnet 5\.5/);
   // Its data settings, opened from the agent sheet, go back to the sheet.
   await p.locator('[data-testid=ask-provider]').click();
   await p.locator('[data-testid=ask-provider-sheet] .privacy button.link', { hasText: 'Details' }).click();
   await p.locator('[data-testid=ask-retention] button', { hasText: 'Done' }).click();
   await p.locator('[data-testid=ask-provider-sheet]').waitFor();
   await p.locator('[data-testid=ask-provider-sheet] button', { hasText: 'Done' }).click();
-  await p.locator('.lookups-head').click();
-  assert.match(await p.locator('[data-testid=ask-lookup]').first().innerText(), /Database/);
 });
 
 test('stopping an answer', async () => {
@@ -220,7 +214,8 @@ test('stopping an answer', async () => {
   await p.locator('[data-testid=ask-input]').fill('Tell me everything');
   await p.locator('[data-testid=ask-send]').click();
   await p.locator('[data-testid=ask-stop]').waitFor();
-  await p.locator('[data-testid=ask-turn]').nth(1).locator('[data-testid=ask-lookups]').waitFor();
+  await p.locator('[data-testid=ask-turn]').nth(1).locator('[data-testid=ask-working]').waitFor();
+  await p.waitForTimeout(700); // past a double click on Send, which doesn't stop it
   await p.locator('[data-testid=ask-stop]').click();
   await p.locator('[data-testid=ask-turn]').nth(1).locator('.notice', { hasText: 'Stopped.' }).waitFor({ timeout: 10_000 });
   await p.locator('[data-testid=ask-send]').waitFor();
@@ -240,15 +235,12 @@ test('lookups an agent gets wrong come back in plain words, through Claude Code\
   await p.locator('[data-testid=ask-input]').fill('Anything odd?');
   await p.locator('[data-testid=ask-send]').click();
   await p.locator('[data-testid=ask-answer]', { hasText: 'Nothing like that.' }).waitFor({ timeout: 60_000 });
-  const turn = p.locator('[data-testid=ask-turn]').last();
-  await turn.locator('.lookups-head').click();
-  const lookups = turn.locator('[data-testid=ask-lookup]');
-  assert.equal(await lookups.count(), 6);
-  const said: string[] = [];
-  for (let i = 0; i < 6; i++) {
-    await lookups.nth(i).locator('.lookup-row').click();
-    said.push(await lookups.nth(i).locator('.lookup-detail .out').innerText());
-  }
+  await p.locator('[data-testid=ask-send]').waitFor(); // done, not just shown
+  const { id } = (await askApi({ op: 'list' }) as { id: string }[])[0];
+  const { conversation } = await askApi({ op: 'get', id }) as { conversation: { turns: { events: { t: string; text: string; error?: boolean }[] }[] } };
+  const results = conversation.turns.at(-1)!.events.filter((e) => e.t === 'tool_result');
+  assert.equal(results.length, 6);
+  const said = results.map((e) => e.text);
   assert.match(said[0], /^Search error: unterminated string/);
   assert.match(said[1], /after isn't a date or time: write it like 2024-05-01/);
   assert.match(said[2], /there's no source nosuchapp\. The library's sources: calendar, documents, imessage, photos/);
@@ -256,8 +248,7 @@ test('lookups an agent gets wrong come back in plain words, through Claude Code\
   assert.match(said[4], /sql needs an object of arguments/);
   assert.match(said[5], /not authorized/);
   for (const s of said) assert.doesNotMatch(s, /Traceback|File "/, 'never a traceback');
-  assert.match(await lookups.nth(3).locator('.lookup-what').innerText(), /^by time · after 2026-04-01/, 'a search with no words, said plainly');
-  assert.equal(await lookups.locator('.lookup-time', { hasText: 'failed' }).count(), 5, 'all but the search that found nothing, and said why');
+  assert.equal(results.filter((e) => e.error).length, 5, 'all but the search that found nothing, and said why');
 });
 
 test('without its key, the box says so and fixes it in place, and nothing is sent', async () => {
@@ -271,7 +262,7 @@ test('without its key, the box says so and fixes it in place, and nothing is sen
   await sheet.locator('[data-testid=provider-openai]', { hasText: 'Needs a key' }).waitFor();
   await sheet.locator('[data-testid=ask-key]').waitFor();
   assert.equal(await sheet.locator('[data-testid=ask-key]').evaluate((e) => e === document.activeElement), true);
-  assert.match(await sheet.locator('[data-testid=key-openai]').innerText(), /Paste it here\. It's kept encrypted with your Mac's Keychain\. Make one at platform\.openai\.com\./);
+  assert.match(await sheet.locator('[data-testid=key-openai]').innerText(), /Paste it here\. It's kept in your Keychain\. Make one at platform\.openai\.com\./);
   await look('ask-sheet-openai-key');
   await sheet.locator('button', { hasText: 'Done' }).click();
   const need = p.locator('[data-testid=agent-need]');
@@ -305,7 +296,7 @@ test('a local model whose server isn\'t answering holds the question until it is
   const p = run.page;
   await askApi({ op: 'settings', patch: { provider: 'local', localUrl: 'http://127.0.0.1:9/v1' } });
   const need = p.locator('[data-testid=agent-need]');
-  await need.locator('[data-testid=agent-need-text]', { hasText: 'Nothing is answering at 127.0.0.1:9. Open LM Studio, then try again.' }).waitFor();
+  await need.locator('[data-testid=agent-need-text]', { hasText: 'LM Studio isn\'t running. Open it, then try again.' }).waitFor();
   await p.locator('[data-testid=ask-provider-needs]').waitFor();
   await p.locator('[data-testid=ask-input]').fill('Anything?');
   assert.equal(await p.locator('[data-testid=ask-send]').isDisabled(), true);
@@ -401,64 +392,55 @@ test('a question asked while scrolled up is shown; leaving Ask and coming back o
   assert.equal(await p.locator('[data-testid=ask-row].selected .n').innerText(), 'Who did I text most?');
 });
 
-test('its thinking shows as it thinks, folds into a line once the answer starts, and opens again; the lookups keep their place', async () => {
+test('while it works: a silly word, not what it does; an answer it looked nothing up for says so, and can be tried again', async () => {
   const p = run.page;
+  // This conversation has looked nothing up so far. The answer is about you, so it says so, on this turn and on the first;
+  // only the latest can be tried again. The ones that aren't about you say nothing.
+  plan('claude', { notes: false, answer: 'You have 40 calendar events.', steps: [] });
+  await p.locator('[data-testid=ask-input]').fill('How many events do I have?');
+  await p.locator('[data-testid=ask-input]').press('Enter');
+  const turn = p.locator('[data-testid=ask-turn]').last();
+  const unsure = turn.locator('[data-testid=ask-unsure]');
+  await unsure.waitFor({ timeout: 30_000 });
+  assert.match(await unsure.innerText(), /^This may not be from your data\.\s*Try Again$/);
+  const shown = async () => (await unsure.boundingBox())!.y + (await unsure.boundingBox())!.height <= (await p.locator('.composer').boundingBox())!.y;
+  for (let i = 0; i < 20 && !(await shown()); i++) await new Promise((x) => setTimeout(x, 100));
+  assert.equal(await shown(), true, 'in view, not under the box you type in');
+  assert.equal(await p.locator('[data-testid=ask-unsure]').count(), 2);
+  assert.equal(await p.locator('[data-testid=ask-unsure] button').count(), 1);
+  assert.equal(await p.locator('[data-testid=ask-turn]').first().locator('[data-testid=ask-unsure]').innerText(), 'This may not be from your data.');
+  await look('ask-unsure');
+
+  const turns = await p.locator('[data-testid=ask-turn]').count();
   plan('claude', { notes: false, answer: 'You have 2 calendar events.', steps: [
     { think: 'Counting the calendar events first.' },
     { tool: 'sql', input: { query: "select count(*) from records where source = 'calendar'" } },
     { think: 'Two rows came back, so two events.' }, { sleep: 3 },
   ] });
-  await p.locator('[data-testid=ask-input]').fill('How many events, thought through?');
-  await p.locator('[data-testid=ask-input]').press('Enter');
-  const turn = p.locator('[data-testid=ask-turn]').last();
-  const thinking = turn.locator('[data-testid=ask-thinking]');
-  const head = thinking.locator('[data-testid=ask-thinking-head]');
-  const thoughts = thinking.locator('[data-testid=ask-thoughts]');
-  // While it thinks: open, its words as they come, with the lookup it made in between where it came.
-  await thoughts.locator('p', { hasText: 'Two rows came back, so two events.' }).waitFor({ timeout: 30_000 });
-  assert.equal(await head.innerText(), 'Thinking…');
-  assert.equal(await head.getAttribute('aria-expanded'), 'true');
-  assert.match(await thoughts.innerText(), /^Counting the calendar events first\.\s+Looked up 1 thing\s+Two rows came back, so two events\.$/);
-  assert.equal(await turn.locator('.thinking').count(), 0, 'said once, by the block');
-  assert.ok((await thinking.boundingBox())!.y < (await turn.locator('[data-testid=ask-lookups]').boundingBox())!.y, 'above the lookups');
-  await look('ask-thinking-live');
-
-  // The answer: the thinking folds into one line, out of its way.
+  await unsure.locator('button[data-action=ask-retry]').click();
+  const word = turn.locator('[data-testid=ask-working] .verb');
+  await word.waitFor({ timeout: 30_000 });
+  const one = await word.innerText();
+  assert.ok(VERBS.some((v) => one === `${v}…`), one);
+  await p.waitForFunction((x) => { const t = document.querySelector('[data-testid=ask-working] .verb')?.textContent; return !!t && t !== x; }, one);
+  await look('ask-working');
   await turn.locator('[data-testid=ask-answer]', { hasText: 'You have 2 calendar events.' }).waitFor({ timeout: 30_000 });
   await p.locator('[data-testid=ask-send]').waitFor(); // done, not just shown
-  assert.match(await head.innerText(), /^Thought for (a moment|\d+ s)$/);
-  assert.equal(await head.getAttribute('aria-expanded'), 'false');
-  await thoughts.waitFor({ state: 'hidden' });
-  assert.doesNotMatch(await turn.locator('[data-testid=ask-answer]').innerText(), /Counting|Two rows/, 'the thinking isn\'t the answer');
-  assert.match(await turn.locator('[data-testid=ask-lookups]').innerText(), /Looked up 1 thing/);
-  await look('ask-thinking-folded');
-  // Opened again, it's all there; and it folds back.
-  await head.click();
-  // (Its words, not just the box: with Reduce Motion in a window off screen, they show a moment after it.)
-  await thoughts.locator('p', { hasText: 'Two rows came back' }).waitFor({ state: 'visible' });
-  assert.match(await thoughts.innerText(), /Counting the calendar events first\.\s+Looked up 1 thing\s+Two rows came back/);
-  await look('ask-thinking-open');
-  await head.click();
-  await thoughts.waitFor({ state: 'hidden' });
+  assert.equal(await p.locator('[data-testid=ask-turn]').count(), turns, 'in its place');
+  // The question and the answer, and nothing of how it was made: that's kept with the conversation.
+  assert.match(await turn.innerText(), /^How many events do I have\?\s+You have 2 calendar events\.(\s*\(had history\))?$/);
+  const { conversation } = await askApi({ op: 'get', id: (await askApi({ op: 'list' }) as { id: string; title: string }[]).find((c) => c.title === 'Who did I text most?')!.id }) as { conversation: { turns: { events: { t: string; text?: string }[] }[] } };
+  const kept = conversation.turns.at(-1)!.events;
+  assert.deepEqual(kept.map((e) => e.t), ['thinking', 'tool', 'tool_result', 'thinking', 'text']);
+  assert.equal(kept[0].text, 'Counting the calendar events first.');
 
-  // Codex's reasoning, a summary at a time, the same way. Closed and opened again while it works, it stays open.
-  await askApi({ op: 'settings', patch: { provider: 'codex' } });
-  plan('codex', { notes: false, answer: 'Mostly Grace.', steps: [
-    { think: '**Looking through your texts**\n\nCounting who wrote the most.' }, { tool: 'search', input: { query: 'Grace' } }, { sleep: 4 }] });
-  await p.locator('[data-testid=ask-input]').fill('Who wrote the most?');
+  // Asked on from there, an answer can rest on what was looked up already: no doubt.
+  plan('claude', { notes: false, answer: 'You have two.', steps: [] });
+  await p.locator('[data-testid=ask-input]').fill('In words?');
   await p.locator('[data-testid=ask-input]').press('Enter');
-  const codex = p.locator('[data-testid=ask-turn]').last();
-  const codexHead = codex.locator('[data-testid=ask-thinking-head]');
-  await codex.locator('[data-testid=ask-thinking].open').waitFor({ timeout: 30_000 });
-  await codexHead.click();
-  await codex.locator('[data-testid=ask-thinking]:not(.open)').waitFor();
-  await codexHead.click();
-  await codex.locator('[data-testid=ask-answer]', { hasText: 'Mostly Grace.' }).waitFor({ timeout: 30_000 });
+  await p.locator('[data-testid=ask-answer]', { hasText: 'You have two.' }).waitFor({ timeout: 30_000 });
   await p.locator('[data-testid=ask-send]').waitFor();
-  assert.equal(await codexHead.getAttribute('aria-expanded'), 'true', 'as you left it');
-  await codex.locator('[data-testid=ask-thoughts] strong', { hasText: 'Looking through your texts' }).waitFor({ state: 'visible' });
-  assert.match(await codex.locator('[data-testid=ask-thoughts]').innerText(), /Counting who wrote the most\./);
-  await askApi({ op: 'settings', patch: { provider: 'claude-code' } });
+  assert.equal(await p.locator('[data-testid=ask-turn]').last().locator('[data-testid=ask-unsure]').count(), 0);
 });
 
 test('conversations are there after a restart', async () => {

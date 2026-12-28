@@ -7,10 +7,10 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { DESKTOP, launch, type Running, type Sandbox, sandbox, sandboxEnv } from './harness.ts';
+import { PY } from '../python.ts';
 
 let sb: Sandbox;
 let run: Running;
-const PY = process.env.UMP_PYTHON || '/usr/local/bin/python3';
 
 before(async () => {
   sb = sandbox();
@@ -46,8 +46,14 @@ test('moving and sleep: rings for every month and day, the biggest days, the wee
   assert.equal(await rows.first().locator('button.mr-cell').count(), 1, 'one month with steps');
   assert.match(await rows.first().innerText(), /2025[\s\S]*km/);
   // Pointing at the ring says the month; clicking it opens the year, as days.
-  await rows.first().locator('button.mr-cell').hover();
-  await p.locator('.viz-tip', { hasText: 'Mar 2025' }).waitFor();
+  // Again if the page moved under the pointer while it was still drawing.
+  const tip = p.locator('.viz-tip', { hasText: 'Mar 2025' });
+  for (let i = 0; i < 5 && !(await tip.isVisible()); i++) {
+    await p.mouse.move(0, 0);
+    await rows.first().locator('button.mr-cell').hover();
+    await tip.waitFor({ timeout: 5_000 }).catch(() => {});
+  }
+  await tip.waitFor({ timeout: 5_000 });
   await rows.first().locator('button.mr-cell').click();
   assert.equal(await p.inputValue('[data-testid=movement-year]'), '2025');
   const days = p.locator('[data-testid=day-ring]');

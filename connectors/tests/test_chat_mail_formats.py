@@ -44,7 +44,7 @@ class Base(unittest.TestCase):
         self.home.mkdir()
         self.imports.mkdir(parents=True)
         (self.corpus / "identity.json").write_text(json.dumps({"names": ["Ada Lovelace"], "emails": ["ada@example.com"],
-                                                               "usernames": ["ada_l"]}))
+                                                               "usernames": ["ada_l"], "phones": ["+14155550100"]}))
 
     def files(self, root, files):
         for name, x in files.items():
@@ -143,6 +143,8 @@ class SlackTests(Base):
         self.assertEqual((say_(6)["author"], say_(6)["text"], say_(6)["meta"]["bot"], say_(6).get("is_me")),
                          ("Deploy Bot", "prod\nDeploy #42 finished", True, False))
         self.assertEqual(say_(7)["text"], "[file: Q1 plan]\n[a file Slack no longer keeps]")
+        self.assertEqual(say_(7)["meta"]["attachments"], ["Q1 plan"])
+        self.assertNotIn("files", say_(7)["meta"], "a file's title is words, not a place on this Mac")
         self.assertEqual(say_(8)["text"], "Hello @Ada Lovelace, see this (https://example.com)")
         self.assertEqual(say_(9)["kind"], "event")
         self.assertEqual((say_(10)["meta"]["tier"], say_(10)["author"]), ("deleted", "Slackbot"))
@@ -175,6 +177,27 @@ class SlackTests(Base):
         self.run_import()
         by = {r["text"]: r["author"] for r in self.of("slack")}
         self.assertEqual(by, {"org-wide hello": "Theo Laurent", "from Lumen": "Theo Laurent", "from Acme": "Wile E. Coyote"})
+
+    def test_a_channel_renamed_since_and_another_workspaces_of_the_same_name(self):
+        first = [say(0, "U02", "Leeks?"), say(1, "U02", "The code is 4417", thread_ts=ts(1), reply_count=1), say(2, "U01", "Lunch at 1?"), say(3, "U01", "ok")]
+        later = [say(0, "U02", "Leeks?", reactions=[{"name": "tada", "users": ["U01"], "count": 1}]),
+                 say(1, "USLACKBOT", "This message was deleted.", subtype="tombstone", thread_ts=ts(1), reply_count=1),
+                 say(2, "U01", "Lunch at 2?", edited={"user": "U01", "ts": ts(50)}), say(3, "U01", "ok"),
+                 say(4, "USLACKBOT", "This message was deleted.", subtype="tombstone", thread_ts=ts(4), reply_count=1)]
+        lists = lambda cid, name: {"users.json": USERS, "channels.json": [{"id": cid, "name": name}]}  # noqa: E731
+        self.zip("slack/Lumen Slack export Jan 1 2026 - Feb 28 2026.zip", {**lists("C01", "garden"), "garden/2026-01-05.json": later})
+        self.zip("slack/Lumen Slack export Jan 1 2026 - Jan 31 2026.zip", {**lists("C01", "general"), "general/2026-01-05.json": first})
+        self.zip("slack/Acme Slack export Jan 1 2026 - Mar 31 2026.zip", {**lists("C77", "general"), "general/2026-01-05.json": [say(5, "U02", "from Acme")],
+                                                                         "general/2026-01-06.json": "[{cut short"})
+        self.run_import()
+        lumen = {r["text"]: r for r in self.thread("slack", "general")}
+        self.assertEqual({r["thread_name"] for r in lumen.values()}, {"#garden"}, "one channel, by its name now")
+        self.assertEqual(sorted(lumen), ["Leeks?", "Lunch at 1?", "Lunch at 2?", "The code is 4417", "This message was deleted.", "ok"])
+        self.assertEqual(lumen["Leeks?"]["meta"]["reactions"], {"tada": 1})
+        self.assertEqual((lumen["The code is 4417"]["author"], lumen["The code is 4417"]["meta"]["deleted"]), ("Theo Laurent", True))
+        self.assertEqual((lumen["Lunch at 1?"]["meta"]["tier"], lumen["Lunch at 1?"]["meta"]["replaced_by"]), ("superseded", lumen["Lunch at 2?"]["id"]))
+        self.assertEqual([(r["text"], r["thread_name"]) for r in self.thread("slack", "C77")], [("from Acme", "#general")])
+        self.assertEqual(self.manifest["slack"]["notes"], {"unread_files": 1})
 
     def test_days_without_lists_and_damaged_files_stop_nothing(self):
         # One member's export (or slackdump's) can have the days and nothing else: who wrote each is in the message.
@@ -258,11 +281,13 @@ class WhatsAppTests(Base):
             ("1/2/24", "3:06 PM", "Cal Rowan", "<Media omitted>"),
             ("1/2/24", "3:07 PM", "Ada Lovelace", "Great: plant them Sunday"),
             ("1/2/24", "3:08 PM", None, "Your security code with Cal Rowan changed. Tap to learn more."),
-            ("1/2/24", "3:09 PM", "Cal Rowan", "ok"))})
+            ("1/2/24", "3:09 PM", "Cal Rowan", "ok"),
+            ("1/2/24", "3:10 PM", "Cal Rowan", "Messages and calls are end-to-end encrypted? Really?"))})
         self.run_import()
         msgs = self.thread("whatsapp_export", "Cal Rowan")
         self.assertEqual([(m["author"], m["text"]) for m in msgs], [
-            ("Cal Rowan", "Seeds arrived"), ("Cal Rowan", "<Media omitted>"), ("me", "Great: plant them Sunday"), ("Cal Rowan", "ok")])
+            ("Cal Rowan", "Seeds arrived"), ("Cal Rowan", "<Media omitted>"), ("me", "Great: plant them Sunday"), ("Cal Rowan", "ok"),
+            ("Cal Rowan", "Messages and calls are end-to-end encrypted? Really?")])
         self.assertEqual(msgs[0]["ts"], "2024-01-02T20:05:00Z")
         events = self.thread("whatsapp_export", "Cal Rowan", "event")
         self.assertEqual(len(events), 2)
@@ -413,6 +438,103 @@ class WhatsAppTests(Base):
                                                                      ("1/2/24", "3:06 PM", "Pia", "z"))})
         self.run_import()
         self.assertEqual(sorted({m["thread"] for m in self.of("whatsapp_export")}), ["Olga", "Pia", "nora"])
+
+    def test_you_start_every_message_the_same_way(self):
+        # Three of your lines that go on "TODO: " are yours, not those of someone called "Ada Lovelace: TODO"; so are the
+        # other person's, by the chat's name.
+        self.files("whatsapp", {"WhatsApp Chat with Bea.txt": android(
+            ("1/14/24", "3:01 PM", "Ada Lovelace", "TODO: bread"), ("1/14/24", "3:02 PM", "Bea", "Done: bread"),
+            ("1/14/24", "3:03 PM", "Ada Lovelace", "TODO: jam"), ("1/14/24", "3:04 PM", "Bea", "Done: jam"),
+            ("1/14/24", "3:05 PM", "Ada Lovelace", "TODO: tea"), ("1/14/24", "3:06 PM", "Bea", "Done: tea"))})
+        self.run_import()
+        msgs = self.thread("whatsapp_export", "Bea")
+        self.assertEqual([m["author"] for m in msgs], ["me", "Bea"] * 3)
+        self.assertEqual([m["text"] for m in msgs], ["TODO: bread", "Done: bread", "TODO: jam", "Done: jam", "TODO: tea", "Done: tea"])
+
+    def test_you_by_your_number(self):
+        # A phone without you in its contacts writes your number, with marks around it on some; another number isn't you.
+        self.zip("whatsapp/WhatsApp Chat - Book Club.zip", {"_chat.txt": ios(
+            ("1/14/24", "3:01:00 PM", "\u202a+1 (415) 555\u2011 0100\u202c", "My blue scarf"), ("1/14/24", "3:02:00 PM", "+1 415 555 0123", "Here"),
+            ("1/14/24", "3:03:00 PM", "Bea", "Found it"))})
+        self.run_import()
+        self.assertEqual([(m["author"], m["is_me"]) for m in self.thread("whatsapp_export", "Book Club")],
+                         [("me", True), ("+1 415 555 0123", False), ("Bea", False)])
+
+    def test_the_same_chat_with_and_without_its_media(self):
+        # Android and an iPhone, the export with media first or last: a photo is one message, with its file and caption.
+        pic, notice = "IMG-20240114-WA0001.jpg", ("1/14/24", "3:00 PM", None, 'You changed the subject from "Tea" to "Kites"')
+        heads = [("1/14/24", "3:04 PM", "Jin")] * 3
+        without = [notice, (*heads[0], "Look"), (*heads[1], "<Media omitted>\nLake"), (*heads[2], "<Media omitted>")]
+        withit = [notice, (*heads[0], "Look"), (*heads[1], f"{pic} (file attached)\nLake"), (*heads[2], "PTT-2.opus (file attached)")]
+        later = ("1/15/24", "9:00 AM", "Ada Lovelace", "Lovely")
+        for name, first, last in (("Kites", without, withit), ("Boats", withit, without)):
+            for file, lines in ((f"WhatsApp Chat with {name}.zip", first), (f"WhatsApp Chat with {name} (1).zip", [*last, later])):
+                self.zip(f"whatsapp/{file}", {f"WhatsApp Chat with {name}.txt": android(*lines),
+                                              **({pic: b"\xff\xd8\xff lake", "PTT-2.opus": b"OggS"} if lines[:4] == withit else {})})
+        photo = "00000012-PHOTO-2024-01-14-15-04-05.jpg"
+        who = ("1/14/24", "3:04:05 PM", "Bea")
+        self.zip("whatsapp/WhatsApp Chat - Bea.zip", {"_chat.txt": ios((*who, f"{LRM}image omitted"), ("1/14/24", "3:05:00 PM", "Bea", "ha"), later)})
+        self.zip("whatsapp/WhatsApp Chat - Bea (1).zip", {photo: b"\xff\xd8\xff bea", "_chat.txt": ios(
+            (*who, f"{LRM}<attached: {photo}>"), ("1/14/24", "3:05:00 PM", "Bea", "ha"), later)})
+        self.run_import()
+        for name in ("Kites", "Boats"):
+            msgs = self.thread("whatsapp_export", name)
+            self.assertEqual({m["text"]: len(m.get("meta", {}).get("files") or []) for m in msgs},
+                             {"Look": 0, f"{pic} (file attached)\nLake": 1, "PTT-2.opus (file attached)": 1, "Lovely": 0}, name)
+            self.assertEqual(len(msgs), 4)
+            self.assertEqual(len(self.thread("whatsapp_export", name, "event")), 1)
+        bea = self.thread("whatsapp_export", "Bea")
+        self.assertEqual([(m["author"], len(m.get("meta", {}).get("files") or [])) for m in bea], [("Bea", 1), ("Bea", 0), ("me", 0)])
+
+    def test_a_message_edited_or_deleted_since_the_last_export(self):
+        self.zip("whatsapp/WhatsApp Chat - Bea.zip", {"_chat.txt": ios(
+            ("1/14/24", "3:01:00 PM", "Bea", "Lunch at 1?"), ("1/14/24", "3:02:00 PM", "Ada Lovelace", "The code is 4417"),
+            ("1/14/24", "3:03:00 PM", "Bea", "ok"))})
+        self.zip("whatsapp/WhatsApp Chat - Bea (1).zip", {"_chat.txt": ios(
+            ("1/14/24", "3:01:00 PM", "Bea", f"Lunch at 2? {LRM}<This message was edited>"),
+            ("1/14/24", "3:02:00 PM", "Ada Lovelace", f"{LRM}You deleted this message."), ("1/14/24", "3:03:00 PM", "Bea", "ok"),
+            ("1/14/24", "3:04:00 PM", "Bea", "See you"))})
+        self.run_import()
+        msgs = {m["text"]: m for m in self.thread("whatsapp_export", "Bea")}
+        self.assertEqual(sorted(msgs), ["Lunch at 1?", "Lunch at 2?", "See you", "The code is 4417", "ok"], "what was said is kept")
+        self.assertEqual(msgs["Lunch at 1?"]["meta"], {"tier": "superseded", "replaced_by": msgs["Lunch at 2?"]["id"]})
+        self.assertEqual(msgs["Lunch at 2?"]["meta"], {"edited": True})
+
+    def test_a_group_and_a_contact_with_another_name_now(self):
+        # Between two exports the group was renamed, and one of its people saved: before, a number. Then a chat with a
+        # contact who was saved since; and two people who were each sent the same greetings, who aren't one.
+        crew = [("1/14/24", "3:00 PM", None, 'Bea created group "Tea"'), ("1/14/24", "3:01 PM", "Bea", "Pier 5?"),
+                ("1/14/24", "3:02 PM", "+1 415 555 0123", "ok"), ("1/14/24", "3:02 PM", "Ada Lovelace", "ok"), ("1/14/24", "3:03 PM", "+1 415 555 0123", "Bring pears")]
+        saved = [(d, t, "Cal" if who and who[0] == "+" else who, x) for d, t, who, x in crew]
+        self.files("whatsapp", {"WhatsApp Chat with Tea.txt": android(*crew),
+                                "WhatsApp Chat with Supper.txt": android(*saved, ("1/15/24", "9:00 AM", "Cal", "Supper instead?"))})
+        dot = [("1/14/24", f"4:0{i} PM", who, x) for i, (who, x) in enumerate((("Dot", "Hi, it's Dot"), ("Ada Lovelace", "Saved!"), ("Dot", "Kites?")))]
+        number = "+1 415 555 0199"
+        self.files("whatsapp", {f"WhatsApp Chat with {number}.txt": android(*((d, t, number if who == "Dot" else who, x) for d, t, who, x in dot)),
+                                "WhatsApp Chat with Dot.txt": android(*dot, ("1/15/24", "9:01 AM", "Dot", "Today?"))})
+        wishes = [("1/1/24", f"12:0{i} AM", "Ada Lovelace", x) for i, x in enumerate(("Happy new year!", "To a good one", "Bye"))]
+        self.files("whatsapp", {"WhatsApp Chat with Eve.txt": android(*wishes), "WhatsApp Chat with Fay.txt": android(*wishes)})
+        self.run_import()
+        tea = self.thread("whatsapp_export", "Tea")
+        self.assertEqual({m["thread_name"] for m in tea}, {"Supper"})
+        self.assertEqual(sorted((m["author"], m["text"]) for m in tea), [("Bea", "Pier 5?"), ("Cal", "Bring pears"), ("Cal", "Supper instead?"), ("Cal", "ok"), ("me", "ok")])
+        self.assertEqual(tea[0]["participants"], ["Ada Lovelace", "Bea", "Cal"])
+        self.assertEqual([(m["author"], m["text"], m["thread_name"]) for m in self.thread("whatsapp_export", number)],
+                         [("Dot", "Hi, it's Dot", "Dot"), ("me", "Saved!", "Dot"), ("Dot", "Kites?", "Dot"), ("Dot", "Today?", "Dot")])
+        self.assertEqual([len(self.thread("whatsapp_export", x)) for x in ("Eve", "Fay")], [3, 3])
+        self.assertEqual(sorted({m["thread"] for m in self.of("whatsapp_export")}), [number, "Eve", "Fay", "Tea"])
+
+    def test_dates_that_dont_say_which_way_round_they_are(self):
+        # A British phone: Bea's chat has a 14th in it, so its dates are day first, and so are those of its export from
+        # the week before, and of the other chat this phone exported. A chat in another phone's style isn't read by it.
+        first = [("05/01/2024", "15:01", "Bea", "Leeks?"), ("05/01/2024", "15:02", "Ada Lovelace", "Yes"), ("05/01/2024", "15:03", "Bea", "Good")]
+        self.files("whatsapp", {"WhatsApp Chat with Bea.txt": android(*first), "WhatsApp Chat with Bea (1).txt": android(*first, ("14/01/2024", "15:01", "Bea", "More?")),
+                                "WhatsApp Chat with Cal.txt": android(*((d, t, "Cal", f"{x} Beets.") for d, t, _, x in first)),
+                                "WhatsApp Chat with Dot.txt": android(*(("5/1/24", "3:01 PM", "Dot", x) for x in ("a", "b", "c")))})
+        self.run_import()
+        self.assertEqual([m["ts"][:10] for m in self.thread("whatsapp_export", "Bea")], ["2024-01-05"] * 3 + ["2024-01-14"])
+        self.assertEqual({m["ts"][:10] for m in self.thread("whatsapp_export", "Cal")}, {"2024-01-05"})
+        self.assertEqual({m["ts"][:10] for m in self.thread("whatsapp_export", "Dot")}, {"2024-05-01"})
 
 
 # ---------------------------------------------------------------- Reddit

@@ -1,7 +1,7 @@
 // Homecoming with its window closed (main/background.ts): what the menu bar lists as needing you, and opening at login.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { dailyRead, loginItemWanted, trayNeeds } from '../../src/main/background.ts';
+import { dailyRead, loginItemWanted, longAgo, trayNeeds } from '../../src/main/background.ts';
 import { hoursAgo, state, views } from './helpers.ts';
 
 test('the menu bar lists what needs you, most pressing first, Claude\'s questions as such', () => {
@@ -32,4 +32,14 @@ test('the daily read waits for the charger and runs in the background; a first r
   assert.equal(dailyRead([now - day, now - 2 * day], now, true), 'later', 'on battery: once it is plugged in');
   assert.equal(dailyRead([now - day], now, false), 'background', 'plugged in: at background priority');
   assert.equal(dailyRead([now - day, now - 4 * day], now, true), 'background', 'but not more than three days later');
+});
+
+test('a time ahead of now, from a clock that was wrong, does not put off the next read or look for updates', () => {
+  const now = Date.parse('2026-03-01T12:00:00Z');
+  const day = 24 * 3600_000;
+  assert.equal(longAgo(now - 2 * day, day, now), true);
+  assert.equal(longAgo(now - 1000, day, now), false);
+  assert.equal(longAgo(now + 60_000, day, now), false, 'a minute ahead is the clock being set, not wrong');
+  assert.equal(longAgo(now + 400 * day, day, now), true);
+  assert.equal(dailyRead([now + 400 * day], now, true), 'background', 'on battery too');
 });

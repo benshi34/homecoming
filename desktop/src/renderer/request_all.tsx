@@ -16,8 +16,7 @@ import { AiMark, Banner, Button, GroupRow, Sheet, Spinner } from './ui.tsx';
 
 const names = (vs: SourceView[]) => vs.map((v) => v.name).join(', ');
 
-// onAsked: Claude has started on them (the Setup Assistant moves on then).
-export function RequestAllSheet({ snap, onClose, onJump, onAsked }: { snap: Snapshot; onClose: () => void; onJump: (id: string) => void; onAsked?: () => void }) {
+export function RequestAllSheet({ snap, onClose, onJump }: { snap: Snapshot; onClose: () => void; onJump: (id: string) => void }) {
   const plan = requestPlan(snap.sources);
   const [checking, setChecking] = useState(true);
   const [optIn, setOptIn] = useState(false);
@@ -28,7 +27,7 @@ export function RequestAllSheet({ snap, onClose, onJump, onAsked }: { snap: Snap
     void api.action('*', 'check-sign-ins').finally(() => setChecking(false));
   };
   useEffect(check, []);
-  const ask = () => void api.action('*', 'request-all', { ids: plan.claude.map((v) => v.id) }).then((r) => r.ok && (onAsked ? onAsked() : onClose()));
+  const ask = () => void api.action('*', 'request-all', { ids: plan.claude.map((v) => v.id) }).then((r) => r.ok && onClose());
   const agentOn = snap.settings.aiOn === true && !!snap.settings.agentExports;
   // Why one is yours to do, though Claude could ask for it: in the words AI Settings uses.
   const ag = snap.setup?.agent;

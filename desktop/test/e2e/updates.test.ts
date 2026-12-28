@@ -17,6 +17,7 @@ import { DESKTOP, launch, readJson, type Running, type Sandbox, sandbox, sandbox
 const VERSION = readJson(path.join(DESKTOP, 'package.json')).version as string;
 const NEWER = '9.9.0';
 let changelog = `# What's new in Homecoming\n\n## ${NEWER}\n\n- **Something new:** it does this now.\n\n## ${VERSION}\n\n- **What you have.**\n`;
+let released = NEWER; // what a downloaded copy's Update would get: the latest release, which can be behind the changelog
 let asked = 0;
 let server: http.Server;
 let url = '';
@@ -25,6 +26,7 @@ const runs: Running[] = [];
 
 before(async () => {
   server = http.createServer((req, res) => {
+    if (req.url === '/release.json') return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ currentRelease: released, releases: [] }));
     asked++;
     res.writeHead(200, { 'content-type': 'text/plain' }).end(changelog);
   });
@@ -47,10 +49,10 @@ const status = a[a.indexOf('--status') + 1];
 fs.writeFileSync(${JSON.stringify(path.join(sb.root, 'args.json'))}, JSON.stringify({ args: a, cwd: process.cwd() }));
 const say = (s) => fs.writeFileSync(status, JSON.stringify(s));
 console.log('Getting the new version from GitHub (origin/main)…');
-say({ state: 'running', step: 'Building Homecoming ${NEWER} and putting it in Applications (about five minutes)…' });
+say({ state: 'running', step: 'Putting it together (about five minutes)…' });
 await new Promise((r) => setTimeout(r, 2500));
 console.log('== Python: it stopped here');
-say({ state: 'failed', message: "The code is updated, but Homecoming wasn't built (what went wrong is above). Click Try Again to try once more." });
+say({ state: 'failed', message: "The new version couldn't be put together, so you still have the one you had. Click Try Again." });
 `);
   if (git) {
     execFileSync('git', ['init', '-q', dir]);
@@ -67,7 +69,7 @@ function box(state: object = {}) {
   return sb;
 }
 async function start(sb: Sandbox, extra: Record<string, string> = {}) {
-  const r = await launch(sandboxEnv(sb, { UMP_NO_AUTORUN: '1', UMP_UPDATE_URL: url, ...extra }));
+  const r = await launch(sandboxEnv(sb, { UMP_NO_AUTORUN: '1', UMP_UPDATE_URL: url, UMP_UPDATE_FEED: url.replace('CHANGELOG.md', 'release.json'), ...extra }));
   runs.push(r);
   return r;
 }
@@ -91,12 +93,13 @@ test('found at launch: said once, in the sidebar; its sheet; Update runs on its 
   const sheet = run.page.locator('[data-testid=update]');
   await sheet.waitFor({ timeout: 10_000 });
   assert.deepEqual(await sheet.locator('[data-version]').evaluateAll((els) => els.map((e) => e.getAttribute('data-version'))), [NEWER], 'what\'s new since this one');
-  assert.match(await sheet.innerText(), new RegExp(`You have ${VERSION.replace(/\./g, '\\.')}[\\s\\S]*Something new: it does this now[\\s\\S]*builds it from`));
+  assert.match(await sheet.innerText(), new RegExp(`You have ${VERSION.replace(/\./g, '\\.')}[\\s\\S]*Something new: it does this now[\\s\\S]*It takes about five minutes`));
+  assert.doesNotMatch(await sheet.innerText(), /Terminal|npm/, 'no Terminal while the button can do it');
   await shot(run.page, 'update-sheet');
 
   await sheet.locator('button[data-action=update-start]').click();
   await run.page.locator('[data-testid=update-step]').waitFor({ timeout: 10_000 });
-  await until(run.page, 'building', (x) => !!x.update?.run?.step?.startsWith('Building Homecoming'), 10_000);
+  await until(run.page, 'building', (x) => !!x.update?.run?.step?.startsWith('Putting it together'), 10_000);
   await shot(run.page, 'update-running');
   const ran = readJson(path.join(sb.root, 'args.json'));
   assert.deepEqual(ran.args.slice(1), [ran.args[1], '--open'], ran.args.join(' '));
@@ -104,10 +107,12 @@ test('found at launch: said once, in the sidebar; its sheet; Update runs on its 
   assert.equal(fs.realpathSync(ran.cwd), fs.realpathSync(path.join(from, 'desktop')), 'from the clone it was built from');
 
   const ended = await until(run.page, 'stopped', (x) => x.update?.run?.state === 'failed', 15_000);
-  assert.match(ended.update!.run!.message!, /Homecoming wasn't built/);
+  assert.match(ended.update!.run!.message!, /couldn't be put together/);
   const msg = run.page.locator('[data-testid=update-message]');
   await msg.waitFor({ timeout: 10_000 });
-  assert.match(await run.page.locator('[data-testid=update-log]').innerText(), /it stopped here/, 'its last lines');
+  assert.match(await run.page.locator('[data-testid=update-terminal]').innerText(), /cd .*\/desktop && npm run update/, 'now, the way to do it in Terminal');
+  assert.doesNotMatch(await sheet.innerText(), /it stopped here/, 'what the script printed is in errors.log');
+  assert.match(fs.readFileSync(path.join(sb.userData, 'errors.log'), 'utf8'), /Updating Homecoming: [\s\S]*it stopped here/);
   assert.equal(await sheet.locator('button[data-action=update-again]').count(), 1, 'Try Again');
   await shot(run.page, 'update-failed');
   await sheet.locator('button', { hasText: 'Close' }).click();
@@ -118,6 +123,9 @@ test('found at launch: said once, in the sidebar; its sheet; Update runs on its 
   await run.page.locator('[data-testid=general-updates]').scrollIntoViewIfNeeded();
   await run.page.waitForTimeout(800); // past the sidebar card's change
   await shot(run.page, 'general-updates');
+  await run.page.locator('[data-testid=general] button[data-action=general-see-update]').click();
+  await sheet.locator('button[data-action=update-later]').click();
+  await sheet.waitFor({ state: 'detached', timeout: 10_000 });
   await run.page.evaluate(() => (window as unknown as { api: { update(op: string): Promise<unknown> } }).api.update('check'));
   assert.equal(asked, 2);
   await sheet.locator('button[data-action=update-later]').click(); // found again: its sheet, put off
@@ -154,9 +162,11 @@ test('once a day; off, never by itself; run from Terminal or from a ZIP, what to
   await run.app.evaluate(({ Menu }) => Menu.getApplicationMenu()?.items[0].submenu?.items.find((i) => i.label === 'Check for Updates…')?.click());
   await run.page.locator('[data-testid=update]').waitFor({ timeout: 15_000 });
   assert.equal(asked, 1);
-  // Run from Terminal (as the tests are): the command, not Update.
-  assert.equal(await run.page.locator('[data-testid=update-how]').getAttribute('data-how'), 'terminal');
-  assert.match(await run.page.locator('[data-testid=update-how]').innerText(), /npm run update -- --no-install && npm start/);
+  // Run from Terminal (as the tests are, but for a packaged build's): the command, not Update.
+  if (!process.env.UMP_APP) {
+    assert.equal(await run.page.locator('[data-testid=update-how]').getAttribute('data-how'), 'terminal');
+    assert.match(await run.page.locator('[data-testid=update-how]').innerText(), /npm run update -- --no-install && npm start/);
+  }
   assert.equal(await run.page.locator('button[data-action=update-start]').count(), 0);
   await run.close();
 
@@ -169,8 +179,40 @@ test('once a day; off, never by itself; run from Terminal or from a ZIP, what to
   await run.close();
 });
 
+test('a copy from the .dmg: Update downloads it; what it says when it can\'t', async () => {
+  released = VERSION;
+  let run = await start(box(), { UMP_UPDATE_AS: 'download' });
+  await until(run.page, 'looked', (x) => !!x.update?.checkedAt, 20_000);
+  assert.equal((await snap(run.page)).update?.available, undefined, 'a version that can\'t be downloaded yet isn\'t offered');
+  await run.close();
+  released = '9.8.0';
+  const sb = box();
+  run = await start(sb, { UMP_UPDATE_AS: 'download' });
+  assert.equal((await until(run.page, 'found', (x) => !!x.update?.available, 20_000)).update!.available!.version, '9.8.0', 'the one that can');
+  await run.page.locator('[data-testid=update-card]').click();
+  const how = run.page.locator('[data-testid=update-how]');
+  assert.match(await how.innerText(), /some minutes to download/);
+  await shot(run.page, 'update-download');
+  // This server has no release to give, so it stops, and says you still have the one you had.
+  await run.page.locator('button[data-action=update-start]').click();
+  await run.page.locator('[data-testid=update-message]', { hasText: 'you still have the Homecoming you had' }).waitFor({ timeout: 15_000 });
+  assert.equal(await run.page.locator('button[data-action=update-again]').count(), 1, 'Try Again');
+  await shot(run.page, 'update-download-failed');
+  await run.close();
+  released = NEWER;
+  for (const [as, says] of [['move', /drag Homecoming into Applications/], ['page', /can't update itself[\s\S]*Download the new one/]] as const) {
+    run = await start(box(), { UMP_UPDATE_AS: as });
+    await until(run.page, 'found', (x) => !!x.update?.available, 20_000);
+    await run.page.locator('[data-testid=update-card]').click();
+    assert.match(await run.page.locator('[data-testid=update-how]').innerText(), says);
+    assert.equal(await run.page.locator('button[data-action=update-start]').count(), 0);
+    await run.close();
+  }
+});
+
 test('the newest already: Check for Updates… says so; the tests that aren\'t about it never look', async () => {
   changelog = `# What's new in Homecoming\n\n## ${VERSION}\n\n- **What you have.**\n`;
+  released = VERSION; // where a copy from the .dmg looks
   const sb = box();
   const run = await start(sb);
   await until(run.page, 'looked', (x) => !!x.update?.checkedAt, 20_000);
@@ -178,6 +220,12 @@ test('the newest already: Check for Updates… says so; the tests that aren\'t a
   assert.equal(await run.page.locator('[data-testid=update-card]').count(), 0);
   await run.app.evaluate(({ Menu }) => Menu.getApplicationMenu()?.items[0].submenu?.items.find((i) => i.label === 'Check for Updates…')?.click());
   await run.page.locator('.toast', { hasText: `Homecoming ${VERSION} is the newest version.` }).waitFor({ timeout: 15_000 });
+  // Check Now, in General, looks too: the next version is out by now.
+  changelog = `# What's new in Homecoming\n\n## ${NEWER}\n\n- **Something new.**\n\n## ${VERSION}\n\n- **What you have.**\n`;
+  released = NEWER;
+  await run.page.locator('[data-testid=nav-general]').click();
+  await run.page.locator('[data-testid=general] button[data-action=update-check]').click();
+  await until(run.page, 'found', (x) => x.update?.available?.version === NEWER, 15_000);
   await run.close();
 
   const quiet = box();

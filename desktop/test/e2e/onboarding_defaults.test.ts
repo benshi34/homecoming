@@ -68,8 +68,8 @@ test('a saved library problem waits for its check, then continues automatically 
     await p.locator('[data-testid=check-disk_space]', { hasText: /free/ }).waitFor(); // once this Mac is checked: "Checking this Mac…" until then
     fs.writeFileSync(free, '100000000000');
     await p.evaluate(() => (window as any).api.action('*', 'recheck'));
-    await p.locator('[data-testid=assistant][data-step=identity]').waitFor();
-    await until(p, 'next decision saved', (s) => s.onboarding.step === 'identity');
+    await p.locator('[data-testid=assistant][data-step=iphone]').waitFor();
+    await until(p, 'next decision saved', (s) => s.onboarding.step === 'iphone');
     assert.equal(await p.locator('[data-testid=sb-Library]').count(), 0);
     assert.deepEqual(run.errors, []);
   } finally {

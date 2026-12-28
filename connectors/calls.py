@@ -3,7 +3,8 @@ recent months) plus the iPhone's own copy from a local backup (connectors/iphone
 further back. Same schema, but the two copies give the same call different ZUNIQUE_IDs, so a call is dropped
 when the other copy already has one with the same number within 5 seconds (117 of 124 Mac calls here). The
 iPhone's copy wins. That holds for calls kept from earlier runs too: a call the Mac has pruned since, kept from
-its last read, is the same call as the iPhone's copy of it, not a second one.
+its last read, is the same call as the iPhone's copy of it, not a second one. The Mac's copy of each is set aside
+(Writer.set_aside), for when the iPhone turns out not to be yours.
 
 The phone's CallHistoryTemp.storedata is read too, as part of its copy: calls made while the phone was locked wait there
 until it's unlocked (iLEAPP's callHistory reads it as well). A call with no ZUNIQUE_ID is kept as "<copy>:<Z_PK>". A
@@ -13,8 +14,8 @@ import json
 import sqlite3
 from datetime import datetime
 
-from common import (APPLE_EPOCH, LIB, NORM, Writer, columns, connect, from_apple, phone, phone_unencrypted, select,
-                    snapshot_sqlite, tables)
+from common import (APPLE_EPOCH, LIB, NORM, RAW, Writer, columns, connect, from_apple, has_phones, mac_copies, phone,
+                    phone_unencrypted, select, snapshot_sqlite, tables)
 from contacts import Resolver, norm_handle
 
 AVENUE = ("Local SQLite: ~/Library/Application Support/CallHistoryDB/CallHistory.storedata, plus "
@@ -52,16 +53,35 @@ def kept_calls():
     return out
 
 
+def mac_records():
+    """The Mac's own calls, from its copy as it was last read (raw/)."""
+    db = RAW / "calls/CallHistory.storedata"
+    if not db.exists():
+        return
+    con = connect(db)
+    try:
+        for rec, _ in calls_in(con, Resolver(), "mac"):
+            yield rec
+    except sqlite3.DatabaseError as e:
+        print(f"[calls] the Mac's last copy can't be read ({e})")
+    finally:
+        con.close()
+
+
 def main():
     names = Resolver()
-    mac = snapshot_sqlite(LIB / "Application Support/CallHistoryDB/CallHistory.storedata", "calls/CallHistory.storedata")
-    sources = [("iphone", None, phone("HomeDomain", "Library/CallHistoryDB/CallHistory.storedata")),
-               ("iphone", "temp", phone("HomeDomain", "Library/CallHistoryDB/CallHistoryTemp.storedata")), ("mac", None, mac)]
     written = {}  # handle -> [(call time, copy)] for calls already written
     kept = kept_calls()
-    if not sources[0][2].exists() and phone_unencrypted():
-        print("[calls] this iPhone backup isn't encrypted, and Finder leaves call history out of those: the Mac's copy is read")
     with Writer("calls", AVENUE) as w:
+        # Read with the iPhone's before the Mac's were set aside: the Mac's last copy has them, until it's copied again.
+        if has_phones(w.path) and not mac_copies("calls").exists():
+            for rec in mac_records():
+                w.set_aside(**rec)
+        mac = snapshot_sqlite(LIB / "Application Support/CallHistoryDB/CallHistory.storedata", "calls/CallHistory.storedata")
+        sources = [("iphone", None, phone("HomeDomain", "Library/CallHistoryDB/CallHistory.storedata")),
+                   ("iphone", "temp", phone("HomeDomain", "Library/CallHistoryDB/CallHistoryTemp.storedata")), ("mac", None, mac)]
+        if not sources[0][2].exists() and phone_unencrypted():
+            print("[calls] this iPhone backup isn't encrypted, and Finder leaves call history out of those: the Mac's copy is read")
         for copy, store, db in sources:
             if not db.exists():
                 continue
@@ -110,49 +130,62 @@ def on_the_call(con):
     return out
 
 
-def add_calls(con, names, w, copy, written, kept=None, store=None):
-    kept = kept or {}
-    if "ZCALLRECORD" not in tables(con):  # made, never written to
-        if not store:
-            w.notes.setdefault("empty", []).append(copy)
+def calls_in(con, names, copy, store=None):
+    """Each call in a copy, as Writer.add takes it, and when it was (Apple time)."""
+    if "ZCALLRECORD" not in tables(con):
         return
     group = on_the_call(con)
     # Each column but the call's id only if this store has it (older ones have no location or provider).
     for r in con.execute(select(con, "ZCALLRECORD", ("Z_PK", "ZUNIQUE_ID", "ZDATE", "ZDURATION", "ZADDRESS", "ZNAME", "ZORIGINATED",
                                                      "ZANSWERED", "ZCALLTYPE", "ZLOCATION", "ZSERVICE_PROVIDER"))):
         uid = r["ZUNIQUE_ID"] or f"{copy}{'-' + store if store else ''}:{r['Z_PK']}"
-        if w.has(uid):  # already written from another store or copy, under the same id
-            w.left_out("same_as_another", f"calls in the {copy} copy", detail="same id as a call already read", tally=True)
-            continue
         address = text_of(r["ZADDRESS"])
-        handle, t = norm_handle(address) or r["ZNAME"], r["ZDATE"] or 0
-        if any(c != copy and abs(t - u) <= SAME_CALL for u, c in written.get(handle, ())):
-            w.skip(uid)  # the same call in the other copy, under another id
-            same_call(w, copy, "the other copy has the same call")
-            continue
+        handle = norm_handle(address) or r["ZNAME"]
         everyone = sorted(names.label(h) for h in group.get(r["Z_PK"], []))
         who = r["ZNAME"] or (names.label(address) if address else None) or ", ".join(everyone) or "unknown"
+        direction = "outgoing" if r["ZORIGINATED"] else ("incoming" if r["ZANSWERED"] else "missed")
+        provider = text_of(r["ZSERVICE_PROVIDER"])
+        provider = None if not provider or provider.startswith("com.apple.") else provider  # the phone, FaceTime: by ZCALLTYPE
+        kind = (APPS.get(provider) or provider.rsplit(".", 1)[-1]) if provider else CALL_TYPES.get(r["ZCALLTYPE"])
+        mins = round((r["ZDURATION"] or 0) / 60, 1)
+        yield dict(id=uid, kind="call", ts=from_apple(r["ZDATE"]), is_me=bool(r["ZORIGINATED"]),
+                   author="me" if r["ZORIGINATED"] else who, participants=everyone or [who], thread=who, thread_name=who,
+                   text=f"{direction} {kind + ' ' if kind else ''}call with {who}, {mins} min",
+                   meta={"direction": direction, "type": kind or "call", "seconds": r["ZDURATION"], "location": r["ZLOCATION"],
+                         **({"app": provider} if provider else {}), "copy": copy, "handle": handle}), r["ZDATE"] or 0
+
+
+def add_calls(con, names, w, copy, written, kept=None, store=None):
+    kept = kept or {}
+    if "ZCALLRECORD" not in tables(con) and not store:  # made, never written to
+        w.notes.setdefault("empty", []).append(copy)
+
+    def other_kept(rec):  # the iPhone's copy of the call is kept
+        w.skip(rec["id"])
+        if copy == "mac":
+            w.set_aside(**rec)
+    for rec, t in calls_in(con, names, copy, store):
+        uid, who, handle = rec["id"], rec["thread"], rec["meta"]["handle"]
+        if w.has(uid):  # already written from another store or copy, under the same id
+            other_kept(rec)
+            w.left_out("same_as_another", f"calls in the {copy} copy", detail="same id as a call already read", tally=True)
+            continue
+        if any(c != copy and abs(t - u) <= SAME_CALL for u, c in written.get(handle, ())):
+            other_kept(rec)  # the same call in the other copy, under another id
+            same_call(w, copy, "the other copy has the same call")
+            continue
         # The same call kept from an earlier run of the other copy, which no longer has it: the iPhone's is kept.
         earlier = [(u, c, i) for key in {handle, who} for u, c, i in kept.get(key, ())
                    if c and c != copy and abs(t - u) <= SAME_CALL and not w.has(i)]
         if earlier and any(c == "iphone" for _, c, _ in earlier):
-            w.skip(uid)
+            other_kept(rec)
             same_call(w, copy, "the iPhone's copy of it was kept from an earlier read")
             continue
         for _, c, i in earlier:
             w.skip(i)
             same_call(w, c, "kept from an earlier read; the other copy has the same call now")
         written.setdefault(handle, []).append((t, copy))
-        direction = "outgoing" if r["ZORIGINATED"] else ("incoming" if r["ZANSWERED"] else "missed")
-        provider = text_of(r["ZSERVICE_PROVIDER"])
-        provider = None if not provider or provider.startswith("com.apple.") else provider  # the phone, FaceTime: by ZCALLTYPE
-        kind = (APPS.get(provider) or provider.rsplit(".", 1)[-1]) if provider else CALL_TYPES.get(r["ZCALLTYPE"])
-        mins = round((r["ZDURATION"] or 0) / 60, 1)
-        w.add(id=uid, kind="call", ts=from_apple(r["ZDATE"]), is_me=bool(r["ZORIGINATED"]),
-              author="me" if r["ZORIGINATED"] else who, participants=everyone or [who], thread=who, thread_name=who,
-              text=f"{direction} {kind + ' ' if kind else ''}call with {who}, {mins} min",
-              meta={"direction": direction, "type": kind or "call", "seconds": r["ZDURATION"], "location": r["ZLOCATION"],
-                    **({"app": provider} if provider else {}), "copy": copy, "handle": handle})
+        w.add(**rec)
 
 
 if __name__ == "__main__":

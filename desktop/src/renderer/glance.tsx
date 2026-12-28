@@ -54,7 +54,7 @@ export function SourceGlance({ view, onExplore }: { view: SourceView; onExplore?
   }, [view.id, view.records]);
   if (failed) return null;
   if (!g) return <div className="note" data-testid="glance-loading"><Spinner size={12} /><span>Looking it over…</span></div>;
-  if (!g.total) return null;
+  if (!g.total) return view.records ? <div className="glance" data-testid="glance"><SourceSamples view={view} undated /></div> : null; // nothing with a date
   const page = EXPLORE[view.id];
   return (
     <div className="glance" data-testid="glance">

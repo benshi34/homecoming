@@ -3,15 +3,16 @@
 // steps as Fitness rings (a ring for each month, for each day), your biggest days, your week, and sleep the way the
 // Clock and Health apps draw it (a bedtime-to-waking dial, and every night as a band).
 
-import { type CSSProperties, type PointerEvent as PE, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, type MouseEvent as ME, type PointerEvent as PE, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { count } from '../shared/format.ts';
 import { hourLabel, type Movement, type Rhythm, type Rhythms, type SleepNight, WEEKDAYS } from '../shared/explore.ts';
 import {
   BigStats, binner, Building, type Ctx, counted, dayLabel, Eyebrow, GridTable, HeatLegend, hrs, iso, Num, Panel, rangeLabel, Segmented,
-  type Tip, tipAt, TipBox, tone, unitOf, useArtifact, useKept, useWidth, word, YearPicker, yearsDesc, zoneName,
+  type Tip, tipAt, TipBox, tone, unitOf, useArtifact, useIsExample, useKept, useWidth, word, YearPicker, yearsDesc, zoneName,
 } from './explore.tsx';
 import { Glyph } from './icons.tsx';
-import { reducedMotion } from './ui.tsx';
+import { MovingShareSheet } from './share_moving.tsx';
+import { Button, reducedMotion } from './ui.tsx';
 
 // ---------------------------------------------------------------- shared
 
@@ -109,7 +110,7 @@ export function ActivityRing({ frac, size = 44, width, label, className = '' }: 
 
 // Seven rings, Monday to Sunday, each the day's steps on average; and, with sleep, how long the night that began that
 // day lasted, as a moonlit bar under its ring.
-function WeekRings({ steps, goal, sleep, testId }: { steps: number[]; goal: number; sleep?: number[] | null; testId?: string }) {
+function WeekRings({ steps, goal, sleep, inBed, testId }: { steps: number[]; goal: number; sleep?: number[] | null; inBed?: boolean; testId?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [tip, setTip] = useState<Tip>(null);
   const best = argmax(steps);
@@ -119,7 +120,7 @@ function WeekRings({ steps, goal, sleep, testId }: { steps: number[]; goal: numb
     <div className="week-rings" ref={ref} onPointerLeave={() => setTip(null)} data-testid={testId}>
       {WEEKDAYS.map((d, i) => (
         <div key={d} className={`week-day ${i === best ? 'best' : ''} ${i >= 5 ? 'weekend' : ''}`} style={{ animationDelay: `${i * 45}ms` }} data-testid="week-day"
-          onPointerMove={(e) => setTip(tipAt(e, ref, `${d}s`, [[count(steps[i]), 'steps on average'], ...(sleep ? [[hrs(sleep[i]), 'asleep that night'] as [string, string]] : [])]))}>
+          onPointerMove={(e) => setTip(tipAt(e, ref, `${d}s`, [[count(steps[i]), 'steps on average'], ...(sleep ? [[hrs(sleep[i]), `${inBed ? 'in bed' : 'asleep'} that night`] as [string, string]] : [])]))}>
           <ActivityRing frac={goal ? steps[i] / goal : 0} size={48} />
           <b>{count(Math.round(steps[i]))}</b>
           {sleep && (
@@ -170,7 +171,7 @@ export function RhythmsPage() {
   }, [playing, kid]);
   if (!data) return <Building k={k} what="rhythms" error={error} />;
   const kinds = Object.entries(data.kinds);
-  if (!kinds.length || !kid) return <div className="empty"><h2>Not enough yet</h2>Rhythms come from timed records: messages, browsing, photos.</div>;
+  if (!kinds.length || !kid) return <div className="empty"><h2>Not enough yet</h2>Rhythms come from your messages, browsing and photos.</div>;
   const r = data.kinds[kid];
   const years = yearsDesc(r.years);
   const year = picked !== 'all' && r.years[picked] ? picked : 'all';
@@ -179,6 +180,7 @@ export function RhythmsPage() {
   const inY = year === 'all' ? '' : ` in ${year}`;
   const bed = Object.entries(r.bedtime);
   const unit = r.label.toLowerCase();
+  const zone = data.timezone ? `, in ${zoneName(data.timezone)}` : ''; // by the clock where you were: more than one zone goes unsaid
   return (
     <div className="stagger" data-testid="explore-rhythms">
       <section className="explore-hero tinted rhythm-hero" style={tone('indigo')}>
@@ -186,12 +188,12 @@ export function RhythmsPage() {
         <div className="rhythm-hero-body">
           <div className="rhythm-hero-words">
             <div className="hero-kind" data-testid="rhythm-kind">{r.label}</div>
-            <div className="hero-sub">{count(st.n)} {inY ? `${inY.trim()}` : 'in all'}, in {zoneName(data.timezone)}</div>
+            <div className="hero-sub">{count(st.n)} {inY ? `${inY.trim()}` : 'in all'}{zone}</div>
             <BigStats items={[
               { label: 'Busiest hour', value: hourLabel(st.peakHour) },
               { label: 'Busiest day', value: WEEKDAYS[st.peakDay] },
-              { label: 'After midnight', value: Math.round(st.night * 100), format: (n) => `${n}%`, id: `rh-night-${kid}-${year}`, sub: '12 to 5 am' },
-              { label: 'On weekends', value: Math.round(st.weekend * 100), format: (n) => `${n}%`, id: `rh-weekend-${kid}-${year}` },
+              { label: 'After midnight', value: Math.round(st.night * 100), format: (n) => `${Math.round(n)}%`, id: `rh-night-${kid}-${year}`, sub: '12 to 5 am' },
+              { label: 'On weekends', value: Math.round(st.weekend * 100), format: (n) => `${Math.round(n)}%`, id: `rh-weekend-${kid}-${year}` },
             ]} />
           </div>
           <div className="rhythm-hero-clock">
@@ -209,7 +211,7 @@ export function RhythmsPage() {
         <Segmented value={kid} onChange={(v) => { setPlaying(false); setKind(v); }} items={kinds.map(([id, x]) => ({ id, label: x.label, testId: `rhythm-${id}` }))} />
         {years.length > 1 && <YearPicker years={years} value={year} onChange={(y) => { setPlaying(false); setYear(y); }} all testId="rhythm-year" />}
       </div>
-      <Panel title="Every hour of the week" note={`${count(st.n)} ${unit}${inY}, in ${zoneName(data.timezone)}: the bigger and darker the dot, the more`}
+      <Panel title="Every hour of the week" note={`${count(st.n)} ${unit}${inY}${zone}: the bigger and darker the dot, the more`}
         right={<button className="link-btn" onClick={() => setTable((t) => !t)} data-testid="rhythm-table">{table ? 'Show as Chart' : 'Show as Table'}</button>}>
         {table ? <GridTable grid={grid} /> : <PunchCard grid={grid} unit={unit} />}
         {!table && <div className="viz-foot"><HeatLegend /><span className="punch-key">Sky: night, dawn, day, dusk</span></div>}
@@ -226,12 +228,12 @@ export function RhythmsPage() {
       )}
       <div className="two-col">
         {bed.length > 1 && (
-          <Panel title="When your day winds down" note="The usual last one, on days with five or more. Click a year to see it." className="night-panel" testId="rhythm-bedtime">
+          <Panel title="When your day winds down" note="When you usually stop. Click a year to see it." className="night-panel" testId="rhythm-bedtime">
             <NightSky points={bed} year={year} onPick={(y) => { setPlaying(false); setYear(y); }} />
           </Panel>
         )}
         {data.steps && (
-          <Panel title="Steps by weekday" note={`A day's steps on average, over ${counted(data.steps.days, 'day')} with Health data; a ring closes at ${count(data.steps.goal ?? 10000)}`}>
+          <Panel title="Steps by weekday" note={`Your average day. A ring closes at ${count(data.steps.goal ?? 10000)}.`}>
             <WeekRings steps={data.steps.weekday} goal={data.steps.goal ?? 10000} testId="rhythm-steps" />
           </Panel>
         )}
@@ -346,7 +348,7 @@ function KindRidges({ kinds, year, value, onPick }: { kinds: [string, Rhythm][];
   return (
     <div ref={ref} className="viz ridges" onPointerLeave={() => setHour(null)}>
       {width > 0 && (
-        <svg width={width} height={H} onPointerMove={onMove} role="img" aria-label="Each kind of record by hour of the day">
+        <svg width={width} height={H} onPointerMove={onMove} role="img" aria-label="Your day, hour by hour">
           {[[0, 6], [21, 24]].map(([a, b]) => <rect key={a} x={left + a * cw} y={top - 4} width={(b - a) * cw} height={H - top + 4} className="ridge-night" rx={a ? 0 : 8} />)}
           {[0, 6, 12, 18].map((h) => <text key={h} x={left + h * cw + 1} y={12} className="tick">{hourLabel(h)}</text>)}
           {rows.map(({ id, r, hours }, i) => {
@@ -469,12 +471,12 @@ function NightSky({ points, year, onPick }: { points: [string, number][]; year: 
 
 // ---------------------------------------------------------------- moving and sleep
 
-const EARTH_KM = 40075;
-function earthWords(km: number) {
+export const EARTH_KM = 40075;
+export function earthWords(km: number) {
   if (km >= EARTH_KM * 0.95) return `${(km / EARTH_KM).toFixed(1).replace(/\.0$/, '')} times around the Earth`;
   return `${Math.max(1, Math.round((km / EARTH_KM) * 100))}% of the way around the Earth`;
 }
-const MONTH_LETTERS = Array.from({ length: 12 }, (_, i) => new Date(2001, i, 15).toLocaleDateString(undefined, { month: 'narrow' }));
+export const MONTH_LETTERS = Array.from({ length: 12 }, (_, i) => new Date(2001, i, 15).toLocaleDateString(undefined, { month: 'narrow' }));
 const monthShort = (m: number) => new Date(2001, m, 15).toLocaleDateString(undefined, { month: 'short' });
 const dayLong = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
 const hm = (min: number) => { const m = Math.round(min); return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`; };
@@ -483,6 +485,8 @@ const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); retu
 export function MovementPage({ ctx }: { ctx: Ctx }) {
   const { data, error, k } = useArtifact<Movement>('movement');
   const [picked, setYear] = useKept('year', 'all');
+  const [sharing, setSharing] = useState(false);
+  const example = useIsExample();
   if (!data) return <Building k={k} what="movement" error={error} />;
   const years = yearsDesc(data.years);
   const year = picked === 'all' || data.years[picked] ? picked : 'all';
@@ -496,8 +500,8 @@ export function MovementPage({ ctx }: { ctx: Ctx }) {
   const goal = data.goal || 10000;
   const nights = s?.each ? (v ? s.each.filter((n) => nightYear(n) === year) : s.each) : [];
   // The usual night: the year's own, or across every night.
-  const usual = sv ? { bed: sv.bedtime, wake: sv.wake, min: sv.avg_min, n: sv.nights } : s && s.each?.length
-    ? { bed: median(s.each.map((n) => n[1])), wake: median(s.each.map((n) => n[2])), min: s.avg_min, n: s.nights } : null;
+  const usual = sv ? { bed: sv.bedtime, wake: sv.wake, min: sv.avg_min, inBed: sv.in_bed } : s && s.each?.length
+    ? { bed: median(s.each.map((n) => n[1])), wake: median(s.each.map((n) => n[2])), min: s.avg_min, inBed: s.in_bed } : null;
   const longest = sv?.longest ?? (v ? null : s?.longest);
   return (
     <div className="stagger" data-testid="explore-movement">
@@ -506,8 +510,8 @@ export function MovementPage({ ctx }: { ctx: Ctx }) {
         <div className="hero-split">
           <div>
             <div className="hero-num"><b><Num value={data.avg} id="mv-avg" /></b> <span>steps a day</span></div>
-            <div className="hero-sub">{count(data.km)} km over {counted(data.days, 'day')}{data.first ? `, since ${new Date(`${data.first}T12:00:00`).toLocaleDateString(undefined, { month: 'short', year: 'numeric' })}` : ''}</div>
-            {data.km > 0 && <div className="earth-chip" data-testid="movement-earth"><Glyph name="globe" size={12} strokeWidth={2} /> {earthWords(data.km)}</div>}
+            <div className="hero-sub">{data.km ? `${count(data.km)} km over ` : 'Over '}{counted(data.days, 'day')}{data.first ? `, since ${new Date(`${data.first}T12:00:00`).toLocaleDateString(undefined, { month: 'short', year: 'numeric' })}` : ''}</div>
+            {!!data.km && <div className="earth-chip" data-testid="movement-earth"><Glyph name="globe" size={12} strokeWidth={2} /> {earthWords(data.km)}</div>}
           </div>
           <div className="mv-hero-ring">
             <ActivityRing frac={(v ? v.avg : data.avg) / goal} size={104} label={<><b>{pct((v ? v.avg : data.avg) / goal)}</b><small>of {count(goal)}</small></>} className="big" />
@@ -515,9 +519,13 @@ export function MovementPage({ ctx }: { ctx: Ctx }) {
           </div>
         </div>
       </section>
-      <div className="explore-bar"><YearPicker years={years} value={year} onChange={setYear} all testId="movement-year" /></div>
+      <div className="explore-bar">
+        <YearPicker years={years} value={year} onChange={setYear} all testId="movement-year" />
+        {!example && data.days > 0 && <Button testAction="share-movement" title="A picture of how much you walked, to send to friends" onClick={() => setSharing(true)}><Glyph name="share" size={13} />Share…</Button>}
+      </div>
+      {sharing && <MovingShareSheet data={data} year={year} onClose={() => setSharing(false)} />}
       <BigStats items={[
-        v && { label: `Steps a day in ${year}`, value: v.avg, id: `mv-avg-${year}`, sub: `over ${counted(v.days, 'day')}` },
+        v && { label: `Steps a day in ${year}`, value: v.avg, id: `mv-avg-${year}` },
         best && { label: v ? `Biggest day in ${year}` : 'Your biggest day', value: best.steps, id: `mv-best-${year}`, sub: dayLabel(best.date), onClick: () => ctx.onRecord(best.rowid) },
         { label: `Days over ${count(goal)}`, value: v ? v.goal_days ?? 0 : data.goal_days, id: `mv-goal-${year}`, sub: v ? `in ${year}` : 'every ring closed' },
         streak && streak.days > 1 && { label: `Longest streak${inY}`, value: streak.days, id: `mv-streak-${year}`, sub: `days over ${count(goal)}, ${rangeLabel(streak.start!, streak.end!)}` },
@@ -537,21 +545,21 @@ export function MovementPage({ ctx }: { ctx: Ctx }) {
       </Panel>
       <div className="two-col">
         <Panel title="Your week" note={`A day's steps on average${s && (!v || sv) ? ', and the night that began that day' : ''}${inY}`}>
-          <WeekRings steps={v ? v.weekday ?? [] : data.weekday} goal={goal} sleep={s && (!v || sv) ? (sv?.weekday ?? s.weekday) : null} testId="movement-week" />
+          <WeekRings steps={v ? v.weekday ?? [] : data.weekday} goal={goal} sleep={s && (!v || sv) ? (sv?.weekday ?? s.weekday) : null} inBed={usual?.inBed} testId="movement-week" />
         </Panel>
         {!v && data.trips && data.trips.days > 0 && (
-          <Panel title="At home and away" note={`Steps a day, on ${counted(data.trips.days, 'day')} of trips and the rest`} testId="movement-away">
+          <Panel title="At home and away" note="Steps a day" testId="movement-away">
             <HomeAway trips={data.trips} goal={goal} />
           </Panel>
         )}
       </div>
       {s && usual && (!v || sv) ? (
         <>
-          <Panel title={`Your usual night${inY}`} note={`Bedtime to waking, the middle night of ${counted(usual.n, 'night')}`} testId="movement-night">
+          <Panel title={`Your usual night${inY}`} note="Bedtime to waking" testId="movement-night">
             <div className="usual-night">
-              <SleepDial bed={usual.bed} wake={usual.wake} minutes={usual.min} />
+              <SleepDial bed={usual.bed} wake={usual.wake} minutes={usual.min} inBed={usual.inBed} />
               <div className="usual-facts">
-                <Fact glyph="moon" label="A night's sleep" value={hm(usual.min)} sub={`over ${counted(usual.n, 'night')}`} />
+                <Fact glyph="moon" label={usual.inBed ? 'A night in bed' : 'A night\'s sleep'} value={hm(usual.min)} />
                 <Fact glyph="bed" label="Bedtime" value={hourLabel(usual.bed)} sub="the usual one" />
                 <Fact glyph="sun" label="Up at" value={hourLabel(usual.wake)} sub="the usual time" />
                 {longest && <Fact glyph="star" label={`Longest night${inY}`} value={hrs(longest.minutes)} sub={dayLabel(longest.date)} onClick={() => ctx.onRecord(longest.rowid)} testId="movement-longest" />}
@@ -606,7 +614,7 @@ function MonthRings({ data, goal, sleep, onYear }: { data: Movement; goal: numbe
               })}
             </div>
             <div className="mr-stats">
-              <span>{count(yv.km)} km · {count(yv.flights)} {word(yv.flights, 'flight')} climbed</span>
+              {(yv.km || yv.flights > 0) && <span>{[yv.km && `${count(yv.km)} km`, yv.flights > 0 && `${counted(yv.flights, 'flight')} climbed`].filter(Boolean).join(' · ')}</span>}
               <span>Biggest {count(yv.best.steps)}, {new Date(`${yv.best.date}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}{sl ? ` · ${hrs(sl.avg_min)} a night` : ''}</span>
             </div>
           </div>
@@ -641,7 +649,7 @@ function DayRings({ year, daily, goal, onDay }: { year: string; daily: NonNullab
                 if (d > today) return <span key={d} />;
                 return x ? (
                   <button key={d} className="dr-day" onClick={() => onDay(x[2])} data-testid="day-ring" data-day={d}
-                    onPointerMove={(e) => setTip(tipAt(e, ref, dayLong(d), [[count(x[0]), 'steps'], [`${x[1]}`, 'km']]))}>
+                    onPointerMove={(e) => setTip(tipAt(e, ref, dayLong(d), [[count(x[0]), 'steps'], ...(x[1] ? [[`${x[1]}`, 'km'] as [string, string]] : [])]))}>
                     <ActivityRing frac={x[0] / goal} size={24} />
                   </button>
                 ) : <span key={d} className="dr-day none" title={`${dayLabel(d)}: no steps`}>{i + 1}</span>;
@@ -666,7 +674,7 @@ function BigDays({ days, goal, onOpen }: { days: Movement['top_days']; goal: num
           <span className="bd-rank">{i + 1}</span>
           <ActivityRing frac={d.steps / goal} size={58} label={<small>{(d.steps / goal).toFixed(1)}×</small>} />
           <span className="bd-steps"><b>{count(d.steps)}</b> steps</span>
-          <span className="bd-sub">{dayLabel(d.date)} · {d.km} km</span>
+          <span className="bd-sub">{dayLabel(d.date)}{d.km ? ` · ${d.km} km` : ''}</span>
           {(d.place || d.trip) && (
             <span className="bd-where">{d.trip && <Glyph name="airplane" size={10} strokeWidth={2} />}<span className="truncate">{d.place ?? 'On a trip'}</span></span>
           )}
@@ -679,7 +687,7 @@ function BigDays({ days, goal, onOpen }: { days: Movement['top_days']; goal: num
 // Steps at home and away, as two capsules on one scale with the goal marked.
 function HomeAway({ trips, goal }: { trips: NonNullable<Movement['trips']>; goal: number }) {
   const max = Math.max(goal, trips.avg, trips.home_avg) * 1.05;
-  const rows: [string, string, number, string][] = [['house', 'At home', trips.home_avg, 'home'], ['airplane', 'Away on trips', trips.avg, 'away']];
+  const rows: [string, string, number, string][] = [['house', 'At home', trips.home_avg, 'at-home'], ['airplane', 'Away on trips', trips.avg, 'away']];
   const diff = trips.home_avg ? Math.round((trips.avg / trips.home_avg - 1) * 100) : 0;
   return (
     <div className="steps-home-away">
@@ -721,7 +729,7 @@ function FactGlyph({ name }: { name: string }) {
 
 // The usual night on a 24-hour dial, midnight at the top, like the iPhone's sleep schedule: a moon where it begins, a
 // sun where it ends, the arc between them drawing itself in.
-function SleepDial({ bed, wake, minutes, size = 212 }: { bed: number; wake: number; minutes: number; size?: number }) {
+function SleepDial({ bed, wake, minutes, inBed, size = 212 }: { bed: number; wake: number; minutes: number; inBed?: boolean; size?: number }) {
   const c = size / 2, sw = 24, r = c - sw / 2 - 4;
   const b = (((bed % 24) + 24) % 24) / 24;
   let w = wake / 24;
@@ -751,7 +759,7 @@ function SleepDial({ bed, wake, minutes, size = 212 }: { bed: number; wake: numb
         <g className="dial-handle pop"><circle cx={x0} cy={y0} r={sw / 2 - 3} /><Moon x={x0} y={y0} r={5} /></g>
         <g className="dial-handle pop" style={{ animationDelay: '600ms' }}><circle cx={x1} cy={y1} r={sw / 2 - 3} /><Sun x={x1} y={y1} r={2.6} /></g>
       </svg>
-      <div className="dial-mid"><b>{hm(minutes)}</b><span>asleep, a night</span></div>
+      <div className="dial-mid"><b>{hm(minutes)}</b><span>{inBed ? 'in bed' : 'asleep'}, a night</span></div>
     </div>
   );
 }
@@ -766,19 +774,20 @@ function SleepBands({ nights, usual, byMonth, onNight, onYear }: { nights: Sleep
   const [hot, setHot] = useState<number | null>(null);
   // Waking on the same axis as bedtime: hours after the evening's midnight, so 7 am is 31.
   const wakeAxis = (bed: number, wake: number) => { let x = wake + 24; while (x - bed > 20) x -= 24; while (x <= bed) x += 24; return x; };
-  type Band = { key: string; label: string; bed: number; wake: number; minutes: number; rowid?: number; year: string; tick: string; n?: number };
+  type Band = { key: string; label: string; bed: number; wake: number; minutes: number; inBed: boolean; rowid?: number; year: string; tick: string; n?: number };
   const bands: Band[] = useMemo(() => {
-    if (!byMonth) return nights.map((n) => ({ key: `${n[0]}-${n[4]}`, label: `Night of ${dayLabel(n[0])}`, bed: n[1], wake: wakeAxis(n[1], n[2]), minutes: n[3], rowid: n[4], year: nightYear(n), tick: n[0].slice(0, 7) }));
+    if (!byMonth) return nights.map((n) => ({ key: `${n[0]}-${n[4]}`, label: `${n[2] > n[1] ? '' : 'Night of '}${dayLabel(n[0])}`, bed: n[1], wake: wakeAxis(n[1], n[2]), minutes: n[3], inBed: !!n[5], rowid: n[4], year: nightYear(n), tick: n[0].slice(0, 7) }));
     const by = new Map<string, SleepNight[]>();
     for (const n of nights) by.set(n[0].slice(0, 7), [...(by.get(n[0].slice(0, 7)) ?? []), n]);
     return [...by.entries()].sort().map(([m, ns]) => {
       const bed = median(ns.map((n) => n[1]));
+      const slept = ns.filter((n) => !n[5]), said = slept.length ? slept : ns;
       return { key: m, label: new Date(`${m}-15T12:00:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }), bed, wake: median(ns.map((n) => wakeAxis(n[1], n[2]))),
-        minutes: sum(ns.map((n) => n[3])) / ns.length, year: m.slice(0, 4), tick: m, n: ns.length };
+        minutes: sum(said.map((n) => n[3])) / said.length, inBed: !slept.length, year: m.slice(0, 4), tick: m, n: said.length };
     });
   }, [nights, byMonth]);
   const height = 220, left = 56, right = 10, top = 14, bottom = 26;
-  const lo = Math.max(14, Math.floor(Math.min(...bands.map((b) => b.bed))) - 1), hi = Math.min(44, Math.ceil(Math.max(...bands.map((b) => b.wake))) + 1);
+  const lo = Math.floor(Math.min(...bands.map((b) => b.bed))) - 1, hi = Math.min(44, Math.ceil(Math.max(...bands.map((b) => b.wake))) + 1);
   const plotW = Math.max(0, width - left - right), plotH = height - top - bottom;
   const slot = bands.length ? plotW / bands.length : 0, bw = Math.max(1, Math.min(14, slot - (slot > 3 ? Math.min(3, slot * 0.3) : 0)));
   const y = (h: number) => top + ((Math.max(lo, Math.min(hi, h)) - lo) / (hi - lo)) * plotH;
@@ -789,15 +798,19 @@ function SleepBands({ nights, usual, byMonth, onNight, onYear }: { nights: Sleep
   const marks = bands.map((b, i) => ({ i, t: one ? b.tick : b.year })).filter((m, i, a) => i === 0 || a[i - 1].t !== m.t);
   const shown = marks.filter((m, j) => j === 0 || (m.i - marks[j - 1].i) * slot > (one ? 30 : 34));
   const ub = usual.bed, uw = wakeAxis(usual.bed, usual.wake);
-  const pick = (e: PE<SVGSVGElement>) => {
+  // Other bands under a pointer that hasn't moved (a year opened from its months): what it said was about the old ones.
+  useEffect(() => { setHot(null); setTip(null); }, [bands]);
+  const under = (e: ME<SVGSVGElement>) => {
     const xx = e.clientX - e.currentTarget.getBoundingClientRect().left - left;
-    const i = Math.floor(xx / slot);
-    if (xx < 0 || i >= bands.length) { setHot(null); setTip(null); return; }
-    const b = bands[i];
-    setHot(i);
-    setTip(tipAt(e, ref, b.label, [[`${hourLabel(b.bed)} to ${hourLabel(b.wake)}`, byMonth ? 'usually' : ''], [hrs(b.minutes), byMonth ? `asleep, over ${counted(b.n ?? 0, 'night')}` : 'asleep']]));
+    return xx < 0 ? undefined : bands[Math.floor(xx / slot)];
   };
-  const open = () => { if (hot === null) return; const b = bands[hot]; if (b.rowid) onNight(b.rowid); else onYear(b.year); };
+  const pick = (e: PE<SVGSVGElement>) => {
+    const b = under(e);
+    if (!b) { setHot(null); setTip(null); return; }
+    setHot(bands.indexOf(b));
+    setTip(tipAt(e, ref, b.label, [[`${hourLabel(b.bed)} to ${hourLabel(b.wake)}`, byMonth ? 'usually' : ''], [hrs(b.minutes), `${b.inBed ? 'in bed' : 'asleep'}${byMonth ? `, over ${counted(b.n ?? 0, 'night')}` : ''}`]]));
+  };
+  const open = (e: ME<SVGSVGElement>) => { const b = under(e); if (!b) return; if (b.rowid) onNight(b.rowid); else onYear(b.year); };
   return (
     <div ref={ref} className="viz sleep-bands" style={{ height }} onPointerLeave={() => { setTip(null); setHot(null); }} data-testid="sleep-bands">
       {width > 0 && (

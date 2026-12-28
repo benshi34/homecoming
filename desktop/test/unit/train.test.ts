@@ -7,36 +7,48 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, afterEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { addPoint, currentStep, enough, enoughWords, estimate, estimateNote, estimateWords, freshSteps, leftWords, pauseWords, runWords, sidesOf, sizeWords, TRAIN_DEFAULTS, TRAIN_LEAST, TRAIN_SIZES,
-  type TrainRun, type TrainSettings, type TrainSurvey, verdict, whenWords, workedWords } from '../../src/shared/training.ts';
+import { canPay, currentStep, enough, enoughWords, estimate, estimateWords, freshSteps, leftWords, pauseWords, runWords, sidesOf, sizeWords, TRAIN_DEFAULTS, TRAIN_LEAST, TRAIN_SIZES,
+  type TrainSettings, type TrainSurvey, verdict, whenWords, workedWords } from '../../src/shared/training.ts';
 import { codexTrouble, modelFrom, paceLeft, resetTime, runFrom, settingsFrom, stepsFrom, Train, type TrainHost, type TrainWaits, waitsOf } from '../../src/main/train.ts';
+import { errorsGoTo } from '../../src/main/errors.ts';
 import { resolvePaths } from '../../src/main/paths.ts';
 
 const DESKTOP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const PY = process.env.UMP_PYTHON || '/usr/local/bin/python3';
+import { PY } from '../python.ts';
 const settings = (over: Partial<TrainSettings> = {}): TrainSettings => ({ ...TRAIN_DEFAULTS, ...over });
 
 // ---------------------------------------------------------------- numbers and words
 
+test('the paid model is offered until the free one has taken a step, started again or not', () => {
+  const run = (over: object) => runFrom({ id: 'r1', status: 'running', settings: settings({ speed: 'free' }), steps: freshSteps().map((x) => (['gather', 'pick', 'write', 'practice'].includes(x.id) ? { ...x, status: 'done' } : x)), ...over })!;
+  const at = run({});
+  assert.equal(at.steps[currentStep(at)].id, 'train');
+  assert.ok(canPay(at));
+  assert.ok(!canPay(run({ began: true })), 'its count is 0 again after a restart, and it has learned something');
+  assert.ok(!canPay(run({ settings: settings({ speed: 'paid' }) })));
+});
+
 test('the estimate: standard, full, and free, from what each size makes', () => {
   const e = estimate(settings());
-  assert.deepEqual(e.hours, [4, 9]);
-  assert.deepEqual(e.dollars, [4, 5]);
-  assert.equal(e.codex, 7000);
-  assert.equal(estimateWords(e), 'About 4–9 hours · about $4–5 at Tinker · about 7,000 Codex messages');
-  assert.equal(estimateNote(e), null);
+  assert.deepEqual(e.hours, [5, 11]);
+  assert.deepEqual(e.dollars, [5, 7]);
+  assert.equal(estimateWords(e), 'About 5–11 hours · about $5–7 at Tinker');
 
   const full = estimate(settings({ size: 'full' }));
   assert.deepEqual(full.hours, [24, null]);
-  assert.deepEqual(full.dollars, [8, 9]);
-  assert.equal(full.codex, 12000);
-  assert.match(estimateWords(full), /^A day or more · about \$8–9/);
-  assert.match(estimateNote(full) ?? '', /most of a week of Codex/);
+  assert.deepEqual(full.dollars, [9, 12]);
+  assert.equal(estimateWords(full), 'A day or more · about $9–12 at Tinker');
 
   const free = estimate(settings({ speed: 'free' }));
   assert.deepEqual(free.dollars, [0, 0]);
-  assert.match(estimateWords(free), /free at Tinker/);
+  assert.match(estimateWords(free), /· free at Tinker$/);
   assert.ok(free.hours[0] >= e.hours[0]);
+
+  // The real run's examples were 9,900 tokens each: a library like that one mustn't be stopped to ask for more than was said.
+  for (const x of [settings(), settings({ size: 'full' }), settings({ passes: 2 })]) {
+    const examples = (TRAIN_SIZES[x.size].decisions + TRAIN_SIZES[x.size].practice) * x.passes;
+    assert.ok(estimate(x).dollars[1] > (examples * 9900 * 0.75) / 1e6);
+  }
 });
 
 test('the estimate follows the sizes and the passes', () => {
@@ -44,10 +56,9 @@ test('the estimate follows the sizes and the passes', () => {
   try {
     const [one, two] = [estimate(settings()), estimate(settings({ passes: 2 }))];
     assert.ok(two.dollars[0] >= one.dollars[0] * 2 - 1, 'each pass reads it all again');
-    assert.equal(two.codex, one.codex, 'a pass asks Codex nothing');
+    assert.ok(two.hours[0] <= one.hours[0] + 1, 'and asks Codex nothing more, which is most of the time');
     Object.assign(TRAIN_SIZES.standard, { moments: was.moments * 3 });
-    assert.ok(estimate(settings()).codex > one.codex * 2);
-    assert.equal(estimate(settings()).hours[1], null, 'that many messages is a day or more');
+    assert.equal(estimate(settings()).hours[1], null, 'that many Codex messages is a day or more');
   } finally {
     Object.assign(TRAIN_SIZES.standard, was);
   }
@@ -63,6 +74,12 @@ test('enough to learn from: by the years and the people chosen, and what is miss
   assert.deepEqual(enough(survey(), { from: null, leaveOut: [] }), { ok: true, replies: 3000, people: 4 });
   assert.deepEqual(enough(survey(), { from: 2025, leaveOut: [] }), { ok: false, replies: 600, people: 4 });
   assert.deepEqual(enough(survey(), { from: 2024, leaveOut: ['a'] }), { ok: false, replies: 2100, people: 3 }, 'too few people');
+  // What you wrote to someone left out isn't learned from: only the years picked, and only theirs.
+  const by = survey();
+  by.people[0] = { ...by.people[0], replies: { 2019: 100, 2024: 700 } };
+  assert.equal(enough(by, { from: null, leaveOut: ['a'] }).replies, 2200);
+  assert.equal(enough(by, { from: 2024, leaveOut: ['a'] }).replies, 1400);
+  assert.equal(enough(by, { from: 2024, leaveOut: ['b'] }).replies, 2100);
   assert.deepEqual(enough(survey(), { from: null, leaveOut: ['e'] }).people, 4, 'someone with too few messages didn\'t count');
   assert.deepEqual(enough({ years: [], people: [], updatedAt: '' }, { from: null, leaveOut: [] }), { ok: false, replies: 0, people: 0 });
   assert.equal(enoughWords({ ok: false, replies: 1, people: 0 }), `It takes at least ${TRAIN_LEAST.replies.toLocaleString('en-US')} replies you typed, and ${TRAIN_LEAST.people} people you text a lot. So far there is 1 reply, and nobody yet.`);
@@ -70,22 +87,11 @@ test('enough to learn from: by the years and the people chosen, and what is miss
 
 test('which did better: only said when it is more than luck could show', () => {
   const s = (yours: number, codex: number) => ({ yours: { both: yours, call: 0, voice: 0 }, codex: { both: codex, call: 0, voice: 0 } });
-  assert.match(verdict(s(0.4, 0.275), 40), /^They’re about even: 16 of 40 replies for yours, 11 for Codex/);
-  assert.match(verdict(s(0.25, 0.25), 40), /^They did the same: 10 of 40/);
-  assert.match(verdict(s(0.55, 0.2), 40), /^Yours did better: 22 of 40 .* Codex did that 8 times/);
-  assert.match(verdict(s(0.2, 0.55), 40), /^Codex did better: 22 of 40 .* Yours did that 8 times/);
-  assert.match(verdict(s(0, 0), 0), /^They did the same/);
-});
-
-test('the curve: a step done again replaces what came after it, and it never grows past its most', () => {
-  let c: TrainRun['curve'] = [];
-  for (let k = 1; k <= 1000; k++) c = addPoint(c, { k, of: 1000, loss: 1 / k }, 300);
-  assert.ok(c.length <= 300 && c.length >= 140, String(c.length));
-  assert.equal(c.at(-1)!.k, 1000);
-  assert.ok(c.every((p, i) => !i || p.k > c[i - 1].k));
-  c = addPoint(c, { k: 500, of: 1000, loss: 9 });
-  assert.equal(c.at(-1)!.k, 500);
-  assert.ok(c.slice(0, -1).every((p) => p.k < 500));
+  assert.equal(verdict(s(0.4, 0.275), 40), 'Too close to call.');
+  assert.equal(verdict(s(0.25, 0.25), 40), 'Too close to call.');
+  assert.equal(verdict(s(0.55, 0.2), 40), 'Yours did better.');
+  assert.equal(verdict(s(0.2, 0.55), 40), 'Codex did better.');
+  assert.equal(verdict(s(0, 0), 0), 'Too close to call.');
 });
 
 test('words: where it is, how long is left, how long it has been, and when it carries on', () => {
@@ -111,6 +117,8 @@ test('words: where it is, how long is left, how long it has been, and when it ca
   assert.equal(pauseWords({ why: 'limit', text: '', until: at(21, 15, 40) }, now), 'Codex’s limit is used up. It carries on at 3:40 PM.');
   assert.equal(pauseWords({ why: 'limit', text: '', until: at(21, 12, 30), guess: true }, now), 'Codex’s limit is used up. It tries again at 12:30 PM.');
   assert.equal(pauseWords({ why: 'space', text: 'It needs about 3 GB of free space to work in.' }, now), 'It needs about 3 GB of free space to work in. Free some up, then resume.');
+  assert.equal(pauseWords({ why: 'network', text: '' }, now), 'It can’t get online. It tries again by itself.');
+  assert.equal(pauseWords({ why: 'network', text: 'Tinker is too busy to answer.' }, now), 'Tinker is too busy to answer. It tries again by itself.');
   for (const why of ['you', 'quit', 'signin', 'network', 'ai-off', 'tinker-key', 'tinker-balance', 'space', 'other'] as const) {
     const said = pauseWords({ why, text: '' }, now);
     assert.ok(said.length > 10 && !/undefined|—/.test(said), said);
@@ -171,7 +179,8 @@ test('settings, steps, runs and models are read however they were saved', () => 
     [['gather', 'waiting', 0, null], ['pick', 'waiting', 0, null], ['write', 'running', 3, null], ['practice', 'waiting', 0, null], ['train', 'waiting', 0, null], ['check', 'waiting', 0, null]]);
   assert.equal(runFrom({ id: '../up', status: 'running' }), null);
   assert.equal(runFrom({ id: 'r1', status: 'paused', pause: { why: 'made up' } })!.pause!.why, 'you');
-  assert.equal(runFrom({ id: 'r1', curve: [{ k: 1, of: 2, loss: 'x' }, null, { k: 2, of: 2, loss: 1 }] })!.curve.length, 1);
+  assert.deepEqual(Object.keys(runFrom({ id: 'r1', curve: [{ k: 1, of: 2, loss: 1 }], asked: 9 })!).sort(),
+    ['cost', 'id', 'name', 'pause', 'settings', 'startedAt', 'status', 'steps', 'worked'], 'what an older version kept of the training is let go');
   assert.equal(modelFrom({ id: 'm1', path: '/etc/passwd' }), null, 'only a path at Tinker');
   const m = modelFrom({ id: 'm1', path: 'tinker://x/y', scores: { yours: { both: 4, call: 1, voice: 1 }, codex: { both: 0.2 } } })!;
   assert.deepEqual(m.scores, { yours: { both: 1, call: 1, voice: 1 }, codex: { both: 0.2, call: 0, voice: 0 } });
@@ -247,7 +256,7 @@ const alive = (pid: number) => {
 const start = (t: Train, over: Partial<TrainSettings> = {}) => t.op({ op: 'start', settings: settings(over) }) as Promise<{ ok?: true; error?: string }>;
 const saved = (w: World) => JSON.parse(fs.readFileSync(w.state, 'utf8'));
 
-test('a run from start to end: the six steps, its Codex messages, the curve, the model, and Compare', async () => {
+test('a run from start to end: the six steps, its Codex messages, the model, and Compare', async () => {
   const w = world();
   const t = w.make();
   assert.deepEqual(t.view(), { own: false, run: null, models: [], using: null, key: true });
@@ -261,9 +270,8 @@ test('a run from start to end: the six steps, its Codex messages, the curve, the
   await until('the end', () => t.view().run?.status === 'done');
   const { run, models, using } = t.view();
   assert.ok(run!.steps.every((s) => s.status === 'done'));
-  assert.equal(run!.asked, 22, 'pick 4, write 10, practice 4, check 4');
+  assert.equal(w.prompts.length, 22, 'pick 4, write 10, practice 4, check 4');
   assert.ok(w.most > 1 && w.most <= 6, `${w.most} at once`);
-  assert.equal(run!.curve.length, 24);
   assert.equal(run!.cost, 4.87);
   assert.equal(models.length, 1);
   assert.equal(run!.model, models[0].id);
@@ -375,9 +383,10 @@ test('one paused by the person stays paused at the next launch', async () => {
 
 test('a Codex limit: it waits until the time it said, or looks again after a while, then carries on by itself', async () => {
   const w = world();
-  const back = Date.now() + 1500;
+  let back = 0; // from when it's first asked: getting there can take a busy Mac longer than that
   let limited = true;
   w.answer = async () => {
+    back ||= Date.now() + 1500;
     if (limited) throw Object.assign(new Error('Codex said no.'), { detail: `{"type":"usage_limit_reached","resets_at":${Math.ceil(back / 1000)}}` });
     return 'ok';
   };
@@ -488,50 +497,178 @@ test('it stops without a word: started again up to three times, further along ea
   assert.deepEqual(w.told, ['Your model is trained']);
 });
 
-test('stopping every time at the same place: failed after the third new start, with what it said, and Try again', async () => {
+test('stopping every time at the same place: failed after the third new start, with what it said in the log only, and Try again', async () => {
   const w = world();
   const t = w.make();
+  errorsGoTo(w.root);
   const script = path.join(w.root, 'broken.py');
   fs.writeFileSync(script, 'import os, sys\nprint("ValueError: made up, with " + os.environ.get("TINKER_API_KEY", ""), file=sys.stderr)\nopen(os.path.join(os.path.dirname(__file__), "starts"), "a").write(".")\nsys.exit(2)\n');
   (t as unknown as { host: TrainHost }).host.script = script;
   await start(t);
   await until('failed', () => t.view().run?.status === 'failed');
   assert.equal(fs.readFileSync(path.join(w.root, 'starts'), 'utf8').length, 4);
-  assert.match(t.view().run!.error!, /ValueError: made up/);
-  assert.ok(![t.view().run!.error!, ...w.logs].some((x) => x.includes('tml-test-key')), 'never the key');
+  assert.equal(t.view().run!.error, undefined, 'the page says to try again, not what broke');
+  const said = fs.readFileSync(path.join(w.root, 'errors.log'), 'utf8');
+  assert.match(said, /Train Your Own: stopped by itself \(exit 2\)\. ValueError: made up/);
+  assert.ok(![said, ...w.logs].some((x) => x.includes('tml-test-key')), 'never the key');
   assert.deepEqual(w.told, ['Training stopped']);
   (t as unknown as { host: TrainHost }).host.script = path.join(DESKTOP, 'test/fixtures/fake_train.py');
   assert.deepEqual(await t.op({ op: 'resume' }), { ok: true });
   await until('the end', () => t.view().run?.status === 'done');
-  assert.equal(t.view().run!.error, undefined);
 });
 
-test('after the Mac was asleep its process is started again', async () => {
-  const w = world({ slowAt: { train: 0.05 } });
+test('why it can\'t go on is said when the person can act on it; what broke goes to the log', async () => {
+  const w = world({ error: { step: 'pick', text: 'There weren\'t enough good examples to learn from.' } });
+  errorsGoTo(w.root);
   const t = w.make();
   await start(t);
-  await until('training', () => t.view().run!.curve.length >= 3);
+  await until('failed', () => t.view().run?.status === 'failed');
+  assert.equal(t.view().run!.error, 'There weren\'t enough good examples to learn from.');
+  w.plan({ error: { step: 'pick', text: '', raw: 'pick: KeyError at train.py:412' } });
+  await t.op({ op: 'resume' });
+  await until('failed again', () => t.view().run?.status === 'failed');
+  assert.equal(t.view().run!.error, undefined);
+  assert.match(fs.readFileSync(path.join(w.root, 'errors.log'), 'utf8'), /Train Your Own: pick: KeyError at train\.py:412/);
+
+  const script = path.join(w.root, 'broken.py');
+  fs.writeFileSync(script, 'raise SystemExit("sqlite3.OperationalError: made up")\n');
+  (t as unknown as { host: TrainHost }).host.script = script;
+  assert.deepEqual(await t.op({ op: 'survey' }), { error: 'If it keeps happening, see Setup Checks.' });
+  assert.match(fs.readFileSync(path.join(w.root, 'errors.log'), 'utf8'), /counting messages\): sqlite3\.OperationalError/);
+});
+
+test('after the Mac was asleep its process is started again; a training only when nothing more comes of it', async () => {
+  const w = world({ slowAt: { write: 0.05, train: 0.05 } });
+  const t = w.make({ woken: 500 });
+  const runs = () => w.said().filter((x) => x.what.startsWith('run')).length;
+  await start(t);
+  await until('some written', () => t.view().run!.steps[2].done >= 3);
   const pid = w.said().at(-1)!.pid;
   t.woke();
   assert.equal(t.view().run!.status, 'running', 'it doesn\'t look stopped');
   await until('its process gone', () => !alive(pid));
+  await until('training', () => t.view().run!.steps[4].done >= 3);
+  t.woke();
   await until('the end', () => t.view().run?.status === 'done');
-  assert.equal(w.said().filter((x) => x.what.startsWith('run')).length, 2);
-  const k = t.view().run!.curve.map((c) => c.k);
-  assert.deepEqual(k, Array.from({ length: 24 }, (_, i) => i + 1), 'the curve goes on where it was');
+  assert.equal(runs(), 2, 'steps that were paid for aren\'t done again');
+  const v = world({ slowAt: { train: 1.2 }, items: { train: 2 } });
+  const u = v.make({ woken: 100 });
+  await start(u);
+  await until('training', () => u.view().run!.steps[4].status === 'running');
+  u.woke();
+  await until('started again', () => v.said().filter((x) => x.what.startsWith('run')).length === 2);
+  assert.equal(fs.readFileSync(path.join(w.run, 'train.jsonl'), 'utf8').trim().split('\n').length, 24, 'the training goes on where it was');
 });
 
 test('discarding deletes the run, and what it saved at Tinker', async () => {
   const w = world({ slowAt: { train: 0.03 } });
   const t = w.make();
   await start(t);
-  await until('a saved state', () => t.view().run!.curve.length >= 10);
+  await until('a saved state', () => t.view().run!.steps[4].done >= 10);
   await t.op({ op: 'discard' });
   assert.equal(t.view().run, null);
   assert.equal(fs.existsSync(w.run), false);
   await until('Tinker told', () => w.said().some((x) => x.what.startsWith('delete tinker://made-up/state-8')));
   assert.equal(saved(w).run, null);
   assert.deepEqual(await start(t), { ok: true }, 'and a new one can start');
+});
+
+test('what a deleted run saved at Tinker is kept track of until Tinker has deleted it too', async () => {
+  const w = world({ slowAt: { train: 0.03 } });
+  const t = w.make();
+  const training = async () => {
+    await start(t);
+    await until('a saved state', () => t.view().run!.steps[4].done >= 10);
+  };
+  await training();
+  w.key = null; // (as after a pause: nobody to ask)
+  await t.op({ op: 'discard' });
+  assert.equal(fs.existsSync(w.run), false);
+  assert.deepEqual([saved(w).run, saved(w).leftover, t.view().undeleted], [null, ['tinker://made-up/state-8'], true]);
+  w.key = 'tml-test-key';
+  t.poke('tinker-key');
+  await until('Tinker told', () => !saved(w).leftover.length);
+  assert.deepEqual([w.said().at(-1)!.what, t.view().undeleted], ['delete tinker://made-up/state-8', undefined]);
+
+  await training();
+  w.plan({ delete_fails: true });
+  await t.op({ op: 'discard' });
+  await until('it didn\'t', () => t.view().undeleted === true);
+  assert.deepEqual(saved(w).leftover, ['tinker://made-up/state-8']);
+  t.quit();
+  w.plan({});
+  const two = w.make({ other: 60_000 });
+  two.open();
+  await until('the next launch asked again', () => !saved(w).leftover.length);
+
+  // And a folder that was left behind goes too, with what it had saved.
+  fs.mkdirSync(w.run, { recursive: true });
+  fs.writeFileSync(path.join(w.run, 'train_log.jsonl'), '{"state": "tinker://made-up/state-5", "k": 5}\n');
+  w.make().open();
+  await until('deleted', () => w.said().at(-1)!.what === 'delete tinker://made-up/state-5' && !saved(w).leftover.length);
+  assert.equal(fs.existsSync(w.run), false);
+});
+
+test('a new training never starts in the last one\'s folder', async () => {
+  const w = world({ slowAt: { write: 0.05 } });
+  const t = w.make();
+  await start(t);
+  await until('some written', () => t.view().run!.steps[2].done >= 2);
+  await t.op({ op: 'pause' });
+  await t.op({ op: 'discard' });
+  fs.mkdirSync(w.run);
+  fs.writeFileSync(path.join(w.run, 'job.json'), '{}');
+  fs.chmodSync(w.run, 0o500);
+  try {
+    assert.match((await start(t, { leaveOut: ['person-1'] })).error!, /couldn’t be deleted/);
+    assert.equal(t.view().run, null);
+  } finally {
+    fs.chmodSync(w.run, 0o700);
+  }
+  assert.deepEqual(await start(t), { ok: true });
+});
+
+test('a pause or a quit in training saves its place first', async () => {
+  const w = world({ slowAt: { train: 0.1 } });
+  const t = w.make();
+  await start(t);
+  await until('training', () => t.view().run!.steps[4].done >= 3);
+  await t.op({ op: 'pause' });
+  assert.deepEqual([t.view().run!.status, t.view().run!.steps[4].note], ['running', 'Saving its place']);
+  await until('paused', () => t.view().run!.status === 'paused');
+  assert.deepEqual([t.view().run!.pause!.why, t.view().run!.steps[4].note], ['you', undefined]);
+  assert.match(w.said().at(-1)!.what, /^saved \d/);
+  await t.op({ op: 'resume' });
+  await until('some more', () => t.view().run!.steps[4].done >= 7);
+  const pid = w.said().at(-1)!.pid;
+  t.quit();
+  assert.equal(saved(w).run.pause.why, 'quit');
+  await until('its process gone by itself', () => !alive(pid));
+  assert.match(w.said().at(-1)!.what, /^saved \d/);
+
+  w.plan({ slowAt: { train: 0.05 }, stuck: true });
+  const two = w.make({ saving: 300 });
+  two.open();
+  await until('training', () => two.view().run!.steps[4].done >= 10 && two.view().run!.status === 'running');
+  await two.op({ op: 'pause' });
+  await until('it was stopped all the same', () => two.view().run!.status === 'paused');
+  assert.equal(two.view().run!.pause!.why, 'you');
+});
+
+test('training for more than was shown waits for a yes', async () => {
+  const w = world({ price: 9.21 });
+  const t = w.make();
+  await start(t);
+  await until('the question', () => t.view().run?.pause?.why === 'price');
+  assert.equal(pauseWords(t.view().run!.pause!, new Date()), 'It comes to $9.21 at Tinker. You were shown at most $7.00. Resume to go ahead.');
+  assert.deepEqual([w.told, t.going, t.view().run!.cost], [['Your model’s training is waiting'], false, 0]);
+  t.quit();
+  const two = w.make();
+  two.open();
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(two.view().run!.pause!.why, 'price', 'the next launch isn\'t a yes');
+  await two.op({ op: 'resume' });
+  await until('the end', () => two.view().run?.status === 'done');
 });
 
 test('deleting a model: from Tinker first; if that fails it is kept, unless the person says this Mac only', async () => {
@@ -545,6 +682,9 @@ test('deleting a model: from Tinker first; if that fails it is kept, unless the 
   const no = await t.op({ op: 'delete', model: m.id }) as { error?: string; here?: boolean };
   assert.match(no.error!, /still there/);
   assert.equal(no.here, true);
+  assert.equal(t.view().models.length, 1);
+  w.plan({ delete_refused: true });
+  assert.match((await t.op({ op: 'delete', model: m.id }) as { error?: string }).error!, /doesn’t let your API key delete it/);
   assert.equal(t.view().models.length, 1);
   w.plan({});
   assert.deepEqual(await t.op({ op: 'delete', model: m.id }), { ok: true });

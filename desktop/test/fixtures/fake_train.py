@@ -5,11 +5,11 @@ moment and starting it again is the real thing: finished items aren't asked for 
 
 $FAKE_TRAIN_PLAN, a JSON file read at each start, says how it goes: "slow" (seconds an item), "slowAt" ({step: seconds}),
 "crash" ({"step", "times"}: it dies at that step's second item, that many starts), "pause" ({"step", "why", "text"}, once),
-"error" ({"step", "text"}), "items" ({step: how many}), "survey", "delete_fails", "scores". $FAKE_TRAIN_LOG gets a line a
+"error" ({"step", "text", "raw"}), "price" (what its training comes to: it asks when that's over --most), "stuck" (told to stop, it doesn't), "items" ({step: how many}), "survey", "delete_fails", "delete_refused", "scores". $FAKE_TRAIN_LOG gets a line a
 command: what, and whether it was given a key (never the key)."""
 
+import contextlib
 import json
-import math
 import os
 import queue
 import sys
@@ -30,12 +30,12 @@ SURVEY = {"years": [{"year": y, "replies": n} for y, n in ((2017, 410), (2018, 1
           "updatedAt": "2026-12-20T09:00:00Z"}
 
 CHATS = [
-    (["are you still up for saturday", "we could do the lake or just stay in"], "lake!! ill drive if you bring snacks", "lake for sure, i can drive", "I would love to go to the lake on Saturday. I can drive.", "yours"),
-    (["the 6:40 is sold out", "7:15 or tomorrow?"], "7:15 works", "tomorrow is better for me", "7:15 works", "codex"),
-    (["did you ever finish that book"], "no lol i keep falling asleep", "nope fell asleep like 3 times", "Not yet, I keep putting it off.", "yours"),
-    (["can you look over my essay tonight", "only the intro"], "yeah send it, after dinner tho", "yes send it over", "sure, send it and I'll read it after dinner", "same"),
-    (["landed!", "where are you parked"], "level 2 by the blue door", "level 2", "I'm on the second level", "yours"),
-    (["should i get the green one or the grey one"], "green, no question", "green", "the green one", "same"),
+    (["are you still up for saturday", "we could do the lake or just stay in"], "lake!! ill drive if you bring snacks", "lake for sure, i can drive", "I would love to go to the lake on Saturday. I can drive."),
+    (["the 6:40 is sold out", "7:15 or tomorrow?"], "7:15 works", "tomorrow is better for me", "7:15 works"),
+    (["did you ever finish that book"], "no lol i keep falling asleep", "nope fell asleep like 3 times", "Not yet, I keep putting it off."),
+    (["can you look over my essay tonight", "only the intro"], "yeah send it, after dinner tho", "yes send it over", "sure, send it and I'll read it after dinner"),
+    (["landed!", "where are you parked"], "level 2 by the blue door", "level 2", "I'm on the second level"),
+    (["should i get the green one or the grey one"], "green, no question", "green", "the green one"),
 ]
 SCORES = {"yours": {"both": 0.4, "call": 0.625, "voice": 0.575}, "codex": {"both": 0.275, "call": 0.65, "voice": 0.35}}
 ITEMS = {"gather": 3, "pick": 4, "write": 10, "practice": 4, "train": 24, "check": 4}
@@ -67,7 +67,7 @@ if command == "check-key":
 if command == "delete":
     paths = json.load(sys.stdin)["paths"]
     note(f"delete {' '.join(sorted(paths))}")
-    say({"deleted": 0, "failed": len(paths)} if plan.get("delete_fails") else {"deleted": len(paths), "failed": 0})
+    say({"deleted": 0, "failed": len(paths), "refused": len(paths) if plan.get("delete_refused") else 0} if plan.get("delete_fails") or plan.get("delete_refused") else {"deleted": len(paths), "failed": 0, "refused": 0})
     sys.exit()
 
 folder = sys.argv[sys.argv.index("--dir") + 1]
@@ -82,11 +82,19 @@ open(f"{folder}/starts", "a").write(".")
 
 answers = {}
 came = queue.Queue()
+stop = threading.Event()  # told to: in training it saves its place first, elsewhere it's over at once
+at = [""]
 
 
 def listen():
     for line in sys.stdin:
         a = json.loads(line)
+        if a.get("stop"):
+            note("stop")
+            stop.set()
+            if at[0] != "train":
+                say({"type": "pause", "why": "you", "text": ""})
+                os._exit(0)
         came.put(a)
 
 
@@ -134,7 +142,7 @@ def trouble(step, done):
         open(f"{folder}/paused", "w").write("x")
         pause(stop["why"], stop.get("text", ""))
     if wrong and wrong["step"] == step:
-        say({"type": "error", "text": wrong["text"]})
+        say({"type": "error", "text": wrong["text"], **({"raw": wrong["raw"]} if "raw" in wrong else {})})
         sys.exit(1)
 
 
@@ -172,10 +180,14 @@ def ask_many(step, left):
 say({"type": "log", "text": f"started, {starts} times before"})
 say({"type": "steps", "steps": state})
 for step in STEPS:
+    at[0] = step
     total = ITEMS[step]
     finished = {x["i"] for x in have(step)}
     show(step, "running" if len(finished) < total else "done", len(finished), total)
     wait = plan.get("slowAt", {}).get(step, plan.get("slow", 0.02))
+    if step == "train" and not finished and plan.get("price", 0) > (float(sys.argv[sys.argv.index("--most") + 1]) if "--most" in sys.argv else 1e9):
+        say({"type": "pause", "why": "price", "text": "", "price": plan["price"]})
+        sys.exit(0)
     if step in ("gather", "train"):
         for i in range(total):
             if i in finished:
@@ -183,11 +195,14 @@ for step in STEPS:
             time.sleep(wait)
             if step == "train":
                 k = i + 1
-                loss = round(1.35 + 1.5 * math.exp(-k / (total / 4)) + 0.09 * math.sin(k * 2.3) + 0.05 * math.cos(k * 5.1), 4)
-                say({"type": "train", "k": k, "of": total, "loss": loss, "cost": 0 if job["settings"]["speed"] == "free" else round(4.6 * k / total, 2)})
+                say({"type": "train", "k": k, "cost": 0 if job["settings"]["speed"] == "free" else round(4.6 * k / total, 2)})
                 with open(f"{folder}/train_log.jsonl", "a") as f:
-                    f.write(json.dumps({"k": k, "loss": loss}) + "\n" + (json.dumps({"state": f"tinker://made-up/state-{k}"}) + "\n" if k % 8 == 0 else ""))
+                    f.write(json.dumps({"k": k}) + "\n" + (json.dumps({"state": f"tinker://made-up/state-{k}"}) + "\n" if k % 8 == 0 or stop.is_set() else ""))
             keep(step, {"i": i})
+            if step == "train" and stop.is_set() and not plan.get("stuck"):
+                note(f"saved {k}")
+                with contextlib.suppress(BrokenPipeError):
+                    pause("you")
             show(step, "running", i + 1, total, DONE_WORDS[step][i % 3] if step in DONE_WORDS else None)
             trouble(step, i + 1)
     else:
@@ -202,6 +217,6 @@ model = {"id": f"model-{job['id'][:8]}", "trainedAt": plan.get("trainedAt", "202
 if plan.get("scores", 1) is None:
     del model["scores"]
 json.dump(model, open(f"{folder}/result.json", "w"))
-json.dump([{"id": f"m{i}", "at": f"20{19 + i}-0{i + 3}-14T19:20:00Z", "chat": [{"who": "me" if t.startswith(">") else "them", "text": t.lstrip("> ")} for t in chat], "real": real, "yours": yours, "codex": codex, "better": better}
-           for i, (chat, real, yours, codex, better) in enumerate(CHATS)], open(f"{folder}/compare.json", "w"))
+json.dump([{"id": f"m{i}", "at": f"20{19 + i}-0{i + 3}-14T19:20:00Z", "chat": [{"who": "me" if t.startswith(">") else "them", "text": t.lstrip("> ")} for t in chat], "real": real, "yours": yours, "codex": codex}
+           for i, (chat, real, yours, codex) in enumerate(CHATS)], open(f"{folder}/compare.json", "w"))
 say({"type": "done", "model": model})

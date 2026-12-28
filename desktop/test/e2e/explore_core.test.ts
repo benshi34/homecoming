@@ -2,7 +2,7 @@
 // feelings back and forth, the roll-in the first time (not with Reduce Motion) and again from Roll In Again, what was
 // said as Messages shows a group chat, a moment's sheet and everything it opens, recoloring one, a conversation (its bubbles, its
 // texts, opening it) and hiding it, and the assistant reading them (the stand-in for Claude Code): its data settings
-// confirmed first, a hidden one not sent, your color over its, Use Rules, and AI turned off part way stopping it.
+// confirmed first, a hidden one not sent, your color over its, Use Rules, Stop, and AI turned off part way stopping it.
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -14,7 +14,7 @@ import { DESKTOP, launch, type Running, type Sandbox, sandbox, sandboxEnv, shot,
 
 let sb: Sandbox;
 let run: Running;
-const PY = process.env.UMP_PYTHON || '/usr/local/bin/python3';
+import { PY } from '../python.ts';
 const plan = (p: unknown) => fs.writeFileSync(path.join(sb.root, 'claude-plan.json'), JSON.stringify(p));
 const READ = { moments: [
   { id: '2025-05-11', feeling: 'joy', line: 'Sun and sea, all day 🌊' },
@@ -137,12 +137,13 @@ test('the first time the page opens with motion on, the orbs roll in, once; Roll
   }
 });
 
-test('a moment: why it feels so, its texts and photos open, and it opens its trip, its day and its people', async () => {
+test('a moment: its feeling and what stands out, its texts and photos open, and it opens its trip, its day and its people', async () => {
   const p = run.page;
   await openMoment('2025-06-21');
-  assert.match(await sheet().locator('[data-testid=core-feeling]').innerText(), /Joy\s*· 4 people sent congratulations/);
+  assert.equal(await sheet().locator('[data-testid=core-feeling]').innerText(), 'Joy', 'and not how it was picked');
+  assert.match(await sheet().locator('.core-why').innerText(), /4 people sent congratulations/);
   assert.match(await sheet().innerText(), /Good news[\s\S]*Jun 21, 2025[\s\S]*“I got the job!!”/);
-  assert.equal(await sheet().locator('[data-testid=core-by]').count(), 0, 'colored by rules: no line saying so');
+  assert.equal(await sheet().locator('[data-testid=core-by]').count(), 0, 'nor who colored it');
   await shot(p, 'core-sheet');
   // What was said, as a group chat in Messages: in the order sent, a line where the day or the conversation changes,
   // yours on the right; theirs on the left, their name and picture once for texts next to each other; a bare link as
@@ -188,7 +189,7 @@ test('a moment: why it feels so, its texts and photos open, and it opens its tri
 
   // A trip opens its trip; someone in it, their page.
   await openMoment('2025-03-20');
-  assert.match(await sheet().locator('[data-testid=core-feeling]').innerText(), /Joy\s*· 3 days away/);
+  assert.match(await sheet().locator('.core-why').innerText(), /^3 days away/);
   assert.equal(await sheet().locator('[data-testid=core-text]').first().innerText().then((t) => t.includes('Japan is unreal')), true, 'the first sent');
   await sheet().locator('button[data-action=core-open-trip]').click();
   await p.locator('[data-testid=explore-trip]').waitFor();
@@ -226,11 +227,11 @@ test('not this feeling: recolored, it shows everywhere and is kept; then back to
   await closeTop('core-sheet');
 });
 
-test('a conversation: its feeling and why, the texts themselves, opening it there, and hiding it', async () => {
+test('a conversation: its feeling, the texts themselves, opening it there, and hiding it', async () => {
   const p = run.page;
   const id = await talkId('2025-04-06');
   await openMoment(id);
-  assert.match(await sheet().locator('[data-testid=core-feeling]').innerText(), /Anger\s*· 4 heated lines in 16 minutes, then 4 apologies/);
+  assert.equal(await sheet().locator('[data-testid=core-feeling]').innerText(), 'Anger');
   assert.match(await sheet().innerText(), /Talking it out with Grace[\s\S]*Apr 6, 2025 · 8:00\sPM to 9:16\sPM · \d+ texts/);
   assert.equal(await sheet().locator('[data-testid=core-line]').count(), 0, 'no caption that only says the time again');
   assert.equal(await sheet().locator('[data-testid=core-photo]').count(), 0);
@@ -276,24 +277,47 @@ test('a conversation: its feeling and why, the texts themselves, opening it ther
   await closeTop('core-sheet');
 });
 
-test('read with the assistant: AI on, its data settings confirmed, its colors and captions, yours over them, and Use Rules', async () => {
+test('since when is of the ones shown: the oldest year\'s hidden, it\'s the next one', async () => {
+  const p = run.page;
+  const years = await p.locator('[data-testid=core-year]').evaluateAll((els) => els.map((e) => e.getAttribute('data-year')!));
+  const since = () => p.locator('[data-testid=core-hero] .hero-sub').first().innerText();
+  assert.equal(await since(), `Since ${years.at(-1)}`);
+  if (years.length < 2) return;
+  const old = p.locator(`[data-testid=core-year][data-year="${years.at(-1)}"] [data-testid=core-orb]`);
+  const ids = await old.evaluateAll((els) => els.map((e) => e.getAttribute('data-id')!));
+  for (const id of ids) {
+    await openMoment(id);
+    await sheet().locator('button[data-action=core-hide]').click();
+    await p.locator(`[data-testid=core-orb][data-id="${id}"]`).waitFor({ state: 'detached' });
+  }
+  assert.equal(await since(), `Since ${years.at(-2)}`);
+  assert.ok(await p.locator('[data-testid=core-bright]').count() >= Math.min(5, await p.locator('[data-testid=core-orb]').count()), 'the sky stays full');
+  await p.click('[data-testid=core-unhide]');
+  await p.locator(`[data-testid=core-year][data-year="${years.at(-1)}"]`).waitFor();
+  assert.equal(await since(), `Since ${years.at(-1)}`);
+});
+
+test('colored with AI: AI on, its data settings confirmed, its colors and captions, and yours over them', async () => {
   const p = run.page;
   // One hidden first: the assistant isn't sent it.
   await openMoment(await talkId('2024-07-20'));
   await sheet().locator('button[data-action=core-hide]').click();
   await p.waitForFunction(() => document.querySelectorAll('[data-testid=core-orb]').length === 9);
   const ai = p.locator('[data-testid=core-ai]');
-  assert.match(await ai.innerText(), /Colored by rules[\s\S]*Turn on AI in AI Settings to have Claude Code read them too/);
+  assert.equal(await ai.innerText(), 'Color with AI…');
+  assert.doesNotMatch(await p.locator('[data-testid=explore-core]').innerText(), /rules|Out of \d+ days/i, 'nothing about how they were found or colored');
   assert.equal(await p.locator('button[data-action=core-read]').count(), 0, 'nothing goes to an AI while it\'s off');
   await p.evaluate(() => (window as unknown as { api: { settings(x: object): Promise<unknown> } }).api.settings({ aiOn: true }));
-  await p.locator('button[data-action=core-read]', { hasText: 'Read with Claude Code' }).click();
+  const color = p.locator('button[data-action=core-read]', { hasText: 'Color with AI' });
+  assert.match(await color.getAttribute('title') ?? '', /^Claude Code reads the texts, places and people/, 'who reads what');
+  await color.click();
   // Its data settings first, as for Ask.
   const retention = p.locator('[data-testid=ask-retention]');
   await retention.waitFor();
   await retention.locator('[data-testid=ask-retention-check] input').check();
   await retention.locator('button[data-action=confirm-retention]').click();
   await p.locator('[data-testid=core-ai][data-by=ai]').waitFor({ timeout: 60_000 });
-  assert.match(await ai.innerText(), /Colors and captions by Claude Code/);
+  assert.equal(await ai.innerText(), 'Color Again');
   assert.equal(typeof kept().ai['2025-06-21'].read, 'string', 'each kept with what it read');
   // What it was sent: the request as shown, the moments' own words, nobody's key.
   const log = fs.readFileSync(path.join(sb.root, 'claude.json'), 'utf8');
@@ -301,7 +325,7 @@ test('read with the assistant: AI on, its data settings confirmed, its colors an
   assert.match(log, /I got the job!!/);
   assert.match(log, /\\"kind\\":\\"conversation\\"[\s\S]*why would you tell them before me/, 'a conversation, with its texts');
   assert.doesNotMatch(log, /my mom passed away/, 'not the one you hid');
-  assert.doesNotMatch(log, /katherinejohnson|"feeling_why"/);
+  assert.doesNotMatch(log, /katherinejohnson|"why"/);
   await p.click('[data-testid=core-unhide]');
   await p.waitForFunction(() => document.querySelectorAll('[data-testid=core-orb]').length === 10);
   // The shore day it read as joy: no calm left, and its caption is the assistant's (no emoji).
@@ -309,8 +333,8 @@ test('read with the assistant: AI on, its data settings confirmed, its colors an
   assert.equal(await p.locator('[data-testid=core-calm]').count(), 0);
   await openMoment('2025-05-11');
   assert.equal(await sheet().locator('[data-testid=core-line]').innerText(), 'Sun and sea, all day');
-  assert.match(await sheet().locator('[data-testid=core-feeling]').innerText(), /Joy\s*· How Claude Code read it/);
-  assert.match(await sheet().locator('[data-testid=core-by]').innerText(), /Colored and captioned by Claude Code/);
+  assert.equal(await sheet().locator('[data-testid=core-feeling]').innerText(), 'Joy');
+  assert.equal(await sheet().locator('[data-testid=core-by]').count(), 0);
   // Yours over its.
   await sheet().locator('button[data-action=core-not-this]').click();
   await sheet().locator('[data-testid=core-pick-calm]').click();
@@ -320,24 +344,40 @@ test('read with the assistant: AI on, its data settings confirmed, its colors an
   assert.deepEqual(kept().mine, { '2025-05-11': 'calm' });
   assert.equal(Object.keys(kept().ai).length, 3);
   await shot(p, 'core-read');
+});
 
-  // Use Rules: the assistant's forgotten, yours kept.
-  await p.click('button[data-action=core-use-rules]');
-  await p.locator('[data-testid=core-ai][data-by=rules]').waitFor();
-  assert.deepEqual(kept().ai, {});
-  assert.deepEqual(kept().mine, { '2025-05-11': 'calm' });
+test('Stop ends the read: nothing\'s wrong, what was read before stays, and it can be asked for again', async () => {
+  const p = run.page;
+  const before = kept().ai;
+  plan({ steps: [{ sleep: 60 }], answer: JSON.stringify(READ) });
+  const reads = () => fs.readFileSync(path.join(sb.root, 'claude.json'), 'utf8').length;
+  await p.locator('button[data-action=core-read]').dblclick(); // the second click lands about where Stop is: it isn't one
+  const ai = p.locator('[data-testid=core-ai]');
+  await ai.filter({ hasText: 'Reading your moments…' }).waitFor();
+  await p.waitForTimeout(900);
+  assert.match(await ai.innerText(), /Reading your moments…\s*Stop/);
+  await shot(p, 'core-reading');
+  const at = Date.now();
+  await p.locator('button[data-action=core-stop]').click();
+  await p.locator('button[data-action=core-read]', { hasText: 'Color Again' }).waitFor({ timeout: 15_000 });
+  assert.ok(Date.now() - at < 10_000, 'at once, not when its reply comes');
+  assert.equal(await p.locator('.banner').count(), 0, 'stopping it isn\'t something going wrong');
+  assert.deepEqual(kept().ai, before);
+  const asked = reads();
+  await p.waitForTimeout(1500);
+  assert.equal(reads(), asked, 'nothing more is sent');
 });
 
 test('AI turned off part way stops the read, and says so', async () => {
   const p = run.page;
+  const before = kept().ai;
   plan({ steps: [{ sleep: 20 }], answer: JSON.stringify(READ) });
   await p.locator('button[data-action=core-read]').click();
-  await p.locator('[data-testid=core-ai]', { hasText: 'is reading 10 moments' }).waitFor();
+  await p.locator('[data-testid=core-ai]', { hasText: 'Reading your moments…' }).waitFor();
   await p.evaluate(() => (window as unknown as { api: { settings(x: object): Promise<unknown> } }).api.settings({ aiOn: false }));
   await p.locator('.banner', { hasText: 'AI was turned off, so your assistant stopped reading.' }).waitFor({ timeout: 15_000 });
-  assert.equal(await p.locator('[data-testid=core-ai]').getAttribute('data-by'), 'rules');
-  assert.deepEqual(kept().ai, {});
+  assert.deepEqual(kept().ai, before, 'what it had read before stays');
   await p.locator('button[data-action=core-read]').waitFor({ state: 'detached' });
-  assert.match(await p.locator('[data-testid=core-ai]').innerText(), /Turn on AI in AI Settings/);
+  assert.equal(await p.locator('[data-testid=core-ai]').innerText(), 'Color with AI…');
   assert.deepEqual(run.errors.filter((e) => !/Failed to load resource/.test(e)), []);
 });

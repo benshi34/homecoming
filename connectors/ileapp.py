@@ -24,7 +24,9 @@ avoids decrypting 18 GB twice, and keeps the backup password away from iLEAPP's 
 to ~/Library/Application Support/q1_user_model/ileapp/<backup>/ (outside iCloud). Only the LAVA database
 (_lava_artifacts.db, one table per artifact) and _lava_data.lava (per-artifact metadata: category, column types,
 chat column roles) are kept; iLEAPP's copies of extracted files and media, and its HTML/TSV/timeline reports
-(~20 GB for this phone), are deleted. The backup password is never passed to this process.
+are deleted. Before running, it estimates free working space as three quarters of the selected backup's file sizes
+plus 2 GB for databases and reports (an 18 GB backup peaked near 10 GB, 2026-10-12). Hard links add no second copy of the mirror. This is an estimate, not a bound
+on every module's output. The backup password is never passed to this process.
 
 Import: one source per iLEAPP module, named phone_<module>. Tables with a "conversation" data view become
 messages (thread, text, direction, sender, time and media come from the columns the module declares); every
@@ -58,7 +60,8 @@ import os
 import plistlib
 import whatsapp
 
-from common import CORPUS, HOME, IPHONE, NORM, LeftOut, Writer, ids_in, read_manifest, tables, write_manifest
+from common import (CORPUS, HOME, ILEAPP_RUNS, IPHONE, NORM, LeftOut, Writer, ids_in, ileapp_runs, library_lock, read_manifest,
+                    tables, write_manifest)
 
 try:
     from compression import zstd  # Python 3.14 on, in the standard library: nothing to vendor
@@ -75,9 +78,10 @@ TOOLS = BASE / "tools"
 VENV_PY = TOOLS / f"ileapp-venv-{ILEAPP_VERSION}/bin/python"
 # In the app, iLEAPP's packages are installed when it's built (desktop/scripts/package_mac.mjs), not into VENV_PY.
 PACKAGES = VENDOR / "ileapp-packages"
-OUT = BASE / "ileapp"
+OUT = ILEAPP_RUNS
 CUSTOM = Path(__file__).resolve().parent / "ileapp_modules"
-MIN_FREE = 15e9  # iLEAPP's working files for this backup peaked near 10 GB (vendored copy, 2026-10-12)
+SPACE_NUM, SPACE_DEN = 3, 4  # three quarters of the backup: extracted files and reports beside the hard-linked input
+SPACE_MARGIN = 2_000_000_000  # databases and small-backup overhead, in bytes (2 GB)
 TIMEOUT = 4 * 3600  # a full run took ~8 minutes here: one far past this has a module stuck, and stops (ILEAPP.md #9)
 UNREAD = "couldn't be read"
 
@@ -115,6 +119,12 @@ DEVICE_NAMES = r"metric|application state|network observ|preferences|^LSC - |acc
 # Fields that never leave the LAVA database, whatever the artifact (account data, app preferences).
 SECRET_FIELDS = (r"token|secret|password|passcode|cookie|(^|[\W_])auth([\W_]|$)|authorization|session.?(id|key|token)|"
                  r"api.?key|credential|private.?key")
+# The phone's and the SIM's own ID numbers, as a column or as a property in a key/value table (Device Data, iTunes
+# Backup): they say nothing about the person, and they're what a carrier is asked for to move a number to another SIM.
+DEVICE_IDS = (r"\bimeis?\b|\bimei.?2\b|\biccid|\bimsi\b|\bmeid\b|\beid\b|serial.?number|\budid\b|baseband.?serial|wireless.?board|"
+              r"unique.?(device.?)?identifier|unique.?device.?id|unique.?chip|target.?identifier|mobile.?equipment|"
+              r"mobile.?subscriber.?id|circuit.?card")
+PROPERTY_COLUMNS = r"^(property|key|data key|name)$"
 # The phone's Photos.sqlite is the same iCloud library as the Mac's; import it only when the Mac's isn't there.
 DUPLICATE_OF = {"Photos": "photos"}
 KINDS = [(r"conversation", "message"), (r"^Health - Workouts", "workout"), (r"InteractionC", "interaction"), (r"^Notes$", "note"), (r"Calendar (Events|Birthdays)", "event"),
@@ -281,19 +291,34 @@ def build_view(view, missed=None):
     return n
 
 
+def working_space(backup):
+    """Estimated extra bytes: three quarters of this backup's logical file sizes plus 2 GB, without following child
+    symlinks."""
+    def unreadable(error):
+        raise error  # an incomplete walk would underestimate the space needed
+    size = sum((Path(folder) / name).lstat().st_size
+               for folder, _, files in os.walk(backup, onerror=unreadable) for name in files)
+    return size * SPACE_NUM // SPACE_DEN + SPACE_MARGIN
+
+
 def run(backup=None, force=False):
     py, env = python()
-    if not (ILEAPP / "ileapp.py").exists() or not py.exists():
-        install()
     # The backup iphone.py has just copied (Finder may have started another since: only its name is needed here).
     bk = backup if isinstance(backup, iphone_backup.Backup) else iphone_backup.Backup(backup)
     if not IPHONE.is_dir():
         sys.exit(f"[ileapp] there's no decrypted copy of the backup to read yet ({IPHONE}): iphone_backup.py makes it")
     BASE.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(BASE).free
-    if free < MIN_FREE and not force:
-        sys.exit(f"[ileapp] only {free / 1e9:.0f} GB free; iLEAPP needs ~{MIN_FREE / 1e9:.0f} GB while it runs "
-                 f"(--force to try anyway)")
+    try:
+        need = working_space(bk.dir)
+    except OSError as e:
+        sys.exit(f"[ileapp] couldn't measure this backup's size: {e}. Check access to the backup and try again.")
+    if free < need and not force:
+        sys.exit(f"[ileapp] only {free / 1e9:.1f} GB free; this backup needs about {need / 1e9:.1f} GB free "
+                 f"while iLEAPP runs (three quarters of the backup's size plus {SPACE_MARGIN / 1e9:g} GB). "
+                 f"Free up space and try again (--force to try anyway).")
+    if not (ILEAPP / "ileapp.py").exists() or not py.exists():
+        install()
     dest = OUT / bk.dir.name
     work = dest / "run"
     shutil.rmtree(work, ignore_errors=True)
@@ -520,6 +545,11 @@ def write_module(module, artifacts, con, media, version, nicknames, names):
     return unread
 
 
+def device_id(name):
+    """Whether a column or a property is one of the phone's or the SIM's own ID numbers."""
+    return bool(re.search(DEVICE_IDS, name.replace("_", " "), re.I))
+
+
 def write_artifact(w, module, category, a, con, media, nicknames, names, chosen, before, cache):
     labels = dict(a["column_map"])
     types = {c.get("name"): c.get("type") for c in a.get("object_columns") or [] if isinstance(c, dict)}
@@ -570,6 +600,7 @@ def write_artifact(w, module, category, a, con, media, nicknames, names, chosen,
         id_col = next((c for c in idlike if c in telling), None)
     w.notes["id_columns"][key] = id_col
     fan_out = FAN_OUT.get(key, ())
+    key_value = len(cols) <= 4  # property, value, where it's from: not a table of apps or places that have a name
 
     def digest(r, without=()):
         """What a row says, less what changes without the row being another (VOLATILE: read, delivered...), and `without`."""
@@ -587,6 +618,10 @@ def write_artifact(w, module, category, a, con, media, nicknames, names, chosen,
                 w.skip(f"{key}:{digest(r)}")
             w.left_out("same_as_another", a["name"], detail="the module's join repeated the row, once without a value", tally=True)
             continue
+        if key_value and any(device_id(str(r[c] or "")) for c in cols if re.search(PROPERTY_COLUMNS, labels.get(c, c), re.I)):
+            w.skip(f"{key}:{r[id_col]}" if id_col and r[id_col] not in (None, "") else f"{key}:{digest(r)}")  # an earlier import's goes too
+            w.left_out("device_or_sim_number", a["name"], tally=True)
+            continue
         refs = [ref for c in cols if types.get(c) == "media" for ref in media_refs(r[c])]
         files = [m for ref in refs for m in [media.get(ref)] if m]
         fields, shown, source_file = {}, [], None
@@ -596,6 +631,9 @@ def write_artifact(w, module, category, a, con, media, nicknames, names, chosen,
             if v in (None, "") or types.get(c) == "media" or re.search(SECRET_FIELDS, f"{c} {label}", re.I):
                 if v not in (None, "") and types.get(c) != "media":
                     cuts.append(("secret_field_not_kept", label, {}))
+                continue
+            if device_id(f"{c} {label}"):
+                cuts.append(("device_or_sim_number", label, {}))
                 continue
             if isinstance(r[c], bytes) and v == f"<{len(r[c])} bytes>":  # not text: only its size is kept
                 cuts.append(("binary_value_not_kept", label, {"bytes": len(r[c])}))
@@ -710,10 +748,12 @@ def installed_apps(apps):
                   meta={k: a[k] for k in ("bundle", "id", "developer", "genre", "released") if a[k]})
 
 
+@library_lock()
 def import_latest(latest=None, only=()):
-    """Every module's artifacts from the last run into its phone_<module> source; with `only`, those modules alone (after
-    a change to how one is read), and the ledger of what's left out, which is about every module, stays as it is."""
-    latest = Path(latest) if latest else max(OUT.glob("*/latest"), key=lambda p: p.stat().st_mtime, default=None)
+    """Every module's artifacts from the last run (on the device whose backup was decrypted last) into its phone_<module>
+    source; with `only`, those modules alone (after a change to how one is read), and the ledger of what's left out, which
+    is about every module, stays as it is."""
+    latest = Path(latest) if latest else max((p for r in ileapp_runs() for p in r.glob("latest")), key=lambda p: p.stat().st_mtime, default=None)
     if not latest or not (latest / "_lava_artifacts.db").exists():
         print(f"[ileapp] no iLEAPP results under {OUT}; run connectors/ileapp.py first")
         return
