@@ -69,10 +69,11 @@ test('the build, in words', () => {
   assert.equal(buildNote({ version: '0.3.0', date: null }), '', 'run from source, or built before builds were stamped');
 });
 
-// The version is package.json's: the changelog's newest entry is it. (The README doesn't name it any more.)
+// The version is package.json's: the changelog's newest entry is it. The README's What's new is for it, too.
 test('CHANGELOG.md has this version, newest first, in words', () => {
   const r = parseChangelog(fs.readFileSync(path.join(REPO, 'CHANGELOG.md'), 'utf8'));
   assert.equal(r[0]?.version, VERSION, `CHANGELOG.md's newest entry should be desktop/package.json's version (${VERSION})`);
   for (let i = 1; i < r.length; i++) assert.ok(compareVersions(r[i - 1].version, r[i].version) > 0, `${r[i - 1].version} before ${r[i].version}`);
   for (const x of r) assert.ok(x.bullets.length || x.text.length, `${x.version} says what's new`);
+  assert.ok(fs.readFileSync(path.join(REPO, 'README.md'), 'utf8').includes(`\n## What's new in ${VERSION}\n`), `README.md says what's new in ${VERSION}`);
 });
