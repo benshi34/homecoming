@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""The teacher T3, the one the warm start learns from since v5ar (2026-12-01; screened in
-experiments/2026-12-01/style/CONTENT_DESIGN.md, the same text as that experiment's confirm/t3patch.py). T3 is the study
+"""The teacher T3, the one the warm start learns from since v5ar. T3 is the study
 setup (Sol + SQL on Mac-and-iPhone sources, then the rewrite) with two changes:
   T1  the drafter's prompt (sqlview.system) gets REAL: the chat's real messages before the reply's time, as revise.reference
       shows them to the rewrite (latest 200 + 100 spread earlier). The person is the chat's most frequent other author
@@ -36,10 +35,10 @@ stats = {'t1': 0, 't1_none': 0, 't2': 0}; _lock = threading.Lock()
 
 
 def corpus_of(home=None):
-    """The library: <home>/corpus.nosync/corpus.db, home being the main checkout (a worktree's own corpus.nosync is absent)."""
-    if home: return Path(home) / 'corpus.nosync/corpus.db'
+    """The library: <home>/corpus/corpus.db, home being the main checkout (a worktree's own corpus is absent)."""
+    if home: return Path(home) / 'corpus/corpus.db'
     main = ROOT.parents[2] if ROOT.parent.name == 'worktrees' else ROOT
-    return main / 'corpus.nosync/corpus.db'
+    return main / 'corpus/corpus.db'
 
 
 def with_real(system, person, n, shown):

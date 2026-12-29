@@ -57,7 +57,7 @@ import { fileKey, Store } from './store.ts';
 import { FEED_URL, findNode, keptUpdate, lastLines, lookForUpdate, PUBLIC_REPO, readRun, runDownload, runUpdate, stillUpdating, UPDATE_URL, updateDue } from './updates.ts';
 import { macZone, noteZone, zoneSet } from './zones.ts';
 
-// The demo (scripts/demo.mjs): a made-up library that reads nothing on this Mac (read-only), apart from the made-up
+// The demo (UMP_DEMO): a made-up library that reads nothing on this Mac (read-only), apart from the made-up
 // downloads it brings home into it; Do It for Me is played by a stand-in that never opens a browser, and links aren't
 // opened (a browser would show whoever is signed in on this Mac).
 const DEMO = process.env.UMP_DEMO === '1';
@@ -3043,7 +3043,7 @@ function finishAgent(sourceId: string, mode: AgentMode, out: AgentOutcome, auto?
   push();
 }
 
-// The demo's made-up exports (scripts/demo_library.py --exports): the file for each, and the email saying it's ready.
+// The demo's made-up exports (UMP_DEMO_EXPORTS): the file for each, and the email saying it's ready.
 function demoExport(sourceId: string): { file: string; sender?: string; text?: string; link?: string } | undefined {
   const dir = process.env.UMP_DEMO_EXPORTS;
   try {
@@ -3077,7 +3077,7 @@ function demoDownload(sourceId: string) {
 }
 
 // The demo's "sign in": Chrome isn't opened; a moment later its made-up Chrome is signed in to these
-// (UMP_DEMO_SIGN_IN, scripts/demo_library.py --sign-in), and the app sees it as it would a real one.
+// (UMP_DEMO_SIGN_IN), and the app sees it as it would a real one.
 function demoSignIn(ids: string[]) {
   const cmd = process.env.UMP_DEMO_SIGN_IN;
   toast(`In the demo, Chrome doesn't open: it's signed in to ${ids.map((id) => BY_ID[id]?.name ?? id).join(' and ')} for you in a moment.`);

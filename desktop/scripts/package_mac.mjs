@@ -1,7 +1,7 @@
 // Builds Homecoming.app, and a .dmg holding it, for Macs with Apple silicon:  npm run package  ->  release/
 // With --app, the app alone (npm run install-app puts it in Applications).
 // Signed with a Developer ID (below), also what a downloaded copy's Update gets: the app as a .zip, and
-// Homecoming-update.json, which names it. All three go on the GitHub release (desktop/RELEASING.md).
+// Homecoming-update.json, which names it. All three go on the GitHub release.
 //
 // The app carries everything it needs, so nothing is installed or downloaded when it runs:
 //   Resources/app/         the built interface (dist/, with CHANGELOG.md and build.json: its version's commit and the
@@ -192,11 +192,11 @@ function missing() {
   const out = [];
   const have = identities();
   if (!have.includes(IDENTITY)) {
-    out.push(RELEASE && !process.argv.includes('--sign') ? 'There\'s no valid Developer ID Application certificate in your keychain (RELEASING.md, "Once: the certificate").'
+    out.push(RELEASE && !process.argv.includes('--sign') ? 'There\'s no valid Developer ID Application certificate in your keychain. Make one at developer.apple.com, under Certificates.'
       : `There's no signing identity "${IDENTITY}" in the keychain: security find-identity -v -p codesigning lists them.`);
   } else if (RELEASE && !process.argv.includes('--sign') && developerIds().length > 1) out.push(`There's more than one Developer ID: add --sign "${IDENTITY}", or the one the last release was signed with.`);
   const login = NOTARY && loginProblem(NOTARY);
-  if (login) out.push(`The notary login saved as "${NOTARY}" doesn't work (RELEASING.md, "Once: the notary login"). Apple's tool said: ${login}`);
+  if (login) out.push(`The notary login saved as "${NOTARY}" doesn't work. Save it again with: xcrun notarytool store-credentials ${NOTARY}. Apple's tool said: ${login}`);
   if (FOR_PEOPLE) {
     if (TEST_HOOKS) out.push('--test-hooks is for the tests\' own build, never one for people.');
     if (!/github\.com[:/]benshi34\/homecoming(\.git)?$/i.test(git('remote', 'get-url', 'origin'))) out.push(`Sign a release from a clone of the public repository; ${REPO} isn't one.`);
@@ -331,6 +331,7 @@ const licenses = path.join(appPath, 'Contents', 'Resources', 'licenses');
 const modules = path.join(DESKTOP, 'node_modules');
 fs.mkdirSync(licenses);
 fs.writeFileSync(path.join(licenses, 'Acknowledgements.txt'), acknowledgements(path.dirname(licenses), modules));
+fs.copyFileSync(path.join(DESKTOP, '..', 'LICENSE'), path.join(licenses, 'Homecoming.txt'));
 fs.copyFileSync(path.join(modules, 'electron/dist/LICENSES.chromium.html'), path.join(licenses, 'LICENSES.chromium.html'));
 // Electron's fuses, switches built into its framework, set before signing. Off: running as plain Node
 // (ELECTRON_RUN_AS_NODE), NODE_OPTIONS and the --inspect flags. Any of them would let another program run its own code

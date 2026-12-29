@@ -25,7 +25,7 @@ For a reply, write 4–6 sentences in RATIONALE. Explain the concrete choices in
 }
 
 
-# A hinted teacher (2026-12-07, experiments/2026-12-07/lookup_v2/HINT_PILOT.md): on lookup moments the drafter is told that
+# A hinted teacher: on lookup moments the drafter is told that
 # the reply rests on something written elsewhere in his records, and with "where", where the curator thinks it is written.
 # The hint goes into the drafter's prompt only: the transcript keeps the plain system prompt the student trains on.
 HINT_NUDGE = ("About this moment: Ben's reply here rests on something he knew that this chat doesn't show, and it is written "

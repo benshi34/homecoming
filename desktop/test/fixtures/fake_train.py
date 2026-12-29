@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A stand-in for py/train.py (UMP_TRAIN_SCRIPT, the tests only): the same commands and lines (TRAINING.md), with made-up
+"""A stand-in for py/train.py (UMP_TRAIN_SCRIPT, the tests only): the same commands and lines, with made-up
 people and moments, and no Tinker. It keeps its own run folder a line an item, as the real one does, so stopping it at any
 moment and starting it again is the real thing: finished items aren't asked for twice.
 

@@ -2,8 +2,8 @@
 store, the Keychain (a stand-in for macOS's `security`, never the real one), Gmail's API, Microsoft Graph and IMAP
 against fakes of each, and a synced account's export going into its store.
 
-Nothing here goes online or signs in: the fakes answer as the services' documentation says they do. What only a real
-sign-in can check is listed in PARSERS.md ("Mail sync").
+Nothing here goes online or signs in: the fakes answer as the services' documentation says they do. The real
+sign-ins aren't checked by any test.
 
 Run: python3 -m unittest discover -s connectors/tests -p 'test_*.py'
 """

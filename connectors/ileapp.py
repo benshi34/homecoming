@@ -9,7 +9,7 @@ maintained by the forensics community, plus an adapter from its output to our re
 Why: ~450 modules covering iOS versions and apps beyond this phone, with bugs reported and fixed upstream.
 What we add: a profile that leaves out secrets and modules the corpus doesn't need (EXCLUDE_MODULES), our own
 modules for apps it misses (connectors/ileapp_modules/, in iLEAPP's format so they can go upstream), and this
-adapter. Upstream bugs and gaps we've hit are tracked in connectors/ILEAPP.md.
+adapter, which works around the upstream bugs and gaps we've hit.
 
 Offline: iLEAPP comes with the app (connectors/vendor/iLEAPP, the pinned release minus its tests and the modules
 we never run) and so do its packages (connectors/vendor/ileapp-wheels). From source, installing makes a virtualenv
@@ -68,7 +68,7 @@ try:
 except ImportError:  # an older Python: compressed WeChat bodies keep their label
     zstd = None
 
-ILEAPP_VERSION = "v2026.4.4"  # the vendored release; bump with vendor/update_ileapp.sh and re-check ILEAPP.md
+ILEAPP_VERSION = "v2026.4.4"  # the vendored release; bump with vendor/update_ileapp.sh, then re-check the workarounds here
 VENDOR = Path(__file__).resolve().parent / "vendor"
 ILEAPP = VENDOR / "iLEAPP"
 WHEELS = VENDOR / "ileapp-wheels"
@@ -82,7 +82,7 @@ OUT = ILEAPP_RUNS
 CUSTOM = Path(__file__).resolve().parent / "ileapp_modules"
 SPACE_NUM, SPACE_DEN = 3, 4  # three quarters of the backup: extracted files and reports beside the hard-linked input
 SPACE_MARGIN = 2_000_000_000  # databases and small-backup overhead, in bytes (2 GB)
-TIMEOUT = 4 * 3600  # a full run took ~8 minutes here: one far past this has a module stuck, and stops (ILEAPP.md #9)
+TIMEOUT = 4 * 3600  # a full run takes about 8 minutes: one far past this has a module stuck, and stops
 UNREAD = "couldn't be read"
 
 # Left out of every run: Ph* = Photos.sqlite analysis (slow, memory-heavy, killed the first run; the Mac's
@@ -140,8 +140,8 @@ CONVERSATIONS = {
                        "timeColumn": "sent", "typeColumn": "type_as_stored"},
 }
 # WeChat message types (MM.sqlite Type). WCDB, WeChat's database layer, compresses bodies with zstd and a dictionary of
-# its own (frame dictionary id 5 on the phone read in 2026-10; 716 of 2,028 bodies, 50 of them text), which is in the
-# WeChat app, not in the backup: a body can't be read without it (ILEAPP.md #12). A dictionary put in WECHAT_DICTS as
+# its own (frame dictionary id 5 in 2026-10; about a third of bodies, few of them text), which is in the
+# WeChat app, not in the backup: a body can't be read without it. A dictionary put in WECHAT_DICTS as
 # <id>.dict is used; a frame with none (id 0) is read as it is; the rest keep their type label, and text says so.
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 WECHAT_DICTS = HOME / "Library/Application Support/q1_user_model/wechat-dicts"
@@ -152,7 +152,7 @@ WECHAT_TYPES = {"1": "text", "3": "image", "34": "voice message", "42": "contact
 # exposes no message id and distinct messages can look identical (WhatsApp photo bursts in the same second).
 KEEP_DUPLICATES = {"whatsAppMessages"}
 # Columns a module's join repeats a row over, once with a value and once without: Airbnb's users table holds the account
-# twice, with and without a display name, so every sent message comes out twice (ILEAPP.md #11). Rows alike but for
+# twice, with and without a display name, so every sent message comes out twice. Rows alike but for
 # these are one row, the one with a value.
 FAN_OUT = {"airbnb_messages": ("sender_display_name",)}
 # Rows that aren't the user's: Venmo's cached public and friends feeds are other people's payments.
@@ -161,7 +161,7 @@ FAN_OUT = {"airbnb_messages": ("sender_display_name",)}
 SKIP_ROWS = {"venmo_transactions": lambda r, f: (f or "").rsplit("/", 1)[-1] in ("PublicFeed", "FriendsFeed"),
              "venmo_users": lambda r, f: not str(r.get("friend_status") or "").startswith(("friend", "request"))}
 EARLIEST = 946684800  # 2000-01-01: earlier record times are zero or unit errors
-# Modules whose datetimes come out scaled wrong (tracked in ILEAPP.md): multiply before converting.
+# Modules whose datetimes come out scaled wrong: multiply before converting.
 TIME_SCALE = {"uberClient": 1000}  # 1692981 = 2023-08-25 in kiloseconds
 VOLATILE = r"read|delivered|count|status|updated|last_|modified"
 PATH_COLUMNS = r"source_file|source_path|local_path|storage_folder"
@@ -681,7 +681,7 @@ def write_artifact(w, module, category, a, con, media, nicknames, names, chosen,
                 sender, text = text_value(r.get(conv.get("senderColumn"))), text_value(r.get(conv.get("textColumn"))) or ""
             chat = str(r.get(conv.get("conversationDiscriminatorColumn")) or "")
             if key == "whatsAppMessages" and not sent and chat.endswith("@g.us"):
-                # iLEAPP's sender here is the group's name (ILEAPP.md #25): who wrote it, from WhatsApp's database.
+                # iLEAPP's sender here is the group's name: who wrote it, from WhatsApp's database.
                 if "senders" not in cache:
                     cache["senders"] = whatsapp.group_senders()
                 sender = whatsapp.group_sender(cache["senders"], chat, text, r.get(conv.get("timeColumn"))) or "someone in the group"

@@ -5,8 +5,12 @@ on the service's site and type at a prompt here. What comes back (a refresh toke
 Keychain item named "Homecoming mail", one per account. It's never printed, logged, put in a file or passed as a
 command's argument: it goes to macOS's `security` tool on standard input, which no other program can list.
 
-Google and Microsoft ask which app is signing in. The app is one you register yourself (PARSERS.md, "Mail sync"): its
-client id (and Google's client secret, which for a desktop app isn't one) is kept in the Keychain with the token.
+Google and Microsoft ask which app is signing in. The app is one you register yourself: its client id (and Google's
+client secret, which for a desktop app isn't one) is kept in the Keychain with the token.
+  Google     a Google Cloud project with the Gmail API on and an OAuth client of type Desktop app. While the project is in
+             Testing, Google ends sign-ins after 7 days; In production, unverified, it doesn't, for up to 100 users.
+  Microsoft  a Microsoft Entra app registration for organizations and personal Microsoft accounts, platform "Mobile and
+             desktop", redirect http://localhost, delegated permission Mail.Read. A work or school can refuse it.
 Both are asked for read-only access to mail: neither token can send, change or delete anything."""
 
 import base64

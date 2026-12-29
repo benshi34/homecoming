@@ -82,7 +82,7 @@ Results come back as lines starting with ~, one row a line, at most {rows} rows.
 Your next turn that has no SQL or FIND line is the text you send in this chat: only the message, as you'd type it.
 """
 TOOL = re.compile(r'(?s)(SQL|FIND):[ \t]*(.*?)(?=(?:SQL|FIND):|\Z)')  # a call runs to the next call: a statement may take several lines
-# A call may start anywhere, as SEARCH may (agent.TOOL_RE): Inkling runs calls together ("... LIMIT 10FIND: Kelly"). Until 2026-11-16 only at a line's start.
+# A call may start anywhere, as SEARCH may (agent.TOOL_RE): Inkling runs calls together ("... LIMIT 10FIND: dinner"). Until 2026-11-16 only at a line's start.
 
 
 
@@ -429,7 +429,7 @@ class View:
 if __name__ == '__main__':
     import argparse
     p = argparse.ArgumentParser(); p.add_argument('step', choices=('build',))
-    p.add_argument('--corpus', default='corpus.nosync/corpus.db'); p.add_argument('--out', default='corpus.nosync/training/harness/known.db')
+    p.add_argument('--corpus', default='corpus/corpus.db'); p.add_argument('--out', default='corpus/training/harness/known.db')
     p.add_argument('--mail', default=mail_app_db(), help="the Mail app's database, for the category of mail whose service has none (default: this Mac's; 'none' to leave it out)")
     a = p.parse_args(); t0 = time.time()
     print(f"{build(a.corpus, a.out, None if a.mail in (None, 'none') else a.mail):,} records with a time -> {a.out} ({time.time() - t0:.0f}s)")

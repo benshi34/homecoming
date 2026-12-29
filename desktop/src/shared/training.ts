@@ -1,5 +1,5 @@
 // Train Your Own: a model of you, trained from your library with your own Tinker key (AI Settings, Your model).
-// What the window, the main process (main/train.ts) and the pipeline (py/train.py) share. TRAINING.md says how it works.
+// What the window, the main process (main/train.ts) and the pipeline (py/train.py) share. train.py says how it works.
 
 export type TrainStep = 'gather' | 'pick' | 'write' | 'practice' | 'train' | 'check';
 export const TRAIN_STEPS: { id: TrainStep; title: string }[] = [

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Build the messaging training set: each chat as you saw it, with what you wrote next.
 
-Reads corpus.nosync/corpus.db read-only and writes train/val/test.jsonl in chat format,
+Reads corpus/corpus.db read-only and writes train/val/test.jsonl in chat format,
 a manifest of counts, and rejects.jsonl with everything left out and why. Standard
 library only; nothing leaves this Mac.
 
-    python3 training/build_sft.py --output corpus.nosync/training/sft/2026-10-24
+    python3 training/build_sft.py --output corpus/training/sft/2026-10-24
 
 One example is a stretch of one chat: turns from the world (what happened since you last
 wrote — who said what and when, and the time now) alternate with your replies, and every
@@ -111,7 +111,7 @@ SYSTEM_MAIL = (
 SYSTEM_CONTEXT = '\n- Lines starting with ~ are things you did or knew outside this {where}.'
 # The last line: what to write. The bullets above only describe the transcript; starting from a model that is told to
 # write the next message puts it closer to the replies it is trained on (an untrained gpt-oss-20b texted more like a
-# person with it: judged style +0.38, decisions unchanged; evals/decisions/DESIGN.md).
+# person with it: judged style +0.38, decisions unchanged).
 INSTRUCTION_CHAT = '\nWrite your next message in this chat as {name} would text it. Only the message, nothing else.'
 INSTRUCTION_MAIL = '\nWrite your next email in this thread as {name} would write it. Only the email, nothing else.'
 SYSTEM_NOTE = (
@@ -2221,7 +2221,7 @@ def build(args):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     p.add_argument('--output', required=True, help='a new directory for train/val/test.jsonl, rejects.jsonl and manifest.json')
-    p.add_argument('--corpus', default=str(ROOT / 'corpus.nosync/corpus.db'))
+    p.add_argument('--corpus', default=str(ROOT / 'corpus/corpus.db'))
     p.add_argument('--name', default='Ben', help='how you appear in transcripts and the system prompt')
     p.add_argument('--aliases', default='', help='other names the exports give you; a chat with only them is a chat with yourself')
     p.add_argument('--tz', default='America/Los_Angeles', help="zone for the timestamps shown when the device didn't record one")

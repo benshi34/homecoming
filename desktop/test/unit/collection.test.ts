@@ -66,8 +66,9 @@ test('from the stats: years back, messages, photos, emails, a writing streak, an
   assert.deepEqual([TIERS[tracks(quiet).years.tier], tracks(quiet).years.goal], ['Gold', 'Platinum at 10 years']);
   // Years back go to today at the latest, though a calendar holds days to come.
   const y = new Date().getFullYear();
-  const ahead = tracks(achievements(all, stats({ first: `${y - 6}-01-01`, last: `${y + 4}-01-01` }), 10)).years;
-  assert.equal(ahead.detail, `Back to ${y - 6}, 6 years`);
+  const first = new Date(Date.now() - 6.5 * 365.25 * 864e5).toISOString().slice(0, 10);
+  const ahead = tracks(achievements(all, stats({ first, last: `${y + 4}-01-01` }), 10)).years;
+  assert.equal(ahead.detail, `Back to ${first.slice(0, 4)}, 6 years`);
 });
 
 test('a card\'s bars: a bar a year, the last 15; a bar a month when it covers a year or two', () => {

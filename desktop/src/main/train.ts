@@ -1,4 +1,4 @@
-// Train Your Own: runs the pipeline that trains a model of you (py/train.py; TRAINING.md has the lines between them),
+// Train Your Own: runs the pipeline that trains a model of you (py/train.py, which has the lines between them),
 // answers its Codex messages, and keeps what's shown of it (state.json, beside the run's own folder). The pipeline saves
 // each thing it finishes, so stopping it is always safe: a pause, a quit, a crash and a Codex limit all end its process,
 // and starting it again goes on from there. This decides when that is. Only a training step at Tinker is worth waiting for

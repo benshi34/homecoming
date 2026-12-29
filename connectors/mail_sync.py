@@ -8,7 +8,7 @@ record), with the service's own category where it has one and Apple Mail's where
     python3 connectors/mail_sync.py add imap icloud --provider icloud --user you@icloud.com
     python3 connectors/mail_sync.py run [accounts...] [--index]   # bring each up to date, then write its records
     python3 connectors/mail_sync.py list                           # the accounts, and when each last synced
-    python3 connectors/mail_sync.py compare hotmail --with ~/q1_user_model/corpus.nosync   # counts only
+    python3 connectors/mail_sync.py compare hotmail --with <other corpus>   # counts only
     python3 connectors/mail_sync.py sign-out hotmail               # forget the sign-in; the mail stays
 
 Each account is a source, named when it's added (gmail, hotmail, work_mail). Its messages are kept as the service
@@ -273,14 +273,14 @@ def add(kind, name, client=None, client_id=None, tenant="common", provider=None,
     check_name(name)
     if kind == "gmail":
         if not client:
-            raise Stop("--client: the OAuth client (Desktop app) file from your Google Cloud project (PARSERS.md, Mail sync)")
+            raise Stop("--client: the OAuth client (Desktop app) file from your Google Cloud project (mail_auth.py says how to make one)")
         secret = google_sign_in(client)
         from mail_http import Http
         address = Http(Token(name, secret)).json("https://gmail.googleapis.com/gmail/v1/users/me/profile").get("emailAddress")
         acct = {"name": name, "route": "gmail_api", "provider": "gmail", "address": address}
     elif kind == "microsoft":
         if not client_id:
-            raise Stop("--client-id: the Application (client) ID of the app you registered in Microsoft Entra (PARSERS.md, Mail sync)")
+            raise Stop("--client-id: the Application (client) ID of the app you registered in Microsoft Entra (mail_auth.py says how)")
         secret, address = microsoft_sign_in(client_id, tenant)
         acct = {"name": name, "route": "graph", "provider": "outlook", "address": address}
     elif kind == "imap":

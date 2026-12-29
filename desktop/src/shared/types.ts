@@ -400,7 +400,7 @@ export interface Snapshot {
   appleMail?: boolean; // Mail is set up on this Mac: requests by email can be sent from it
   notifyCheck?: NotifyCheck; // the last check of whether this app's notifications are shown
   loginOff?: boolean; // turned off in System Settings' Login Items, whatever General says (main.ts lookAtLogin)
-  demo?: boolean; // a made-up library (scripts/demo.mjs)
+  demo?: boolean; // a made-up library (UMP_DEMO)
   agentInstalled?: boolean; // Claude Code is on this Mac (or the demo's stand-in); whether Do It for Me can run is setup.agent
   // What Claude is at besides each service's own run: its first look at each site (and what it's waiting for you to do
   // there), and how far Ask for Everything has got.

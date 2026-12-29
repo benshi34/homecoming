@@ -3,7 +3,7 @@ Both sides of every chat it has, who wrote each message in a group, and what kin
 
 The iPhone backup's WhatsApp comes in through iLEAPP as phone_whatsapp. A message both copies have (same stanza id,
 WhatsApp's own message id) is kept there and set aside here (Writer.set_aside), so it's counted once; the Mac adds only
-what the phone's copy doesn't have. iLEAPP names a group message's sender after the group (ILEAPP.md #25): ileapp.py takes who wrote it
+what the phone's copy doesn't have. iLEAPP names a group message's sender after the group: ileapp.py takes who wrote it
 from these databases instead (group_senders)."""
 
 import datetime as dt
@@ -82,7 +82,7 @@ def namer(con, names):
 
 def group_senders():
     """Who wrote each message from someone else in a group, as WhatsApp's own database says (ZGROUPMEMBER): (group id,
-    text) -> [(Unix time, name)]. iLEAPP's WhatsApp module names the group instead (ILEAPP.md #25), so phone_whatsapp
+    text) -> [(Unix time, name)]. iLEAPP's WhatsApp module names the group instead, so phone_whatsapp
     takes the sender from here: the iPhone backup's copy of the database (the one iLEAPP read), then this Mac's."""
     out, names = {}, None
     for db in (phone(*PHONE_DB), DB):

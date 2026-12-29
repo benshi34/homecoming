@@ -1,6 +1,6 @@
 """The downloads more_exports.py reads (chess, Kindle, Netflix's profile list, podcasts, Strong, Google Fit, Google Play, Hangouts),
 the mappings added with it (Strava, WHOOP, YNAB, Mint), spreadsheets, and older Google files. The columns and layouts are the
-services' (PARSERS.md says where each was seen); everything in them is invented.
+services'; everything in them is invented.
 
 Run: python3 -m unittest discover -s connectors/tests -p 'test_*.py'
 """

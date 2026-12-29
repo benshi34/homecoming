@@ -98,7 +98,7 @@ class Mine(unittest.TestCase):
 
     def trained_on(self, job, codex, reply):
         """The row a run makes of this moment: Codex looks things up in the same library and answers, and `reply` is its answer
-        in your words (what TRAINING.md's pipeline does with you_model.py)."""
+        in your words (what train.py does with you_model.py)."""
         out = subprocess.run([sys.executable, "-c", """
 import json, os, sys
 sys.path[:0] = sys.argv[1].split(os.pathsep)

@@ -1,6 +1,5 @@
 """Train Your Own's judges (train.py): Codex reads a reply next to what you really wrote and says whether it makes the same
-call, and whether it sounds like you. The prompts are the research's (evals/decisions/judge_prompt_v12, v13_decision and
-v14_style), in words that fit anyone, in desktop/data/training:
+call, and whether it sounds like you. The prompts are in desktop/data/training:
 
   judge        both at once, style 1 to 5: which of Codex's replies become examples (same or nearly the same call, and style 4 or 5)
   judge_call   the call alone         | the check at the end, one message each, so neither colours the other

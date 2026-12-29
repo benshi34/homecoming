@@ -1,7 +1,7 @@
 #!/bin/sh
 # Rebuild vendor/iLEAPP and vendor/ileapp-wheels for an iLEAPP release: the one step that downloads anything.
 #   connectors/vendor/update_ileapp.sh v2026.4.4
-# Then bump ILEAPP_VERSION in connectors/ileapp.py, update README.md here, and re-check connectors/ILEAPP.md.
+# Then bump ILEAPP_VERSION in connectors/ileapp.py, update README.md here, and re-check the workarounds in ileapp.py.
 set -eu
 TAG="${1:?usage: update_ileapp.sh <iLEAPP tag>}"
 HERE="$(cd "$(dirname "$0")" && pwd)"

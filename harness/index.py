@@ -1,6 +1,6 @@
 """Build the library index: a search target made for retrieval, separate from the raw records table (README, "Filtering").
 
-    python3 harness/index.py build [--corpus corpus.nosync/corpus.db] [--out corpus.nosync/training/harness/library.db]
+    python3 harness/index.py build [--corpus corpus/corpus.db] [--out corpus/training/harness/library.db]
     python3 harness/index.py stats --out …
 
 One `docs` row per searchable thing, with a full-text index over it:
@@ -181,7 +181,7 @@ def call_during(text, ts):
 
 
 CATEGORIES = ('travel', 'purchases', 'bills', 'personal', 'updates', 'forums', 'social', 'promotions')  # a mail with several: the first of these it has
-# (a receipt Gmail also put in Personal is a receipt: until 2026-11-16 Personal came first, and 154 such mails went on the plain shelf)
+# (a receipt Gmail also put in Personal is a receipt: until 2026-11-16 Personal came first)
 
 
 def category(source, meta):
@@ -358,8 +358,8 @@ def stats(a):
 if __name__ == '__main__':
     p = argparse.ArgumentParser()
     p.add_argument('step', choices=('build', 'stats', 'filt'))
-    p.add_argument('--corpus', default='corpus.nosync/corpus.db')
-    p.add_argument('--out', default='corpus.nosync/training/harness/library.db')
+    p.add_argument('--corpus', default='corpus/corpus.db')
+    p.add_argument('--out', default='corpus/training/harness/library.db')
     p.add_argument('--mail', default=mail_app_db(), help="the Mail app's database, for the category of mail whose service has none (default: this Mac's; 'none' to leave it out)")
     a = p.parse_args()
     if a.mail == 'none': a.mail = None

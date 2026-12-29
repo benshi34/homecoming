@@ -1,6 +1,5 @@
 """Letterboxd and Goodreads, read with the mappings the app ships (desktop/data/mappings/), from made-up
-exports laid out as the real ones are (connectors/tests/fixtures/<service>/; see PARSERS.md for where each layout
-comes from), checked against real exports of a new Letterboxd and Goodreads account (2026-10-21): their headers,
+exports laid out as the real ones are (connectors/tests/fixtures/<service>/), checked against real exports of a new Letterboxd and Goodreads account (2026-10-21): their headers,
 CRLF and empty deleted/ and orphaned/ files are as those were. IMDb, The StoryGraph, MyAnimeList, Trakt, Instapaper,
 Raindrop.io, Pocket, PayPal, Venmo, Cash App, Snapchat, Telegram, Amazon, Netflix, Uber, Tinder, Hinge, Trello, Day One,
 Evernote, Todoist, Lyft, DoorDash, Apple Card, Coinbase, Robinhood, Chase, Bank of America, Capital One, Apple (Apple Music),

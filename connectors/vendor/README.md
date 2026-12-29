@@ -16,8 +16,5 @@ The app makes no network calls of its own except to Claude, so the phone pipelin
   `desktop/scripts/package_mac.mjs`), so they're signed with it, and leaves the wheels out. pandas and numpy are gone (only `sms` used them), and so is certifi (only iLEAPP's
   download scripts did). Each wheel carries its own license in its metadata.
 
-Checked 2026-10-12: every bundled file imports in a virtualenv built offline from these wheels, and a run of 42
-modules over this Mac's phone backup gave 27 tables identical, row for row, to the previous run's.
-
 To move to a newer iLEAPP: `./update_ileapp.sh <tag>` (the only step that goes online), then re-run the phone
-pipeline, compare with the last run, and re-check `../ILEAPP.md`.
+pipeline, compare with the last run, and re-check the workarounds in `../ileapp.py`.

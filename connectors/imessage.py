@@ -6,7 +6,7 @@ without who is in each chat, or without chats at all, is read all the same (the 
 module makes them); one that can't be read is noted (notes.unreadable), and the other copy is read. The Mac's copy of
 each message both have is set aside (Writer.set_aside), for when the iPhone turns out not to be yours.
 
-A message the database has lost the chat of (no chat_message_join row: 3,016 of 452k on the phone read in 2026-10, most of
+A message the database has lost the chat of (no chat_message_join row: under 1%, most of
 them real conversation) is given the one chat it can have been in (adopt_orphans; meta.chat_recovered says how), or the
 Mac's copy of it is kept when that one knows its chat; the rest stay without a chat."""
 
@@ -34,8 +34,8 @@ EFFECTS = {"impact": "slam", "loud": "loud", "gentle": "gentle", "invisibleink":
            "CKHeartEffect": "love", "CKSpotlightEffect": "spotlight", "CKShootingStarEffect": "celebration", "CKSparklesEffect": "celebration"}
 # Messages' filtering of a conversation (chat.is_filtered): from someone not in your contacts, or junk.
 FILTERED = {1: "unknown sender", 2: "junk"}
-# U+FFFC stands where an attachment goes in a body. iOS has also written its mangled form, U+FFFD, beside it (2,300 bodies
-# on the phone read in 2026-10) or alone as an iMessage app's bubble (2,000 more): none of them is a word of the message.
+# U+FFFC stands where an attachment goes in a body. iOS has also written its mangled form, U+FFFD, beside it
+# or alone as an iMessage app's bubble: neither is a word of the message.
 PLACEHOLDER = re.compile("\ufffd?\ufffc\ufffd?")
 # iMessage apps whose bubbles carry no text (message.balloon_bundle_id ends in the app's bundle id).
 APPS = {"com.gamerdelights.gamepigeon.ext": "GamePigeon", "com.apple.findmy.FindMyMessagesApp": "Find My",

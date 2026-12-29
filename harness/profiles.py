@@ -120,8 +120,8 @@ def main():
     sys.argv = argv
     p = argparse.ArgumentParser()
     p.add_argument('--items', required=True); p.add_argument('--keep', required=True); p.add_argument('--out', required=True); p.add_argument('--cutoff', help='YYYY-MM-DD: only messages before it'); p.add_argument('--per-year', action='store_true', help='one profile a chat and year, cut at its first moment that year')
-    p.add_argument('--chats', default=','.join(f'corpus.nosync/training/sft/2026-10-26/{d}/{f}.jsonl' for d in ('chat-context-36k', 'chat') for f in ('train', 'test', 'val')))
-    p.add_argument('--corpus', default='corpus.nosync/corpus.db'); p.add_argument('--tz', default='America/Los_Angeles'); p.add_argument('--name', default='Ben')
+    p.add_argument('--chats', default=','.join(f'corpus/training/sft/2026-10-26/{d}/{f}.jsonl' for d in ('chat-context-36k', 'chat') for f in ('train', 'test', 'val')))
+    p.add_argument('--corpus', default='corpus/corpus.db'); p.add_argument('--tz', default='America/Los_Angeles'); p.add_argument('--name', default='Ben')
     p.add_argument('--min-messages', type=int, default=50); p.add_argument('--recent', type=int, default=400); p.add_argument('--older', type=int, default=200)
     p.add_argument('--model', default='gpt-6.1-sol'); p.add_argument('--effort', default='medium'); p.add_argument('--limit', type=int); p.add_argument('--workers', type=int, default=4)
     a = p.parse_args()

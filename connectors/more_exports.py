@@ -1,8 +1,7 @@
 """Downloads a mapping can't read, because they aren't a table of things: chess games (.pgn), Kindle's My Clippings.txt, podcast
 and feed subscriptions (.opml), a workout spread over a row a set (Strong), and Google Takeout's Fit, Play Store and old Hangouts; and
 a Netflix profile's viewing, which its account's download can have too.
-Each is a parser of imports.py's, name(es, W, used), told by what's in the file, wherever it was dropped. Where each format
-comes from is in PARSERS.md.
+Each is a parser of imports.py's, name(es, W, used), told by what's in the file, wherever it was dropped.
 
 What's read goes to its folder's own source (chess-com's games to chess_com), as a mapping's records do (home). A game, a
 highlight or a workout is known by what it is, not its place in a file: in two downloads it's kept once, as the later one has it.

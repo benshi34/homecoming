@@ -1,4 +1,4 @@
-"""Train Your Own's pipeline: from someone's library to a model of them, in six steps over a run folder (TRAINING.md).
+"""Train Your Own's pipeline: from someone's library to a model of them, in six steps over a run folder.
 
     python3 -u py/train.py run --dir FOLDER    the job on the first line of stdin, unless FOLDER has job.json; then answers to
                                                `ask` lines. Prints steps, ask, train, log, and at last pause, done or error
@@ -17,6 +17,16 @@
 
 Kill it at any instant and start it again: train_run.py says how that's safe. What it makes doesn't depend on when it was
 stopped, or on which of several messages came back first: the examples are always the first good ones in a fixed order.
+
+With the app it speaks JSON, one object a line (the types are in src/shared/training.ts):
+
+  out  {"type": "steps", "steps": [...]}                       whenever one changes
+       {"type": "ask", "id", "step", "system", "user"}         a Codex message; several may be waiting at once
+       {"type": "train", "k", "cost"}                          a training step, and dollars at Tinker so far
+       {"type": "log", "text"}                                 for the app's log: never message text
+       {"type": "pause", "why", "text"}, {"type": "done", "model"} or {"type": "error", "text", "raw"}, the last line
+  in   {"id", "text"} or {"id", "error", "why", "until"}       the answer to an ask, in any order
+       {"stop": true}                                          stop; in training, once its place is saved
 
 Everything before the check works from a library with the held-out weeks taken out: the chats, the real messages and the
 lookups alike. So nothing the model is checked on can be in what it learned.

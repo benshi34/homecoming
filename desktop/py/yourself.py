@@ -6,7 +6,7 @@ draft rewritten against your real messages with that person. This file only fits
 thread as it stood, and a reply whose model calls the app makes (with the AI picked in AI Settings) and whose lookups
 run here. The model has no tools of its own.
 
-On your own trained model ("mine" in the job: Train Your Own, TRAINING.md) it's the same chat and lookups with your real
+On your own trained model ("mine" in the job: Train Your Own, train.py) it's the same chat and lookups with your real
 messages with that person in front of it, as the examples it learned from had them (you_model.py), and its reply as it is:
 no Codex, no draft, no rewrite. Tinker is asked from here (inkling.py). Only a simulated text of theirs is still a model call.
 
